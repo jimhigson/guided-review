@@ -50,8 +50,7 @@ in the middle:
 | `ackNote.ts` | confirms you've seen a note, before you have an answer for it - turns "sent, waiting for an agent" into "the agent is on it" honestly |
 | `reply.ts` | answers a note in its own thread — what you did, or the one question you need answered |
 | `stackEdit.ts` | held edits, committing or amending them, and restacking the PRs above - git plumbing only, no checkout |
-| `editPlace.ts` | where an edit for a note lands (disk, or which PR's held edits), shared by `held.ts` and `reply.ts --edited` |
-| `held.ts` | for an agent acting on a note: makes the edit it asks for where the reviewer's own would go - `open` (disk, or a scratch worktree of the PR's held edits) then `save` |
+| `editPlace.ts` | where an edit for a note landed (disk, or which PR's review edits), for `reply.ts --edited`'s links |
 | `restack.ts` | for an agent asked to resolve a conflict the page hit: `status`, `resolve` (sets it up in a scratch worktree), `resolved` (records the fix) |
 
 Read the scripts' own `--help`/header comments rather than re-deriving what
@@ -324,9 +323,11 @@ review whose head branch the served `--repo` checkout has on disk (a commit or
 working-tree review names no branch, so it is that by definition) saves its
 whole-PR rows, and its uncommitted/working stops, to the files on disk, as
 always. Every other row of every PR - another branch's, or any commit's -
-saves into that PR's **held edits** (see "Editing any PR" under step 9): kept
-by the server as a ref, committed or amended from the commit bar when the
-reader says so. Staged changes, and the every-PR review read whole, stay
+saves into that PR's **review edits** (see "Editing any PR" under step 9): a
+real commit named `review edits` right after the commit being edited, which
+the served checkout moves onto - detached - so the edit lands in its files,
+committed or amended into the PR from the commit bar when the reader is
+happy. Staged changes, and the every-PR review read whole, stay
 read-only. Notes, replies and ticks work in every review — each has its own
 `notes.json`/`ticks.json` under its own id, so `awaitNotes.ts`/`reply.ts`
 point at whichever review's store the note belongs to. Beside each PR of a
@@ -803,7 +804,7 @@ others degrade safely to read-only-with-notes.
   next rebuild, which only a commit or a rebase triggers. A commit review,
   or a per-commit review, is history: its commit list and rows are fixed.
 - **What an editor saves into:** the hint under it says - the disk, the PR's
-  held edits ("edits are held against this commit…"), or why it is read-only
+  review edits ("edits go into the PR's review edits commit…"), or why it is read-only
   (staged changes, the every-PR review read whole).
 
 It prints a `http://127.0.0.1:<port>/` — hand that over as the review. Run it
@@ -908,27 +909,27 @@ When a note arrives, one of two things happens:
   thread. A note remembers what the reviewer was reading when they wrote it;
   from the PR the served checkout has checked out, read whole, their edit
   goes to disk, and from anywhere else - another PR, or any commit - into
-  that PR's **held edits**, for them to commit or amend. Yours goes the same
-  way, so it lands where they will look for it and they still choose what
-  becomes a commit. `held.ts` works out which:
+  that PR's **review edits** commit, for them to commit or amend. Yours goes
+  the same way, so it lands where they will look for it and they still
+  choose what becomes a commit.
 
-  ```bash
-  node .claude/skills/guided-review/held.ts open --html <review.html> --repo <checkout> \
-    --notes <store>/notes.json --path src/ui/useStableValue.ts --line 7
-  ```
-
-  It either says the row saves to disk - edit the files in the checkout as
-  usual - or makes a scratch worktree holding the PR as of that commit, with
-  whatever is already held applied. Edit there with your usual tools, then
-  `held.ts save --dir <that worktree>` puts every change into the held edits,
-  exactly as a save from the page would, and removes the worktree. Never
-  check the branch out, commit, or amend yourself: committing what is held is
-  the reviewer's call, made from the commit bar. If edits are already held
-  against a different commit of that PR, `open` refuses - one place per PR -
-  so ask in the thread for them to be committed or amended first. Then reply,
+  **Edit with your usual tools, in the served checkout** - no special tool.
+  `awaitNotes.ts` prints, under each note, how to put the checkout where the
+  edit belongs: usually `git checkout --detach <the commit the note was
+  reading>` (for a PR read whole and not checked out, `--detach <branch>`).
+  Detached at a PR's commit, the server folds whatever changes in the
+  checkout - edits, new files, deletions, renames - into that PR's `review
+  edits` commit within a second or two, moving HEAD onto it; checked out at
+  a commit that already has review edits after it, the server puts the
+  checkout onto them first. Don't commit, amend, or check anything else out
+  yourself, and leave the checkout where it is when you're done: committing
+  the review edits is the reviewer's call, made from the commit bar. One
+  place per PR: with review edits after another of its commits, the
+  checkout isn't folded - ask in the thread for those to be committed or
+  amended first. Then reply,
   **naming every file you edited** with `--edited` (once per file) - the
   reply ends in a list of them, each a link that reads that file in the
-  page, where the edit landed (on disk, or on the held edits' stop):
+  page, where the edit landed (on disk, or on the review edits' stop):
 
   ```bash
   node .claude/skills/guided-review/reply.ts --notes <store>/notes.json \
@@ -1419,13 +1420,24 @@ diffs stay in `ui-monospace`.
   the second PR of a stack of three, reviewed or not, everywhere on the page.
   `fixtures/commitStack.sh` edits `src/parse/block.ts` in both of its PRs to
   try this on.
-- **Editing any PR: held edits.** A save from any row the checkout's disk
-  doesn't back - another PR's, or any commit's - goes into that PR's **held
-  edits**: a commit kept as `refs/guided-review/hold/<branch>`, whose parent is
-  the commit the row reads (the PR's last commit, for a row read whole). Each
-  save amends it (`stackEdit.ts`, all plumbing - a scratch index,
-  `commit-tree`, `update-ref` with the old value, so two racing saves fail one
-  rather than lose it). They show as a **held** stop on the commit bar, right
+- **Editing any PR: review edits.** A save from any row the checkout's disk
+  doesn't back - another PR's, or any commit's - goes into that PR's **review
+  edits**: a commit named `review edits`, kept as
+  `refs/guided-review/hold/<branch>`, whose parent is the commit the row reads
+  (the PR's last commit, for a row read whole). Where it can, the save puts
+  the served checkout on them - detached at the commit, or at the review
+  edits once there are any - and writes the file there; it can't while the
+  checkout has uncommitted changes of its own or git is part-way through
+  something, and then the save goes into the ref alone (`stackEdit.ts`'s
+  plumbing - a scratch index, `commit-tree`, `update-ref` with the old
+  value). While the checkout is on a PR's review edits, the server folds
+  every change in it into them once a poll finds its files have stood still
+  (`foldIntoHold`: deletions and renames too, HEAD moved onto the new
+  commit, the files untouched) - which is how an agent's ordinary edits get
+  there. Committing, amending or discarding them checks the PR's branch out
+  again. The checkout on review edits after the PR's last commit is that PR
+  read whole, saving to disk (and so folding in); after an earlier commit it
+  is no PR's, and `editable()` says so. They show as a **review edits** stop on the commit bar, right
   after the commit they were made against, with a row per file diffing that
   commit against them; the row they were made from shows the held content
   too, so editing on from there edits what is held (`heldSync.ts`). One place
@@ -1436,8 +1448,9 @@ diffs stay in `ui-monospace`.
   as a backup ref). The stack bar marks a PR with held edits. Each message a
   reviewer writes records the commit they were reading (`commit`: a sha, or
   `held:<branch>`; absent for a PR read whole), so an agent acting on a note
-  makes its edit into the same place with `held.ts`, and `awaitNotes.ts`
-  says what each note was reading.
+  puts the checkout at the same place (`awaitNotes.ts` says what each note
+  was reading, and the `git checkout --detach` that gets there) and edits
+  as usual.
 - **Committing or amending moves the PR at once; the PRs above wait.** The
   PR's later commits are replayed onto the new one in memory (`merge-tree
   --write-tree`), and only if all of them replay cleanly does anything move -

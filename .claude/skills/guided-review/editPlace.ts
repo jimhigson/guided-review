@@ -1,7 +1,6 @@
 /* Where an edit a note asks for lands - the same place the reviewer's own
  * edit from that row would - worked out from the page, the note, and the
- * checkout. Shared by held.ts (which makes the edit there) and reply.ts
- * (which links the reviewer to it).
+ * checkout - for reply.ts, linking the reviewer to the files an agent edited.
  */
 
 import { readFileSync } from "node:fs";

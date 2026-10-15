@@ -169,7 +169,7 @@ export const MonacoDiff = ({
           : commit === stagedRef ?
             "read-only — this is what's staged; edit it under working, or in all"
           : target?.kind === "held" ?
-            `editable — edits are held${target.row === "held" ? "" : historical ? " against this commit" : " on top of this PR"}, not committed; commit or amend them from the commit bar`
+            `editable — edits go into the PR's review edits commit${target.row === "held" ? "" : historical ? ", after this commit" : ", after its last commit"}; commit or amend them from the commit bar`
           : historical ?
             "read-only — this is the file as that commit had it; notes still work"
           : editable ?

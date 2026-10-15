@@ -97,6 +97,9 @@ import {
   planCommitHold,
   planRestack,
   restackRefs,
+  checkoutChanged,
+  foldIntoHold,
+  renamesBetween,
   saveToHold,
   staleAbove,
   subjectOf,
@@ -522,6 +525,15 @@ class ReviewPage {
     const [only] = carried;
     if (carried.length === 1 && only?.head === undefined) {
       return { reviewId: only?.reviewId };
+    }
+    // on a PR's review edits, the checkout is that PR - read whole - only
+    // when they follow its last commit; after an earlier one, it is no PR
+    const editing = this.reviewEditsAt();
+    if (editing !== undefined) {
+      const own = carried.find((review) => review.head === editing.branch);
+      return own !== undefined && editing.tip ?
+          { reviewId: own.reviewId }
+        : { reason: `the checkout is on the review edits of ${editing.branch}, after ${editing.anchor.slice(0, 9)}` };
     }
     const branch = gitOut(this.repo, "rev-parse", "--abbrev-ref", "HEAD");
     const byName = carried.find((review) => review.head === branch);
@@ -996,6 +1008,95 @@ class ReviewPage {
     return store.head;
   }
 
+  /**
+   * where the checkout is, when it is on a PR's review edits: detached at
+   * them, or - before there are any - at one of the PR's own commits. Not
+   * while git is part-way through anything, and never on a branch: a branch
+   * checked out is edited the ordinary way, its changes left uncommitted
+   */
+  reviewEditsAt(): { branch: string; anchor: string; tip: boolean } | undefined {
+    if (gitOut(this.repo, "symbolic-ref", "-q", "HEAD") !== undefined || this.#midOperation()) {
+      return undefined;
+    }
+    const head = gitOut(this.repo, "rev-parse", "HEAD");
+    if (head === undefined) {
+      return undefined;
+    }
+    const tipOf = (branch: string): boolean => gitOut(this.repo, "rev-parse", `refs/heads/${branch}`) === head;
+    const layers = this.layers();
+    for (const branch of layers) {
+      const held = heldOn(this.repo, branch);
+      if (held?.commit === head) {
+        return { branch, anchor: held.anchor, tip: gitOut(this.repo, "rev-parse", `refs/heads/${branch}`) === held.anchor };
+      }
+    }
+    // a commit of the PR: the edit index knows which PR each commit is from
+    const review = this.#reviews.find((candidate) => candidate.key === this.#edits?.commits.find((commit) => commit.sha === head)?.review);
+    const branch = review?.head ?? layers.find(tipOf);
+    if (branch === undefined || !layers.includes(branch)) {
+      return undefined;
+    }
+    const held = heldOn(this.repo, branch);
+    // review edits made after another commit of it are the PR's one place
+    // for edits: this checkout isn't on them
+    return held !== undefined && held.anchor !== head ? undefined : { branch, anchor: head, tip: tipOf(branch) };
+  }
+
+  #lastChange = "";
+
+  /**
+   * the checkout's changes, folded into the review edits it is on - from
+   * the poll, once its files have stood still for a tick (so an edit being
+   * written is taken whole), or at once (`now`) before anything that reads
+   * or moves the review edits
+   */
+  foldCheckout(now = false): void {
+    const editing = this.reviewEditsAt();
+    if (editing === undefined) {
+      this.#lastChange = "";
+      return;
+    }
+    // checked out at the commit the PR's review edits follow, rather than at
+    // them: onto them, carrying anything already changed
+    const held = heldOn(this.repo, editing.branch);
+    if (held !== undefined && gitOut(this.repo, "rev-parse", "HEAD") === held.anchor) {
+      const joined = gitOut(this.repo, "checkout", "-q", "--detach", held.commit);
+      console.log(
+        joined === undefined ?
+          `  couldn't put the checkout onto the review edits of ${editing.branch} - changes in it are in the way`
+        : `  put the checkout onto the review edits of ${editing.branch}`,
+      );
+      if (joined === undefined) {
+        return;
+      }
+    }
+    const status = gitOut(this.repo, "status", "--porcelain", "--untracked-files=all") ?? "";
+    if (status.trim() === "") {
+      this.#lastChange = "";
+      return;
+    }
+    const change = `${status}${status
+      .split("\n")
+      .map((line) => {
+        const at = join(this.repo, line.slice(3).replace(/^.* -> /, ""));
+        return existsSync(at) ? String(statSync(at).mtimeMs) : "-";
+      })
+      .join(" ")}`;
+    if (!now && change !== this.#lastChange) {
+      this.#lastChange = change;
+      return;
+    }
+    this.#lastChange = "";
+    try {
+      const { folded } = foldIntoHold(this.repo, editing.branch, editing.anchor);
+      if (folded.length > 0) {
+        console.log(`  folded ${folded.join(", ")} into the review edits of ${editing.branch}`);
+      }
+    } catch (error) {
+      console.log(`  couldn't fold the checkout into the review edits of ${editing.branch}: ${(error as Error).message}`);
+    }
+  }
+
   /** every PR's held edits, with what the page needs to show them */
   holds(): {
     branch: string;
@@ -1004,7 +1105,7 @@ class ReviewPage {
     short: string;
     subject: string;
     tip: boolean;
-    files: { path: string; status: string }[];
+    files: { path: string; status: string; from?: string }[];
   }[] {
     return this.layers().flatMap((branch) => {
       const held = heldOn(this.repo, branch);
@@ -1019,7 +1120,7 @@ class ReviewPage {
           short: held.anchor.slice(0, 7),
           subject: subjectOf(this.repo, held.anchor),
           tip: gitOut(this.repo, "rev-parse", `refs/heads/${branch}`) === held.anchor,
-          files: changedBetween(this.repo, held.anchor, held.commit),
+          files: renamesBetween(this.repo, held.anchor, held.commit),
         },
       ];
     });
@@ -1053,7 +1154,7 @@ class ReviewPage {
   saveHeld(
     store: ReviewStore,
     body: { commit?: string; row?: string; path: string; content: string; sha: string },
-  ): { sha: string; added: number; removed: number } {
+  ): { sha: string; added: number; removed: number; checkout: ReturnType<ReviewPage["checkoutNow"]> } {
     this.resolveInRepo(body.path);
     const branch = this.branchOf(store, body.commit);
     if (branch === undefined) {
@@ -1063,12 +1164,63 @@ class ReviewPage {
     if (anchor === undefined) {
       throw new EditRefused(`${branch} is not a branch here`);
     }
-    const saved = saveToHold(this.repo, branch, anchor, body.path, body.content, body.sha);
+    const saved =
+      this.#checkoutTo(branch, anchor) ?
+        this.#saveThroughCheckout(branch, anchor, body.path, body.content, body.sha)
+      : saveToHold(this.repo, branch, anchor, body.path, body.content, body.sha);
     console.log(`  held ${body.path} on ${branch}${saved.held ? "" : " (back as it was - nothing held)"}`);
     const now = heldOn(this.repo, branch)?.commit ?? anchor;
     const from = body.row === "held" ? anchor : body.commit === undefined ? store.baseSha : (gitOut(this.repo, "rev-parse", `${anchor}^`) ?? anchor);
     const [added, removed] = countsBetween(this.repo, from, now, body.path);
-    return { sha: saved.sha, added, removed };
+    // the checkout may have moved onto the review edits for this: the page
+    // takes that as its own doing, not a switch to reload for
+    return { sha: saved.sha, added, removed, checkout: this.checkoutNow() };
+  }
+
+  /**
+   * puts the checkout on the PR's review edits after `anchor`, so the
+   * reader's edits land where an agent's do - in its files. Already there,
+   * or moved there when it holds nothing of its own (no uncommitted changes,
+   * git not part-way through anything); otherwise - the reader is in the
+   * middle of something - false, and the edit is held without it
+   */
+  #checkoutTo(branch: string, anchor: string): boolean {
+    this.foldCheckout(true);
+    const editing = this.reviewEditsAt();
+    if (editing !== undefined) {
+      return editing.branch === branch && editing.anchor === anchor;
+    }
+    const held = heldOn(this.repo, branch);
+    if (this.#midOperation() || checkoutChanged(this.repo) || held !== undefined && held.anchor !== anchor) {
+      return false;
+    }
+    gitOut(this.repo, "checkout", "-q", "--detach", held?.commit ?? anchor);
+    console.log(`  checked out the review edits of ${branch}, after ${anchor.slice(0, 9)}`);
+    return this.reviewEditsAt()?.branch === branch;
+  }
+
+  /** a save into the checkout's files, folded at once into the review edits
+      it is on - refused, as a held save is, when the file isn't what the
+      page was editing */
+  #saveThroughCheckout(branch: string, anchor: string, path: string, content: string, expected: string): { sha: string; held: boolean } {
+    const file = this.resolveInRepo(path);
+    if (sha256(existsSync(file) ? readFileSync(file, "utf8") : "") !== expected) {
+      throw new EditRefused(`${path} isn't what this page was editing - it changed since; reload to see it`);
+    }
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, content, "utf8");
+    foldIntoHold(this.repo, branch, anchor);
+    return { sha: sha256(content), held: heldOn(this.repo, branch) !== undefined };
+  }
+
+  /** off the review edits, back onto the PR's branch - once they are
+      committed, amended or discarded, there is nothing to be detached for */
+  #leaveReviewEdits(branch: string, was: { branch: string } | undefined): void {
+    if (was?.branch !== branch) {
+      return;
+    }
+    const moved = gitOut(this.repo, "checkout", "-q", branch);
+    console.log(moved === undefined ? `  couldn't check ${branch} out again - the checkout stays detached` : `  checked ${branch} out again`);
   }
 
   /** what moving branches has to bring along: every review's ticks against
@@ -1190,6 +1342,8 @@ class ReviewPage {
       throw new EditRefused("git is part-way through a rebase or merge here - finish or abort it first");
     }
     this.#ofThisStack(branch);
+    this.foldCheckout(true);
+    const editing = this.reviewEditsAt();
     const plan = planCommitHold(this.repo, branch, how);
     if (plan.refused !== undefined) {
       throw new EditRefused(plan.refused);
@@ -1201,13 +1355,24 @@ class ReviewPage {
     const above = layers.indexOf(branch) < layers.length - 1;
     applyPlan(this.repo, plan, commitHoldRefs(this.repo, branch, plan, above));
     console.log(`  ${how.mode === "new" ? "committed" : "amended"} the held edits on ${branch}`);
+    this.#leaveReviewEdits(branch, editing);
     this.#afterMove(plan.replaced);
     return {};
   }
 
   discardHeld(branch: string): void {
     this.#ofThisStack(branch);
+    this.foldCheckout(true);
+    const editing = this.reviewEditsAt();
+    if (editing?.branch === branch && checkoutChanged(this.repo)) {
+      throw new EditRefused("the checkout has changes not folded in yet - try again in a moment");
+    }
     discardHold(this.repo, branch);
+    if (editing?.branch === branch) {
+      // the files back to the commit they were made after
+      gitOut(this.repo, "checkout", "-q", "--detach", editing.anchor);
+    }
+    this.#leaveReviewEdits(branch, editing);
     console.log(`  discarded the held edits on ${branch} (backed up under refs/guided-review/backup/hold)`);
   }
 
@@ -1667,6 +1832,10 @@ const server = createServer((request, response) => {
     handlePost(reviewPage, path, store, body, response);
   });
 });
+
+// edits made in the checkout while it is on a PR's review edits are folded
+// into them as they settle
+setInterval(() => reviewPage.foldCheckout(), 1_000).unref();
 
 // the stack is followed as PRs join it or leave
 const followEvery = reviewPage.followEveryMs();

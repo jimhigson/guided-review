@@ -1,8 +1,8 @@
 import { useEffect, useRef } from "preact/hooks";
 
 import { commitTip, prTip } from "../barTips.ts";
-import { activeReview, commits, selectedCommit, stops } from "../payload.ts";
-import { isHeldKey, stagedRef, uncommittedRef, workingRef } from "../ReviewPayload.ts";
+import { activeReview, commits, holds, selectedCommit, stops } from "../payload.ts";
+import { heldKey, isHeldKey, stagedRef, uncommittedRef, workingRef } from "../ReviewPayload.ts";
 import { selectCommitAndRemount } from "../reviewSwitch.ts";
 import { checkoutStore } from "../checkoutSync.ts";
 import { useStore } from "../stores.ts";
@@ -57,7 +57,9 @@ export const CommitBar = () => {
             {commit.short}
           </span>
           {!local(commit.sha) && <span class="commit-subject">{commit.subject}</span>}
-          {commit.sha === head && (
+          {(commit.sha === head ||
+            // the checkout on a PR's review edits
+            (head !== null && holds.some((held) => heldKey(held.branch) === commit.sha && held.commit === head))) && (
             <span class="head-pointer" title="HEAD - the commit checked out here">
               HEAD
             </span>

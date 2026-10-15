@@ -32,6 +32,22 @@ export const reloadForOwnChange = (): void => {
   window.location.reload();
 };
 
+/**
+ * the checkout moved by the page's own doing - a save from a commit's row
+ * puts it on the PR's review edits. Only a change of which review saves to
+ * disk needs the page loaded again; the branch alone is taken as it is
+ */
+export const adoptCheckout = (now: CheckoutNow | null | undefined): void => {
+  if (server === undefined || now === null || now === undefined) {
+    return;
+  }
+  server.checkedOut = now.branch ?? undefined;
+  checkoutStore.set({ branch: now.branch, head: now.head });
+  if ((now.editableReviewId ?? undefined) !== server.editableReviewId && ![...liveEditors.values()].some((editor) => editor.isDirty())) {
+    reloadForOwnChange();
+  }
+};
+
 const loadedStack = shell.reviews.map((review) => review.key).join(" ");
 
 export const followCheckout = (now: CheckoutNow | null | undefined, stack: string | null | undefined): void => {

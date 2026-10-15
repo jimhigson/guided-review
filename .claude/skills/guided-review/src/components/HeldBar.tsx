@@ -10,7 +10,7 @@ const HeldRow = ({ held, many }: { held: HeldEdits; many: boolean }) => {
   return (
     <div class="held-row">
       <span class="held-what">
-        {count} file{count === 1 ? "" : "s"} edited, held after <code title={held.subject}>{held.short}</code>
+        review edits: {count} file{count === 1 ? "" : "s"}, after <code title={held.subject}>{held.short}</code>
         {many ? <> on <code>{held.branch}</code></> : null}
       </span>
       <input
@@ -46,7 +46,7 @@ const HeldRow = ({ held, many }: { held: HeldEdits; many: boolean }) => {
       <button
         type="button"
         class="held-action is-quiet"
-        title="throw the held edits away (a backup ref keeps them)"
+        title="throw the review edits away (a backup ref keeps them)"
         onClick={() => void discardHeld(held.branch)}
       >
         Discard
@@ -66,7 +66,7 @@ export const HeldBar = () => {
     return null;
   }
   return (
-    <div class="held-bar" aria-label="Held edits">
+    <div class="held-bar" aria-label="Review edits">
       {here.map((held) => (
         <HeldRow key={held.branch} held={held} many={here.length > 1} />
       ))}

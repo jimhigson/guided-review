@@ -245,9 +245,9 @@ export const holdsHere = (): HeldEdits[] =>
 /** a PR's held edits as a stop of the commit bar */
 const heldStop = (held: HeldEdits): ReviewStop => ({
   key: heldKey(held.branch),
-  label: "held",
-  subject: `edits held after ${held.short}, not committed`,
-  refs: { before: { name: held.short, sha: held.anchor }, after: { name: "held edits", sha: "" } },
+  label: "review edits",
+  subject: `after ${held.short}, not committed into the PR yet`,
+  refs: { before: { name: held.short, sha: held.anchor }, after: { name: "review edits", sha: "" } },
   files: held.files,
 });
 
@@ -304,7 +304,7 @@ const composeStops = (): void => {
     : stops.map((stop) => ({ sha: stop.key, short: stop.label, subject: stop.subject, refs: stop.refs }));
   // held edits sit right after the commit they were made against
   commits = holdsHere().reduce((bar, held) => {
-    const entry = { ...heldStop(held), sha: heldKey(held.branch), short: "held" };
+    const entry = { ...heldStop(held), sha: heldKey(held.branch), short: "review edits" };
     const at = bar.findIndex((commit) => commit.sha === held.anchor);
     return at === -1 ? [...bar, entry] : [...bar.slice(0, at + 1), entry, ...bar.slice(at + 1)];
   }, listed);

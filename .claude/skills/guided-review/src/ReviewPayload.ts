@@ -76,7 +76,7 @@ export type HeldEdits = {
   subject: string;
   /** held against the PR's last commit, so its whole-PR rows show them */
   tip: boolean;
-  files: { path: string; status: string }[];
+  files: { path: string; status: string; from?: string }[];
 };
 
 /** where a PR's held edits are read on the commit bar */

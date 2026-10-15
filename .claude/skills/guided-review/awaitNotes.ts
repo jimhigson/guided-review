@@ -29,6 +29,8 @@ import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
+import { readShell, reviewOfNotes } from "./editPlace.ts";
+
 type NoteMessage = { from?: string; text?: string; commit?: string };
 type Note = { line?: number; text?: string; messages?: NoteMessage[] };
 type Notes = Record<string, Note[]>;
@@ -113,6 +115,30 @@ const pageOf = (): string | undefined => {
     .find((path) => readFileSync(path, "utf8").includes(`"reviewId":"${id}"`));
 };
 
+/** how to get the checkout where an edit for the note belongs - the commit
+    the reviewer was reading when they wrote it */
+const toEdit = (notes: Notes, where: string, html: string | undefined): string => {
+  const colon = where.lastIndexOf(":");
+  const note = notes[where.slice(0, colon)]?.find((candidate) => candidate.line === Number(where.slice(colon + 1)));
+  const reading = [...(Array.isArray(note?.messages) ? note.messages : [])].reverse().find((message) => message.from !== "agent")?.commit;
+  if (reading === "staged") {
+    return "it was written reading what is staged, which isn't edited - edit the files as they are on disk";
+  }
+  if (reading?.startsWith("held:") === true) {
+    return `git checkout --detach refs/guided-review/hold/${reading.slice("held:".length)}`;
+  }
+  if (reading !== undefined && reading !== "working" && reading !== "uncommitted") {
+    return `git checkout --detach ${reading}`;
+  }
+  const review = html === undefined ? undefined : reviewOfNotes(readShell(html), notesFile, html);
+  if (review?.aggregate === true) {
+    return "it was written reading every PR at once - ask the reviewer which PR the edit belongs in";
+  }
+  return review?.head === undefined ?
+      "edit the files in the checkout as they are"
+    : `with ${review.head} checked out, edit its files as they are; otherwise git checkout --detach ${review.head}`;
+};
+
 /** what an earlier run already reported, if one has run on this review */
 const readAwaited = (): Map<string, string> | undefined => {
   if (!existsSync(awaitedFile)) {
@@ -149,17 +175,19 @@ const printFresh = (): void => {
     return;
   }
   console.log(`${fresh.length} new review note(s):`);
+  const html = pageOf();
   for (const [where, text] of fresh.sort(([left], [right]) => (left < right ? -1 : 1))) {
     console.log(`- ${where}${readingAt(notes, where)} — ${text}`);
+    console.log(`  to edit for it: ${toEdit(notes, where, html)}`);
   }
   // said with every batch, so whoever is handed these knows how to answer
   // without going back to the skill's docs
   const skill = dirname(fileURLToPath(import.meta.url));
-  const html = pageOf();
   console.log(
-    "an edit a note asks for goes where the reviewer's own would from that row - into the PR's held edits, " +
-      "or to disk for the checked-out PR read whole; held.ts works out which:\n" +
-      `  node ${join(skill, "held.ts")} open --html ${html ?? "<review.html>"} --repo <checkout> --notes ${notesFile} --path <file> --line <n>\n` +
+    "edit with your usual tools, in the served checkout - an edit goes where the reviewer's own would from that row. " +
+      "Checked out at a PR's commit (detached), everything you change - deletions and renames too - is folded within a " +
+      "second or two into that PR's \"review edits\" commit after it, for the reviewer to commit or amend when they're " +
+      "happy: don't commit, amend or check anything else out yourself, and leave the checkout where it is when done\n" +
       `answer each in its own thread - the text is markdown (\`code\`, **bold**, lists, links, fenced blocks):\n` +
       `  node ${join(skill, "reply.ts")} --notes ${notesFile} --path <file> --line <n> --text '<markdown>'\n` +
       "having edited files for it, name every one - the reply lists them as links to each in the review:\n" +

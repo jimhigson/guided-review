@@ -26,8 +26,7 @@
  *                 --edited src/foo.ts --edited src/util/foo.ts --text "moved it"
  *
  * The reply then ends in a list of them, each a link that reads that file in
- * the page, where the edit landed: on disk, or in the PR's held edits - the
- * same place held.ts put it.
+ * the page, where the edit landed: on disk, or in the PR's review edits.
  */
 
 import { existsSync, readFileSync, writeFileSync } from "node:fs";

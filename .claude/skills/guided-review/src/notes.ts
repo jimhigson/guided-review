@@ -16,7 +16,7 @@ export type NoteMessage = {
   asking?: boolean;
   /** what the reviewer was reading when they wrote it: a commit, or held
       edits (`held:<branch>`) - absent reading the PR whole. Where an edit
-      they ask for belongs, as their own would go from that row (held.ts) */
+      they ask for belongs, as their own would go from that row */
   commit?: string;
 };
 

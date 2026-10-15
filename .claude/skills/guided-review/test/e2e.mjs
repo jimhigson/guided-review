@@ -318,7 +318,7 @@ const scenarioA = async () => {
   await other.locator('.row[data-path="a.ts"] .diff-toggle').click().catch(() => {});
   await sleep(1500);
   const hint = await other.locator(".editor-bar .hint").first().innerText().catch(() => "");
-  check(S, "on another branch the editors hold their edits, rather than save to disk", hint.includes("edits are held on top of this PR"), hint);
+  check(S, "on another branch the editors hold their edits, rather than save to disk", hint.includes("review edits commit, after its last commit"), hint);
   await other.close();
   sh("git checkout -q feature && git stash pop -q", repo);
 
@@ -478,7 +478,7 @@ const scenarioF = async () => {
     await page.locator(".row .diff-toggle").first().click();
     await sleep(2500);
     const hint = await page.locator(".editor-bar .hint").first().innerText().catch(() => "");
-    check(S, "a commit's diff says its edits are held against it", hint.includes("edits are held against this commit"), hint);
+    check(S, "a commit's diff says its edits are held against it", hint.includes("review edits commit, after this commit"), hint);
     const commitRefs = await page.locator(".diff-refs").first().innerText().catch(() => "");
     check(S, "a commit's diff names its parent and itself", /^diff main \(\w{7}\) → feature~1 \(\w{7}\)$/.test(commitRefs.trim()), commitRefs);
     sh("printf 'x\\n' > z.txt && git add z.txt && git commit -qm later", repo);
@@ -622,7 +622,7 @@ const scenarioG = async () => {
   const commit = await diffOf("a.ts", sh("git rev-parse HEAD", repo).trim());
   check(S, "the commit is its parent → itself", commit.before?.includes("a = 1;") && commit.after?.includes("a = 10;"), `${commit.before?.split("\n")[0]} → ${commit.after?.split("\n")[0]}`);
   check(S, "the commit names its sides", /^diff main \(\w{7}\) → feature \(\w{7}\)$/.test(commit.refs), commit.refs);
-  check(S, "an edit to the commit is held against it, not saved to disk", commit.hint.includes("edits are held against this commit"), commit.hint);
+  check(S, "an edit to the commit is held against it, not saved to disk", commit.hint.includes("review edits commit, after this commit"), commit.hint);
 
   await openStop("staged");
   sh("git add b.ts", repo);
@@ -1417,14 +1417,14 @@ const scenarioO = async () => {
   const heldOne = await until(() => held("one"));
   check(S, "editing a commit holds the edit", heldOne !== undefined && git(`rev-parse ${heldOne}^`) === one2);
   check(S, "...without moving the branch", git("rev-parse one") === one3);
-  await until(async () => (await bar()).includes("held"));
+  await until(async () => (await bar()).some((text) => text.startsWith("review edits")));
   const order = await bar();
-  check(S, "the held edits sit on the commit bar right after that commit", order.indexOf("held") === order.findIndex((text) => text.startsWith(one2.slice(0, 7))) + 1, JSON.stringify(order));
+  check(S, "the held edits sit on the commit bar right after that commit", order.findIndex((text) => text.startsWith("review edits")) === order.findIndex((text) => text.startsWith(one2.slice(0, 7))) + 1, JSON.stringify(order));
   check(S, "the stack bar marks the PR as holding edits", (await page.locator(".stack-step", { hasText: "one" }).locator(".stack-held").count()) === 1);
   const heldBar = (await page.locator(".held-bar").innerText().catch(() => "")).replace(/\s+/g, " ");
-  check(S, "the held bar says what is held, and after which commit", heldBar.includes("1 file edited") && heldBar.includes(one2.slice(0, 7)), heldBar);
+  check(S, "the held bar says what is held, and after which commit", heldBar.includes("review edits: 1 file,") && heldBar.includes(one2.slice(0, 7)), heldBar);
 
-  await page.locator(".commit-bar .commit-step", { hasText: "held" }).click();
+  await page.locator(".commit-bar .commit-step", { hasText: "review edits" }).click();
   await sleep(1500);
   await openDiff(page, "b.ts");
   const heldRow = await model(page, "modified", `held:one:b.ts`);
@@ -1603,11 +1603,11 @@ const scenarioP = async () => {
   await sleep(2000);
   await typeInto(`${first}:x.ts`, " held", 4);
   check(S, "a commit of the bar holds its edit", (await until(() => held())) !== undefined && git(`rev-parse ${held()}^`) === first);
-  check(S, "...leaving the disk alone", !readFileSync(join(repo, "x.ts"), "utf8").includes("held"));
+  check(S, "...with the checkout moved onto those review edits, the edit in its files", readFileSync(join(repo, "x.ts"), "utf8").includes("x4 held") && git("rev-parse HEAD") === held());
 
   // an editor with an edit not saved - here, refused, as held elsewhere -
   // isn't thrown away by a switch made outside the page: it is asked
-  const second = git("rev-parse HEAD");
+  const second = git("rev-parse feature");
   await page.locator(".commit-bar .commit-step", { hasText: second.slice(0, 7) }).click();
   await sleep(2000);
   await typeInto(`${second}:x.ts`, " unsaved", 6);
@@ -1701,7 +1701,7 @@ const scenarioR = async () => {
   gitInit(repo);
   const git = (cmd) => sh(`git ${cmd}`, repo).trim();
   const nine = (prefix, change = {}) => Array.from({ length: 9 }, (_, index) => change[index + 1] ?? `${prefix}${index + 1}`).join("\n") + "\n";
-  write(repo, { "x.ts": nine("x") });
+  write(repo, { "x.ts": nine("x"), "gone.ts": "export const gone = 1;\n", "old.ts": nine("old") });
   sh("git add -A && git commit -qm base && git checkout -qb feature", repo);
   write(repo, { "x.ts": nine("x", { 2: "x2 first" }) });
   sh("git commit -qam first", repo);
@@ -1716,9 +1716,9 @@ const scenarioR = async () => {
   const server = await serve(repo, html);
   const { page, errors } = await open(server.port);
   const held = () => sh("git for-each-ref --format='%(objectname)' refs/guided-review/hold/feature", repo).trim();
-  const heldTs = (args) => {
+  const shOk = (cmd) => {
     try {
-      return { ok: true, out: execFileSync(process.execPath, [`${SKILL}/held.ts`, ...args], { cwd: repo, encoding: "utf8", stdio: "pipe" }) };
+      return { ok: true, out: sh(cmd, repo) };
     } catch (error) {
       return { ok: false, out: `${error.stdout ?? ""}${error.stderr ?? ""}` };
     }
@@ -1761,19 +1761,35 @@ const scenarioR = async () => {
   check(S, "a note records the commit it was written reading", written?.commit === first, JSON.stringify(written));
   await until(() => heard.includes("new review note"));
   check(S, "the agent is told what the note was reading", heard.includes(`(reading ${first.slice(0, 9)})`), heard.split("\n").slice(0, 3).join(" / "));
-  check(S, "...and how to make the edit it asks for", heard.includes("held.ts open") && heard.includes(html), heard.split("\n").slice(2, 4).join(" / "));
+  check(S, "...and how to put the checkout where the edit belongs", heard.includes(`git checkout --detach ${first}`), heard.split("\n").slice(1, 3).join(" / "));
+  check(S, "...and that it edits with its usual tools, not a special one", heard.includes("usual tools") && !heard.includes("held.ts"), heard);
   watcher.kill();
 
-  // the agent makes it, into the held edits against that commit
-  const dir = join(ROOT, "r-held");
-  const opened = heldTs(["open", "--html", html, "--repo", repo, "--notes", notesFile, "--path", "x.ts", "--line", "4", "--dir", dir]);
-  check(S, "held.ts opens the PR as of the commit the note was reading", opened.ok && readFileSync(join(dir, "x.ts"), "utf8") === nine("x", { 2: "x2 first" }), opened.out);
-  writeFileSync(join(dir, "x.ts"), nine("x", { 2: "x2 first", 4: "x4 hello" }));
-  const saved = heldTs(["save", "--dir", dir]);
-  check(S, "held.ts save holds the edit against that commit", saved.ok && held() !== "" && git(`rev-parse ${held()}^`) === first, saved.out);
+  // the agent makes it the ordinary way: checks the commit out, edits, deletes, renames
+  const went = shOk(`git checkout -q --detach ${first}`);
+  check(S, "the agent can check the note's commit out", went.ok, went.out);
+  writeFileSync(join(repo, "x.ts"), nine("x", { 2: "x2 first", 4: "x4 hello" }));
+  rmSync(join(repo, "gone.ts"));
+  sh("git mv old.ts renamed.ts", repo);
+  const folded = await until(() => (held() !== "" && sh("git status --porcelain", repo).trim() === "" ? true : undefined), 15_000);
+  check(S, "the server folds the checkout's edits into the PR's review edits commit after that commit", folded === true && git(`rev-parse ${held()}^`) === first, sh("git status --porcelain", repo));
+  check(S, "...named review edits", git(`log -1 --format=%s ${held()}`) === "review edits");
+  check(S, "...holding the edit", git(`show ${held()}:x.ts`) === nine("x", { 2: "x2 first", 4: "x4 hello" }).trimEnd());
+  check(S, "...and the deletion", shOk(`git cat-file -e ${held()}:gone.ts`).ok === false);
+  check(S, "...and the rename", git(`show ${held()}:renamed.ts`) === nine("old").trimEnd() && shOk(`git cat-file -e ${held()}:old.ts`).ok === false);
+  check(S, "...with the checkout on it, detached", git("rev-parse HEAD") === held() && shOk("git symbolic-ref -q HEAD").ok === false);
   check(S, "...moving no branch", git("rev-parse feature") === second);
-  const shown = await until(async () => (await page.locator(".commit-bar .commit-step", { hasText: "held" }).count()) === 1);
-  check(S, "...and the reviewer sees it held, on the commit bar", shown === true);
+  const shown = await until(async () => (await page.locator(".commit-bar .commit-step", { hasText: "review edits" }).count()) === 1, 15_000);
+  check(S, "...and the reviewer sees the review edits on the commit bar", shown === true);
+  const pointed = await until(async () => ((await page.locator(".commit-bar .commit-step", { hasText: "review edits" }).locator(".head-pointer").count()) === 1 ? true : undefined));
+  check(S, "...wearing the HEAD pointer", pointed === true);
+  const renamedShown = await until(async () => ((await page.locator(".held-what").innerText().catch(() => "")).includes("3 files") ? true : undefined));
+  check(S, "...a rename counted once", renamedShown === true, await page.locator(".held-what").innerText().catch(() => ""));
+  // the agent's checkout reloaded the page: back to the note's row
+  await page.locator(".commit-bar .commit-step", { hasText: first.slice(0, 7) }).click().catch(() => {});
+  await sleep(1000);
+  const xToggle = page.locator(`.row[data-path="x.ts"] .diff-toggle`).first();
+  if ((await xToggle.getAttribute("aria-expanded").catch(() => null)) !== "true") await xToggle.click();
   const rowNow = await until(async () => ((await model(page, "modified", `${first}:x.ts`))?.includes("x4 hello") ? true : undefined));
   check(S, "...and in the row the note is on", rowNow === true);
 
@@ -1787,7 +1803,7 @@ const scenarioR = async () => {
   check(S, "...which the page shows as a link to the file in the review", linked === true);
   await page.evaluate(() => (window.__beforeLink = true));
   await fileLink.first().click();
-  const landed = await until(async () => ((await page.locator(".commit-bar .commit-step.is-current", { hasText: "held" }).count()) === 1 ? true : undefined));
+  const landed = await until(async () => ((await page.locator(".commit-bar .commit-step.is-current", { hasText: "review edits" }).count()) === 1 ? true : undefined));
   check(S, "...and following it reads the file on the held edits' stop", landed === true && new URL(page.url()).searchParams.get("commit") === "held:feature" && new URL(page.url()).searchParams.get("file") === "x.ts", page.url());
   check(S, "...in place, without reloading the page", await page.evaluate(() => window.__beforeLink === true));
 
@@ -1795,17 +1811,19 @@ const scenarioR = async () => {
   await page.locator(".commit-bar .commit-step", { hasText: second.slice(0, 7) }).click();
   await sleep(1500);
   await writeNote(`${second}:x.ts`, 8, "and x8 too");
-  const refused = heldTs(["open", "--html", html, "--repo", repo, "--notes", notesFile, "--path", "x.ts", "--line", "8", "--dir", join(ROOT, "r-held2")]);
-  check(S, "a note on another commit, with edits held elsewhere, is refused, saying why", !refused.ok && refused.out.includes("already held"), refused.out);
+  // one place per PR: on another commit of it, nothing is folded
+  const beforeOther = held();
+  sh(`git checkout -q --detach ${second}`, repo);
+  writeFileSync(join(repo, "x.ts"), nine("x", { 2: "x2 first", 8: "x8 too" }));
+  await sleep(3000);
+  check(S, "edits on another commit, with review edits after a different one, aren't folded", held() === beforeOther && git("rev-parse HEAD") === second && sh("git status --porcelain", repo).includes("x.ts"));
+  sh("git checkout -q -- . && git checkout -q feature", repo);
 
   // the checked-out PR read whole: the edit is the disk's
-  sh("git checkout -q feature", repo);
   await page.goto(`http://127.0.0.1:${server.port}/`);
   await page.waitForSelector(".row", { state: "attached" });
   await sleep(1500);
   await writeNote("x.ts", 2, "and x2 on disk");
-  const disk = heldTs(["open", "--html", html, "--repo", repo, "--notes", notesFile, "--path", "x.ts", "--line", "2", "--dir", join(ROOT, "r-held3")]);
-  check(S, "a note on the checked-out PR read whole is the disk's to change", disk.ok && disk.out.includes("saves to disk") && !existsSync(join(ROOT, "r-held3")), disk.out);
   replyTs(["--path", "x.ts", "--line", "2", "--text", "done", "--edited", "x.ts", "--edited", "y.ts"]);
   const diskAnswer = JSON.parse(readFileSync(notesFile, "utf8"))["x.ts"].find((note) => note.line === 2).messages.at(-1).text;
   check(S, "an edit made on disk is linked to the PR read whole, one link per file", !diskAnswer.includes("held") && !diskAnswer.includes("commit=") && diskAnswer.includes("[`x.ts`](?review=") && diskAnswer.includes("file=y.ts"), diskAnswer);

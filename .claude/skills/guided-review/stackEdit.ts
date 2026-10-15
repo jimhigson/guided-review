@@ -1,6 +1,11 @@
 /* Editing any PR of a stack from the review page: a holding space for the
  * edits, committing or amending them, and restacking the PRs above.
  *
+ * The holding space is a real commit, "review edits", right after the commit
+ * being edited. The served checkout can sit on it, detached, and then anyone
+ * - the reader, an agent - edits its files as usual: the server folds what
+ * changed into it (foldIntoHold), deletions and renames included.
+ *
  * Everything here is git plumbing - a scratch index, hash-object, write-tree,
  * commit-tree, merge-tree, update-ref - so no edit and no replay needs a
  * checkout, touches anyone's working tree or index, or moves a branch until
@@ -100,6 +105,17 @@ export const changedBetween = (repo: string, from: string, to: string): { path: 
     .map((line) => {
       const [status = "M", path = ""] = line.split("\t");
       return { path, status: status.charAt(0) };
+    });
+
+/** the same, with renames found: a renamed file is one entry, at its new
+    path, `from` its old one */
+export const renamesBetween = (repo: string, from: string, to: string): { path: string; status: string; from?: string }[] =>
+  git(repo, ["diff-tree", "-r", "-M", "--no-commit-id", "--name-status", from, to])
+    .split("\n")
+    .filter((line) => line !== "")
+    .map((line) => {
+      const [status = "M", first = "", second] = line.split("\t");
+      return second === undefined ? { path: first, status: status.charAt(0) } : { path: second, status: status.charAt(0), from: first };
     });
 
 /** a backup's name: to the millisecond, so two moves in the same second
@@ -215,7 +231,7 @@ export const saveToHold = (
   // edited back to what the commit has: nothing is held any more
   const next =
     tree === treeOf(repo, anchor) ? undefined : (
-      commitTree(repo, tree, [anchor], `Held edits on ${branch}\n\nMade in the guided review page, not committed yet.\n`)
+      commitTree(repo, tree, [anchor], reviewEditsMessage(branch))
     );
   swapRef(repo, holdRef(branch), next, held?.commit);
   return { sha: sha256(content), counts: countsBetween(repo, anchor, next ?? anchor, path), held: next !== undefined };
@@ -229,6 +245,61 @@ export const discardHold = (repo: string, branch: string): void => {
   }
   git(repo, ["update-ref", backupRef(`hold/${branch}`, stamp()), held.commit]);
   swapRef(repo, holdRef(branch), undefined, held.commit);
+};
+
+/** the review edits commit's message - its subject is its name */
+export const reviewEditsSubject = "review edits";
+const reviewEditsMessage = (branch: string): string =>
+  `${reviewEditsSubject}\n\nEdits to ${branch} made during its guided review, not committed into it yet.\n`;
+
+/** the tree of a checkout's files as they are - every change, deletion and
+    new file, .gitignore respected - built in a scratch index, so the
+    checkout's own index isn't touched */
+const treeOfFiles = (repo: string): string => {
+  const scratch = mkdtempSync(join(tmpdir(), "guided-review-index-"));
+  const env = { GIT_INDEX_FILE: join(scratch, "index") };
+  try {
+    git(repo, ["read-tree", "HEAD"], { env });
+    git(repo, ["add", "-A", "."], { env });
+    return git(repo, ["write-tree"], { env }).trim();
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+};
+
+/** whether the checkout's files differ from its HEAD at all */
+export const checkoutChanged = (repo: string): boolean =>
+  git(repo, ["status", "--porcelain", "--untracked-files=all"]).trim() !== "";
+
+/**
+ * the checkout's changes, folded into the PR's review edits: the checkout is
+ * detached at them (or at `anchor`, before there are any), and whatever its
+ * files now say becomes the review edits commit, HEAD moving with it. Its
+ * files aren't touched - a write that lands while this runs is still a
+ * change afterwards, and folded next time. Edited back to what `anchor` has,
+ * there are no review edits any more, and HEAD is `anchor` again
+ */
+export const foldIntoHold = (repo: string, branch: string, anchor: string): { folded: string[] } => {
+  const head = git(repo, ["rev-parse", "HEAD"]).trim();
+  const held = heldOn(repo, branch);
+  if (head !== (held?.commit ?? anchor) || held !== undefined && held.anchor !== anchor) {
+    throw new EditRefused(`the checkout isn't on the review edits of ${branch}`);
+  }
+  const tree = treeOfFiles(repo);
+  if (tree === treeOf(repo, head)) {
+    return { folded: [] };
+  }
+  const folded = git(repo, ["diff-tree", "-r", "--name-only", "--no-commit-id", head, tree]).split("\n").filter((line) => line !== "");
+  if (held !== undefined && Date.now() - Number(git(repo, ["log", "-1", "--format=%ct", held.commit]).trim()) * 1_000 > backupEveryMs) {
+    git(repo, ["update-ref", backupRef(`hold/${branch}`, stamp()), held.commit]);
+  }
+  const next = tree === treeOf(repo, anchor) ? undefined : commitTree(repo, tree, [anchor], reviewEditsMessage(branch));
+  swapRef(repo, holdRef(branch), next, held?.commit);
+  git(repo, ["update-ref", "--no-deref", "HEAD", next ?? anchor, head]);
+  // the index to the new HEAD, its stat info refreshed - the files are
+  // already what it holds
+  git(repo, ["reset", "-q"]);
+  return { folded };
 };
 
 /** the commits a branch adds over its base, oldest first */

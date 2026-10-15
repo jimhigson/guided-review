@@ -273,8 +273,8 @@ export const StackBar = ({ state }: StackBarProps) => {
             })()
           }
           {holds.some((held) => held.branch === review.head) && (
-            <span class="stack-held" title={`${review.head ?? ""} has edits held, not committed`}>
-              held
+            <span class="stack-held" title={`${review.head ?? ""} has review edits, not committed into it yet`}>
+              review edits
             </span>
           )}
           <CheckoutPointer branch={review.head} />

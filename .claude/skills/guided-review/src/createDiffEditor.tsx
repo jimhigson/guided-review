@@ -15,6 +15,7 @@ import { focusNoteOnLine, NoteZone } from "./components/NoteZone.tsx";
 import { type DiffView, diffViewStore, showsBothSides } from "./diffView.ts";
 import { githubStore } from "./github.ts";
 import { threadsOnLine } from "./githubTypes.ts";
+import { adoptCheckout, type CheckoutNow } from "./checkoutSync.ts";
 import { notifyDiskConflict } from "./diskConflict.ts";
 import { fetchFileFromDisk } from "./fileSync.ts";
 import { type FileFromDisk, liveEditors } from "./liveEditors.ts";
@@ -413,24 +414,25 @@ export const createDiffEditor = (
   /** a save into the PR's held edits: the server checks the content it is
       replacing is what this editor started from, as a disk save does */
   const writeToHeld = async (held: Extract<SaveTarget, { kind: "held" }>): Promise<void> => {
-    setStatus({ kind: "", text: "holding…" });
+    setStatus({ kind: "", text: "saving…" });
     const response = await fetch(`/held/save?review=${encodeURIComponent(reviewId)}`, {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-Review-Token": server?.token ?? "" },
       body: JSON.stringify({ commit: held.commit, row: held.row, path, content: modified.getValue(), sha }),
     }).catch(() => undefined);
     if (response?.ok === true) {
-      const result = (await response.json()) as { sha: string; added: number; removed: number };
+      const result = (await response.json()) as { sha: string; added: number; removed: number; checkout?: CheckoutNow | null };
       ({ sha } = result);
       dirty = false;
       setDirty(false);
       setCounts([result.added, result.removed]);
-      setStatus({ kind: "state-saved", text: `held  +${result.added} −${result.removed}` });
+      setStatus({ kind: "state-saved", text: `in review edits  +${result.added} −${result.removed}` });
+      adoptCheckout(result.checkout);
       return;
     }
     const said = response === undefined ? "the review server didn't answer" : ((await response.json().catch(() => ({}))) as { error?: string }).error;
-    setStatus({ kind: "state-error", text: "not held" });
-    toast(`not held: ${said ?? "save failed"}`, "warn");
+    setStatus({ kind: "state-error", text: "not saved" });
+    toast(`not saved into the review edits: ${said ?? "save failed"}`, "warn");
   };
 
   const writeToDisk = async (): Promise<void> => {
