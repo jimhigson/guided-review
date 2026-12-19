@@ -109,7 +109,8 @@ const open = async (port, scheme = "dark") => {
     if (message.type() === "error" && !/favicon|404/.test(message.text())) errors.push(message.text());
   });
   await page.goto(`http://127.0.0.1:${port}/`);
-  await page.waitForSelector(".row");
+  // attached, not visible: a review read to the end loads with its chapters folded
+  await page.waitForSelector(".row", { state: "attached" });
   await sleep(800);
   return { page, errors };
 };
@@ -266,7 +267,7 @@ const scenarioA = async () => {
   const b = await rowInfo(page, "b.ts");
   const bModel = await model(page, "modified", "b.ts");
   check(S, "uncommitted edit kept through the rebuild", bModel?.includes("added = true") === true);
-  check(S, "a read file the rebuild didn't change stays read", b?.ticked === true && !b.chips.includes("Changed since read"), JSON.stringify(b?.chips));
+  check(S, "a read file the rebuild didn't change stays read", b?.ticked === true && !b.chips.some((chip) => chip.startsWith("Changed since")), JSON.stringify(b?.chips));
   check(S, "counts include the uncommitted edit", b?.stat?.startsWith("+2 −1"), b?.stat);
   const aModel = await model(page, "modified", "a.ts");
   const a = await rowInfo(page, "a.ts");
@@ -281,7 +282,9 @@ const scenarioA = async () => {
   sh("git checkout -q -- a.ts", repo);
   await sleep(2500);
 
-  // 2. a rebase onto a moved main, with uncommitted work
+  // 2. a rebase onto a moved main, with uncommitted work - a.ts read first
+  await page.locator('.row[data-path="a.ts"] input.tick').check();
+  await sleep(1500);
   sh("git stash -q -u -m harness && git checkout -q main", repo);
   swap(repo, "a.ts", "one = 1", "one = 111");
   sh("git commit -qam 'main moves' && git checkout -q feature && git rebase -q main && git stash pop -q", repo);
@@ -289,8 +292,15 @@ const scenarioA = async () => {
   check(S, "a rebase rebuilds: the before side is the new main", rebuilt2 === true);
   const y2 = await rowInfo(page, "y.ts");
   check(S, "moved box survives the rebase", y2?.movedLabels?.[0]?.includes("moved here from x.ts:3"), y2?.movedLabels?.[0]);
-  const a2 = await rowInfo(page, "a.ts");
-  check(S, "a file whose before side moved isn't 'read' any more", a2?.ticked === false);
+  // main moved a.ts two lines from the PR's own edit to it: both sides of the
+  // diff changed, but not what the PR does - so it is still read
+  const a2 = await until(async () => {
+    const row = await rowInfo(page, "a.ts");
+    return row?.ticked === true ? row : undefined;
+  });
+  check(S, "a file whose before side moved, but not its change, stays read", a2?.ticked === true && !a2.chips.some((chip) => chip.startsWith("Changed since")), JSON.stringify(a2?.chips));
+  await page.locator('.row[data-path="a.ts"] input.tick').uncheck();
+  await sleep(1000);
   const b2 = await model(page, "modified", "b.ts");
   check(S, "uncommitted edit kept through the rebase", b2?.includes("added = true") === true);
 
@@ -814,7 +824,7 @@ const scenarioJ = async () => {
   sh("printf 'const aa = 3;\\n' >> a.ts && printf 'const bb = 3;\\n' >> b.ts", repo);
   const ticksFile = join(ROOT, id, "ticks.json");
   const server = await serve(repo, html);
-  const { page, errors } = await open(server.port);
+  let { page, errors } = await open(server.port);
   const isTicked = (path) => page.locator(`.row[data-path="${path}"] input.tick`).isChecked();
 
   // 1. tick a file with uncommitted edits, reload: still ticked
@@ -828,7 +838,7 @@ const scenarioJ = async () => {
   await page.waitForSelector(".row");
   await sleep(5000);
   check(S, "reloading keeps the tick on a file with uncommitted edits", (await isTicked("a.ts")) && (await isTicked("b.ts")));
-  check(S, "...and doesn't mark it changed", (await rowInfo(page, "a.ts"))?.chips.includes("Changed since read") === false, JSON.stringify((await rowInfo(page, "a.ts"))?.chips));
+  check(S, "...and doesn't mark it changed", (await rowInfo(page, "a.ts"))?.chips.some((chip) => chip.startsWith("Changed since")) === false, JSON.stringify((await rowInfo(page, "a.ts"))?.chips));
 
   // an old ticks.json - plain keys - still works, and keeps its ticks too
   writeFileSync(ticksFile, JSON.stringify(["a.ts", "b.ts"]));
@@ -842,20 +852,59 @@ const scenarioJ = async () => {
   writeFileSync(ticksFile, JSON.stringify(["a.ts", "b.ts", "c.ts"]));
   const taken = await until(async () => (await isTicked("b.ts")) && (await isTicked("c.ts")));
   check(S, "a tick written to ticks.json from outside is taken up", taken === true);
-  // another read file really changes: it unticks - and nothing else may
+  // another read file really changes: it stays read, marked as changed since
+  // - and nothing else may be
+  const changedChip = async (path) => (await rowInfo(page, path))?.chips.some((chip) => chip.startsWith("Changed since ticked"));
   sh("printf 'const cc = 3;\\n' >> c.ts", repo);
-  const cGone = await until(async () => !(await isTicked("c.ts")));
+  const cMarked = await until(() => changedChip("c.ts"));
   await sleep(3000);
-  check(S, "a read file that really changed unticks", cGone === true);
-  check(S, "...while an outside tick survives that unrelated change", await isTicked("b.ts"));
-  check(S, "...as does the page's own tick", await isTicked("a.ts"));
+  check(S, "a read file that really changed is marked changed since ticked", cMarked === true);
+  check(S, "...and stays ticked", await isTicked("c.ts"));
+  check(S, "...while an outside tick survives that unrelated change, unmarked", (await isTicked("b.ts")) && !(await changedChip("b.ts")));
+  check(S, "...as does the page's own tick", (await isTicked("a.ts")) && !(await changedChip("a.ts")));
 
-  // 3. editing a ticked file after the tick still unticks it
+  // 3. editing a ticked file after the tick: it stays ticked, and its diff
+  // says which hunks were read and which came since
   sh("printf 'const aaa = 4;\\n' >> a.ts", repo);
-  const unticked = await until(async () => !(await isTicked("a.ts")));
-  check(S, "editing a ticked file afterwards unticks it", unticked === true);
-  check(S, "...marked changed since read", (await rowInfo(page, "a.ts"))?.chips.includes("Changed since read"), JSON.stringify((await rowInfo(page, "a.ts"))?.chips));
-  check(S, "...while the other tick stays", await isTicked("b.ts"));
+  const aMarked = await until(() => changedChip("a.ts"));
+  check(S, "editing a ticked file afterwards marks it changed since ticked", aMarked === true, JSON.stringify((await rowInfo(page, "a.ts"))?.chips));
+  check(S, "...and leaves it ticked", await isTicked("a.ts"));
+  check(S, "...and unfolded, the change there to see", await page.locator('.row[data-path="a.ts"] .row-body').isVisible());
+  check(S, "...while the other tick stays, unmarked", (await isTicked("b.ts")) && !(await changedChip("b.ts")));
+  await openDiff(page, "a.ts");
+  const labelsOf = (path) =>
+    page.locator(`.row[data-path="${path}"] .tick-label`).evaluateAll((labels) => labels.map((label) => label.textContent.trim()));
+  // a one-line file's edits are all one hunk: it changed since
+  const aLabels = await until(async () => {
+    const labels = await labelsOf("a.ts");
+    return labels.length >= 1 ? labels : undefined;
+  });
+  check(S, "the diff marks the hunk that changed since ticked", JSON.stringify(aLabels) === '["changes since ticked"]', JSON.stringify(aLabels));
+  check(S, "...the line itself new since shaded", (await page.locator('.row[data-path="a.ts"] .tick-since-new').count()) >= 1);
+  // the tick's sides are kept by the server, by tick
+  check(S, "what a tick was of is kept beside the ticks", existsSync(join(ROOT, id, "ticked")));
+  // undoing the change puts the file back to what was read: not changed since
+  sh("sed -i.bak '$d' a.ts && rm a.ts.bak", repo);
+  const unmarked = await until(async () => !(await changedChip("a.ts")));
+  check(S, "undoing the change since unmarks it", unmarked === true, JSON.stringify((await rowInfo(page, "a.ts"))?.chips));
+  check(S, "...and its marks go from the diff", (await until(async () => (await labelsOf("a.ts")).length === 0)) === true, JSON.stringify(await labelsOf("a.ts")));
+  // Mark read: the changes since are read too
+  await page.locator('.row[data-path="c.ts"] .chip-changed .chip-action').click();
+  const cRead = await until(async () => !(await changedChip("c.ts")));
+  check(S, "Mark read clears the mark, the file still ticked", cRead === true && (await isTicked("c.ts")));
+  await sleep(1500);
+  const cEntry = JSON.parse(readFileSync(ticksFile, "utf8")).find((entry) => entry.key === "c.ts");
+  check(S, "...and the tick is of the file as it is now", typeof cEntry?.sha === "string", JSON.stringify(cEntry));
+  await page.reload();
+  await page.waitForSelector(".row");
+  await sleep(5000);
+  check(S, "...which a reload doesn't mark changed again", (await isTicked("c.ts")) && !(await changedChip("c.ts")));
+  // a change made while no page is open is found when one opens
+  await page.close();
+  sh("printf 'const ccc = 5;\\n' >> c.ts", repo);
+  ({ page } = await open(server.port));
+  const foundLater = await until(() => page.locator('.row[data-path="c.ts"] .chip-changed').count());
+  check(S, "a ticked file changed while no page was open is marked as one opens", foundLater >= 1 && (await page.locator('.row[data-path="c.ts"] input.tick').isChecked()));
   check(S, "no page errors", errors.length === 0, errors.slice(0, 3).join(" | "));
   await page.close();
   server.stop();
@@ -1832,7 +1881,300 @@ const scenarioR = async () => {
   server.stop();
 };
 
-const scenarios = { R: scenarioR, Q: scenarioQ, P: scenarioP, O: scenarioO, N: scenarioN, M: scenarioM, L: scenarioL, K: scenarioK, J: scenarioJ, I: scenarioI, H: scenarioH, G: scenarioG, A: scenarioA, B: scenarioB, C: scenarioC, D: scenarioD, E: scenarioE, F: scenarioF };
+
+/* ---- S: a tick is of the change, so it survives a rebase ------------------
+   ticks are judged by what a diff changes - each hunk's lines out and in -
+   not by hashes of the files: a branch rebased onto an upstream edit in
+   lines it never touched (an import rewritten, a line next to its own edit),
+   or a commit remade byte for byte, is still what was read. Only a change
+   to the change itself marks a ticked file changed */
+const scenarioS = async () => {
+  const S = "S";
+  const repo = fresh("repo-s");
+  gitInit(repo);
+  const body = Array.from({ length: 30 }, (_, i) => `export const v${i} = ${i};`).join("\n") + "\n";
+  write(repo, { "a.ts": `import { x } from "./x";\n${body}`, "b.ts": body, "x.ts": "export const x = 1;\n" });
+  sh("git add . && git commit -qm base && git checkout -qb feature", repo);
+  swap(repo, "a.ts", "v20 = 20", "v20 = 2000");
+  swap(repo, "b.ts", "v3 = 3", "v3 = 300");
+  sh("git commit -qam 'feature: a and b'", repo);
+  swap(repo, "b.ts", "v25 = 25", "v25 = 2500");
+  sh("git commit -qam 'feature: more b'", repo);
+  const id = `s-${Date.now()}`;
+  const { html } = build(
+    repo,
+    "s",
+    { meta: { title: "S" }, groups: [{ title: "All", items: ["a.ts", "b.ts"].map((path) => ({ path, status: "M" })) }] },
+    `--mode pr --base main --head feature --id ${id}`,
+  );
+  const server = await serve(repo, html);
+  let { page, errors } = await open(server.port);
+  const isTicked = (path) => page.locator(`.row[data-path="${path}"] input.tick`).isChecked();
+  const changed = async (path) => (await rowInfo(page, path))?.chips.some((chip) => chip.startsWith("Changed since")) === true;
+  const openCommit = async (label) => {
+    const step = page.locator(".commit-bar .commit-step", { hasText: label }).first();
+    if (await step.isDisabled()) return; // already the one being read
+    await step.click();
+    await page.waitForSelector(".row");
+    await sleep(1500);
+  };
+
+  // read: both files over the whole PR, and both rows of the first commit,
+  // and the second commit's
+  await until(() => page.locator(".commit-bar .commit-step").count());
+  for (const path of ["a.ts", "b.ts"]) await page.locator(`.row[data-path="${path}"] input.tick`).check();
+  await openCommit("feature: a and b");
+  for (const path of ["a.ts", "b.ts"]) await page.locator(`.row[data-path="${path}"] input.tick`).check();
+  await openCommit("feature: more b");
+  await page.locator('.row[data-path="b.ts"] input.tick').check();
+  await sleep(1500);
+
+  // upstream rewrites the import - a line the PR never touches - and a line
+  // two away from the PR's own edit to b.ts, within its context; the branch
+  // is rebased onto it, with no new edit of its own
+  const upstream = join(ROOT, "repo-s-upstream");
+  sh(`git worktree add -q ${upstream} main`, repo);
+  swap(upstream, "a.ts", 'from "./x"', 'from "./x.ts"');
+  swap(upstream, "b.ts", "v0 = 0", "v0 = 0 + 0");
+  sh("git commit -qam 'upstream: imports with extensions'", upstream);
+  const oldCommits = sh("git rev-list main..feature", repo).trim().split("\n");
+  sh("git rebase -q main", repo);
+  check(S, "(the rebase remade the branch's commits)", !oldCommits.includes(sh("git rev-parse HEAD", repo).trim()));
+  const rebuilt = await until(async () => (await toasts(page)).some((text) => text.includes("rebuilt")), 30_000);
+  check(S, "the rebase rebuilds the review", rebuilt === true);
+  await sleep(4000);
+  const stored = JSON.parse(readFileSync(join(ROOT, id, "ticks.json"), "utf8")).map((entry) => entry.key ?? entry);
+  check(S, "the commits' rows' ticks follow them to what the rebase made of them", stored.length === 5 && !stored.some((key) => oldCommits.some((sha) => key.startsWith(sha))), JSON.stringify(stored));
+
+  // whole PR: the rebase changed both files' before and after - their hashes
+  // - but not what the PR does to them
+  await openCommit("all");
+  check(S, "a file whose untouched import was rewritten upstream stays ticked", await isTicked("a.ts"));
+  check(S, "...and isn't marked changed", !(await changed("a.ts")), JSON.stringify((await rowInfo(page, "a.ts"))?.chips));
+  check(S, "a file edited upstream right beside the PR's own edit stays ticked", await isTicked("b.ts"));
+  check(S, "...and isn't marked changed", !(await changed("b.ts")), JSON.stringify((await rowInfo(page, "b.ts"))?.chips));
+
+  // commit by commit: each commit is a new sha now, its rows' ticks still hold
+  await openCommit("feature: a and b");
+  check(S, "a rebased commit's rows stay ticked", (await isTicked("a.ts")) && (await isTicked("b.ts")));
+  check(S, "...unmarked", !(await changed("a.ts")) && !(await changed("b.ts")));
+  await openCommit("feature: more b");
+  check(S, "the next commit's row too", (await isTicked("b.ts")) && !(await changed("b.ts")));
+
+  // a commit remade byte for byte - a new hash, the same content
+  const before = sh("git rev-parse HEAD", repo).trim();
+  sh("git commit -q --amend --no-edit --date='2001-01-01T00:00:00'", repo);
+  check(S, "(the amend made a new commit)", sh("git rev-parse HEAD", repo).trim() !== before);
+  const rebuiltAgain = await until(async () => (await toasts(page)).filter((text) => text.includes("rebuilt")).length > 0 && (await page.locator(".commit-bar .commit-step", { hasText: "feature: more b" }).count()) > 0, 30_000);
+  await sleep(4000);
+  await openCommit("feature: more b");
+  check(S, "a commit amended with nothing changed keeps its row's tick", rebuiltAgain === true && (await isTicked("b.ts")) && !(await changed("b.ts")));
+
+  // and a real change to what the PR does still says so - ticked, marked
+  await openCommit("all");
+  swap(repo, "b.ts", "v3 = 300", "v3 = 301");
+  const marked = await until(() => changed("b.ts"));
+  check(S, "a change to the PR's own edit marks the file changed since ticked", marked === true);
+  check(S, "...still ticked", await isTicked("b.ts"));
+  check(S, "...while the file whose change is the same stays unmarked", !(await changed("a.ts")));
+  check(S, "no page errors", errors.length === 0, errors.slice(0, 3).join(" | "));
+  await page.close();
+  server.stop();
+};
+
+
+/* ---- T: what a ticked file changed, bubbles out of sight, long files ------
+   a ticked file changing again marks each hunk of its diff read or new; a
+   comment out of sight - on a ticked file's pill, in a folded chapter, on
+   another commit - still shows as a speech bubble; an editor grows as its
+   unchanged stretches unfold; and a file too long to embed can be shown
+   anyway */
+const scenarioT = async () => {
+  const S = "T";
+  const repo = fresh("repo-t");
+  gitInit(repo);
+  const lines = (name, n) => Array.from({ length: n }, (_, i) => `export const ${name}${i} = ${i};`).join("\n") + "\n";
+  write(repo, { "a.ts": lines("v", 60), "b.ts": "const b = 1;\n", "c.ts": "const c = 1;\n", "big.ts": lines("w", 80) });
+  sh("git add . && git commit -qm base && git checkout -qb feature", repo);
+  swap(repo, "a.ts", "v5 = 5", "v5 = 500");
+  swap(repo, "a.ts", "v50 = 50", "v50 = 5000");
+  swap(repo, "b.ts", "b = 1", "b = 2");
+  sh("git commit -qam 'first: a and b'", repo);
+  swap(repo, "c.ts", "c = 1", "c = 2");
+  swap(repo, "big.ts", "w3 = 3", "w3 = 300");
+  sh("git commit -qam 'second: c and big'", repo);
+  const id = `t-${Date.now()}`;
+  const { html } = build(
+    repo,
+    "t",
+    {
+      meta: { title: "T" },
+      groups: [
+        { title: "Edits", items: ["a.ts", "b.ts"].map((path) => ({ path, status: "M" })) },
+        { title: "More", items: ["c.ts", "big.ts"].map((path) => ({ path, status: "M" })) },
+      ],
+    },
+    `--mode pr --base main --head feature --max-side-lines 70 --id ${id}`,
+  );
+  const server = await serve(repo, html);
+  const { page, errors } = await open(server.port);
+  const row = (path) => page.locator(`.row[data-path="${path}"]`);
+
+  // a file too long to embed: shown anyway, from the server
+  await row("big.ts").locator(".diff-toggle").click();
+  const button = row("big.ts").locator(".show-anyway");
+  check(S, "a file too long to embed offers to show it anyway", await button.waitFor().then(() => true, () => false));
+  await button.click();
+  const bigAfter = await until(() => model(page, "modified", "big.ts"));
+  check(S, "...and shows it, whole", bigAfter === readFileSync(join(repo, "big.ts"), "utf8"), String(bigAfter?.length));
+  check(S, "...with its before side", (await model(page, "original", "big.ts")) === sh("git show main:big.ts", repo));
+  check(S, "...editable like any other", (await rowInfo(page, "big.ts"))?.hint?.startsWith("editable") === true, (await rowInfo(page, "big.ts"))?.hint);
+
+  // unfolding an unchanged stretch grows the editor, rather than scrolling
+  // the whole file inside a box the height of the folded one
+  await openDiff(page, "a.ts");
+  await sleep(1000);
+  const heightOf = () => row("a.ts").locator(".diff-monaco").evaluate((node) => node.getBoundingClientRect().height);
+  const folded = await heightOf();
+  await row("a.ts").locator('.diff-hidden-lines a[title="Show Unchanged Region"]').first().click();
+  const grown = await until(async () => {
+    const now = await heightOf();
+    return now > folded + 200 ? now : undefined;
+  }, 5000);
+  check(S, "unfolding unchanged lines grows the editor to fit them", grown !== undefined, `${folded} → ${await heightOf()}`);
+  await row("a.ts").locator('.diff-hidden-lines a[title="Show Unchanged Region"]').first().click().catch(() => {});
+
+  // a ticked file changing again: each hunk says whether it was read
+  await row("a.ts").locator("input.tick").check();
+  await sleep(1500);
+  swap(repo, "a.ts", "v50 = 5000", "v50 = 5001");
+  const marked = await until(async () => (await rowInfo(page, "a.ts"))?.chips.some((chip) => chip.startsWith("Changed since ticked")));
+  check(S, "a ticked file that changes again stays ticked, marked", marked === true && (await row("a.ts").locator("input.tick").isChecked()));
+  const labels = await until(async () => {
+    const now = await row("a.ts").locator(".tick-label").evaluateAll((nodes) => nodes.map((node) => node.textContent.trim()));
+    return now.length === 2 ? now : undefined;
+  });
+  check(S, "the hunk read is marked previously ticked, the one changed since so", JSON.stringify(labels) === '["previously ticked","changes since ticked"]', JSON.stringify(labels));
+  check(S, "...its gutter too, hunk by hunk", (await row("a.ts").locator(".tick-edge-prev").count()) >= 1 && (await row("a.ts").locator(".tick-edge-since").count()) >= 1);
+  check(S, "the sidebar pill stands out", (await page.locator('.tree-file.is-ticked.is-changed').count()) === 1);
+
+  // comments out of sight
+  const token = readFileSync(join(ROOT, id, "token"), "utf8").trim();
+  const post = (path, body) =>
+    fetch(`http://127.0.0.1:${server.port}${path}?review=${encodeURIComponent(id)}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Review-Token": token },
+      body: JSON.stringify(body),
+    });
+  const first = sh("git rev-parse feature~1", repo).trim();
+  await post("/notes", { "b.ts": [{ line: 1, messages: [{ from: "reviewer", text: "why 2?", commit: first }] }] });
+  // reading the last of a chapter folds it in the sidebar: its comment shows
+  // on the chapter instead
+  await row("b.ts").locator("input.tick").check();
+  const sideChapter = page.locator(".tree-group", { hasText: "Edits" }).locator(".tree-group-head");
+  const chapterBubble = await until(() => sideChapter.locator(".note-bubble.is-waiting").count());
+  check(S, "a chapter read to the end folds in the sidebar, showing its files' comments as a bubble", chapterBubble === 1);
+  check(S, "...and the chapter without comments shows none", (await page.locator(".tree-group", { hasText: "More" }).locator(".tree-group-head .note-bubble").count()) === 0);
+  await sideChapter.locator(".caret").click();
+  await sleep(300);
+  check(S, "unfolded, the chapter carries no bubble of its own", (await sideChapter.locator(".note-bubble").count()) === 0);
+  check(S, "...and the ticked file's pill shows it", (await page.locator(".tree-file.is-ticked .note-bubble.is-waiting").count()) === 1);
+  check(S, "...as does its folded row", (await row("b.ts").locator(".row-head .note-bubble").count()) === 1);
+  const commitBubble = await until(() => page.locator(".commit-bar .commit-step", { hasText: "first: a and b" }).locator(".note-bubble.is-waiting").count());
+  check(S, "the commit the comment was written on shows a bubble on its pill", commitBubble === 1);
+  check(S, "...and the other commit doesn't", (await page.locator(".commit-bar .commit-step", { hasText: "second: c and big" }).locator(".note-bubble").count()) === 0);
+  const mainChapter = page.locator(".group", { hasText: "Edits" }).first().locator(".group-head");
+  await mainChapter.locator(".caret").click();
+  await sleep(300);
+  check(S, "a folded chapter in the reading order shows a bubble too", (await mainChapter.locator(".note-bubble").count()) === 1);
+  // answered: the commit's pill has nothing waiting any more
+  await post("/notes", { "b.ts": [{ line: 1, messages: [{ from: "reviewer", text: "why 2?", commit: first }, { from: "agent", text: "it was asked for" }] }] });
+  const cleared = await until(async () => (await page.locator(".commit-bar .commit-step", { hasText: "first: a and b" }).locator(".note-bubble").count()) === 0);
+  check(S, "once answered, the commit's pill drops its bubble", cleared === true);
+  check(S, "...and the pill's bubble fills", (await page.locator(".tree-file.is-ticked .note-bubble.is-answered").count()) === 1);
+  check(S, "no page errors", errors.length === 0, errors.slice(0, 3).join(" | "));
+  await page.close();
+  server.stop();
+};
+
+
+/* ---- U: the stack as it is here, pushed or not ----------------------------
+   a stack is read from its local branches by default - resolved from the
+   gh stack this checkout is on, and each PR's head read from its branch
+   here even when it has a PR number - and a PR whose branch has commits its
+   remote doesn't is labelled "unpushed", live: a push clears it, a commit
+   brings it back. A comment waiting on another PR shows on its pill */
+const scenarioU = async () => {
+  const S = "U";
+  const repo = join(ROOT, "repo-u");
+  rmSync(repo, { recursive: true, force: true });
+  sh(`${SKILL}/fixtures/localStack.sh ${repo}`, ROOT);
+  sh("git checkout -q api", repo);
+
+  // the local stack is the default, and a branch of it resolves as it
+  const bare = JSON.parse(sh(`node ${SKILL}/resolveStack.ts`, repo));
+  check(S, "resolveStack with nothing named is the local gh stack", bare.entries?.map((entry) => entry.head).join(" ") === "auth api ui" && JSON.stringify(bare.resolvedWith) === '["--stack"]', JSON.stringify(bare.resolvedWith));
+  const named = JSON.parse(sh(`node ${SKILL}/resolveStack.ts ui`, repo));
+  check(S, "...and a branch of it resolves as that stack, without asking the forge", named.entries?.length === 3 && named.current === "ui" && JSON.stringify(named.resolvedWith) === '["--stack"]', JSON.stringify(named));
+
+  // PR numbers for branches that exist here, and a remote with no PRs on it
+  // at all: each layer is still read from its branch here
+  const remote = join(ROOT, "repo-u-remote.git");
+  rmSync(remote, { recursive: true, force: true });
+  sh(`git init -q --bare ${remote} && git remote add origin ${remote} && git push -q origin main`, repo);
+  const dir = fresh("stack-u");
+  const entry = (head, base, number) => ({ key: String(number), label: `#${number}`, number, title: head, url: `https://example.invalid/pull/${number}`, base, head });
+  writeFileSync(join(dir, "stack.json"), JSON.stringify({ current: "2", entries: [entry("auth", "main", 1), entry("api", "auth", 2), entry("ui", "api", 3)] }));
+  for (const [key, base, head] of [["1", "main", "auth"], ["2", "auth", "api"]]) {
+    const listed = sh(`${SKILL}/changedFiles.sh pr ${base} ${head}`, repo).trim().split("\n").map((line) => line.split("\t"));
+    writeFileSync(join(dir, `${key}.groups.json`), JSON.stringify({ meta: { title: head }, groups: [{ title: head, items: listed.map(([status, path]) => ({ path, status: status.charAt(0) })) }] }));
+  }
+  const html = join(ROOT, "u.html");
+  let built = true;
+  try {
+    sh(`node ${SKILL}/buildStack.ts --dir ${dir} --out ${html} --repo .`, repo);
+  } catch {
+    built = false;
+  }
+  check(S, "a stack of PRs whose branches are here builds from them, with nothing fetched", built);
+  if (!built) return;
+  const reviews = shellOf(html).filter((review) => review.aggregate !== true);
+  check(S, "...each read from its local branch", reviews.every((review) => review.local === true), JSON.stringify(reviews.map((review) => review.local)));
+  check(S, "...and none of them pushed", reviews.every((review) => review.unpushed === true));
+
+  const server = await serve(repo, html);
+  const { page, errors } = await open(server.port);
+  const step = (name) => page.locator(".stack-step", { has: page.locator(".stack-number", { hasText: new RegExp(`^${name}$`) }) });
+  const unpushed = async () =>
+    Promise.all(["#1", "#2", "#3"].map(async (name) => (await step(name).locator(".stack-unpushed").count()) === 1));
+  check(S, "every PR not pushed says so in the stack bar", (await unpushed()).every(Boolean), JSON.stringify(await unpushed()));
+
+  sh("git push -q origin auth", repo);
+  const pushed = await until(async () => JSON.stringify(await unpushed()) === "[false,true,true]");
+  check(S, "pushing a PR's branch clears its label, live", pushed === true, JSON.stringify(await unpushed()));
+  sh("git checkout -q auth && git commit -q --allow-empty -m 'one more' && git checkout -q api", repo);
+  const ahead = await until(async () => JSON.stringify(await unpushed()) === "[true,true,true]", 20_000);
+  check(S, "...and a commit on it since brings the label back", ahead === true, JSON.stringify(await unpushed()));
+
+  // a comment waiting on another PR shows on that PR's pill
+  const other = reviews.find((review) => review.key === "1");
+  const token = readFileSync(join(ROOT, other.reviewId, "token"), "utf8").trim();
+  await fetch(`http://127.0.0.1:${server.port}/notes?review=${encodeURIComponent(other.reviewId)}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Review-Token": token },
+    body: JSON.stringify({ "src/auth/token.ts": [{ line: 1, messages: [{ from: "reviewer", text: "why?" }] }] }),
+  });
+  await page.reload();
+  await page.waitForSelector(".row", { state: "attached" });
+  const bubble = await until(() => step("#1").locator(".note-bubble.is-waiting").count(), 20_000);
+  check(S, "a PR with a comment waiting shows a bubble on its pill", bubble === 1);
+  check(S, "...and a PR without one doesn't", (await step("#3").locator(".note-bubble").count()) === 0);
+  check(S, "no page errors", errors.length === 0, errors.slice(0, 3).join(" | "));
+  await page.close();
+  server.stop();
+};
+
+const scenarios = { U: scenarioU, T: scenarioT, S: scenarioS, R: scenarioR, Q: scenarioQ, P: scenarioP, O: scenarioO, N: scenarioN, M: scenarioM, L: scenarioL, K: scenarioK, J: scenarioJ, I: scenarioI, H: scenarioH, G: scenarioG, A: scenarioA, B: scenarioB, C: scenarioC, D: scenarioD, E: scenarioE, F: scenarioF };
 try {
   browser = await chromium.launch();
 } catch (error) {

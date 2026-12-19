@@ -11,6 +11,8 @@ export type FileFromDisk = {
 
 export type LiveEditor = {
   sha: () => string;
+  /** the file as the editor has it now */
+  content: () => string;
   refreshNotes: () => void;
   /** loads disk content into the editor unconditionally - the caller decides
       whether discarding any unsaved edit is the right call first */

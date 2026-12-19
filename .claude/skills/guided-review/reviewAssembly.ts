@@ -826,18 +826,60 @@ export const editIndexOf = (repo: string, layers: EditLayer[]): EditIndex => {
   return { commits, byPath };
 };
 
-/** the ref a stack layer's head is read from: a PR's fetched head
-    (resolvePr.sh's convention), or the branch itself when the layer is only
-    local and there is nothing to fetch */
-export const stackHeadRef = (entry: StackEntry): string =>
-  entry.number === undefined ? entry.head : `refs/review/pr${entry.number}`;
-
 const refExists = (repo: string, ref: string): boolean =>
   git(repo, "rev-parse", "--verify", "--quiet", ref).trim() !== "";
 
-/** the trunk a stack's bottom layer sits on, preferring the remote's copy
-    where there is one - a stack nobody has pushed only has the local branch */
-export const stackTrunkRef = (repo: string, trunk: string): string => {
+/** whether `ancestor` is in `of`'s history - git says so by exit status
+    alone, which `git()` can't tell from an empty answer */
+const isAncestor = (repo: string, ancestor: string, of: string): boolean => {
+  try {
+    execFileSync("git", ["merge-base", "--is-ancestor", ancestor, of], { cwd: repo, stdio: "ignore" });
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/** a layer's own branch, here in this checkout - the stack as the reader has
+    it, which is what is reviewed whenever there is one: pushed or not, ahead
+    of its PR or not. A fork's PR can share a branch name with something
+    unrelated here, so it never counts */
+const localBranchOf = (repo: string, entry: StackEntry): string | undefined =>
+  entry.fork !== true && refExists(repo, `refs/heads/${entry.head}`) ? entry.head : undefined;
+
+/** the ref a stack layer's head is read from: its local branch where this
+    checkout has one, else - a PR nobody has checked out here - its head as
+    fetched from the forge (resolvePr.sh's convention) */
+export const stackHeadRef = (repo: string, entry: StackEntry): string =>
+  localBranchOf(repo, entry) ?? (entry.number === undefined ? entry.head : `refs/review/pr${entry.number}`);
+
+/**
+ * of the candidate bases, the one whose fork point with `head` is nearest to
+ * it - so a three-dot diff from it holds only the head's own commits. The
+ * trunk is usually best read from the remote (a local main left behind
+ * would count every commit since as the head's), but a branch the head was
+ * rebased onto locally is best read locally (its remote copy, behind, would
+ * count the branch's unpushed commits as the head's)
+ */
+export const nearestBase = (repo: string, candidates: string[], head: string): string | undefined => {
+  const found = candidates.filter((ref) => refExists(repo, ref));
+  let best: { ref: string; at: string } | undefined;
+  for (const ref of found) {
+    const at = git(repo, "merge-base", ref, head).trim();
+    if (at === "") {
+      continue;
+    }
+    if (best === undefined || (at !== best.at && isAncestor(repo, best.at, at))) {
+      best = { ref, at };
+    }
+  }
+  return best?.ref ?? found[0];
+};
+
+/** the trunk a stack's bottom layer sits on: the remote's copy or the local
+    branch, whichever the bottom layer forks from nearer its head - a stack
+    nobody has pushed only has the local branch */
+export const stackTrunkRef = (repo: string, trunk: string, bottomHead?: string): string => {
   // a local-only stack usually has no remote at all; fetching anyway would
   // print git's "'origin' does not appear to be a git repository" over a
   // build that is going fine
@@ -852,13 +894,19 @@ export const stackTrunkRef = (repo: string, trunk: string): string => {
       }
     }
   }
+  const candidates = [`origin/${trunk}`, trunk];
+  if (bottomHead !== undefined) {
+    return nearestBase(repo, candidates, bottomHead) ?? trunk;
+  }
   return refExists(repo, `origin/${trunk}`) ? `origin/${trunk}` : trunk;
 };
 
 /**
- * fetches every layer's head to where stackHeadRef reads it. Strict, a layer
- * that can't be had is an error; otherwise it is a warning, for a build that
- * only wants the layer for its edit index
+ * makes every layer's head readable where stackHeadRef reads it. A layer
+ * with a branch here is read from it - nothing to fetch. One without is a PR
+ * fetched from the forge: strict, one that can't be had is an error;
+ * otherwise a warning, for a build that only wants the layer for its edit
+ * index
  */
 export const fetchStackRefs = (repo: string, entries: StackEntry[], strict: boolean): void => {
   const fail = (message: string, cause?: unknown): void => {
@@ -868,24 +916,52 @@ export const fetchStackRefs = (repo: string, entries: StackEntry[], strict: bool
     console.error(`warning: ${message}`);
   };
   for (const entry of entries) {
-    if (entry.number === undefined) {
-      // local-only: its branch in this checkout is the only copy
-      if (!refExists(repo, entry.head)) {
-        fail(`${entry.head} is not a branch here - a local stack is reviewed from its own checkout`);
-      }
+    if (localBranchOf(repo, entry) !== undefined) {
       continue;
     }
+    if (entry.number === undefined) {
+      fail(`${entry.head} is not a branch here - a local stack is reviewed from its own checkout`);
+      continue;
+    }
+    const ref = stackHeadRef(repo, entry);
     try {
-      git(repo, "fetch", "--quiet", "--force", "origin", `refs/pull/${entry.number}/head:${stackHeadRef(entry)}`);
+      git(repo, "fetch", "--quiet", "--force", "origin", `refs/pull/${entry.number}/head:${ref}`);
     } catch (error) {
       // offline is survivable if an earlier fetch left the ref behind
-      if (!refExists(repo, stackHeadRef(entry))) {
-        fail(`could not fetch pr ${entry.number} and no ${stackHeadRef(entry)} exists locally`, error);
+      if (!refExists(repo, ref)) {
+        fail(`could not fetch pr ${entry.number} and no ${ref} exists locally`, error);
         continue;
       }
       console.error(`warning: fetching pr ${entry.number} failed; using the existing local ref`);
     }
   }
+};
+
+/**
+ * whether a branch has commits its remote doesn't: never pushed at all, or
+ * pushed and then added to - which is a PR the forge shows behind what is
+ * reviewed here. Undefined where there is no such branch here to ask about
+ * (a PR read from the forge is, by definition, what was pushed)
+ */
+export const isUnpushed = (repo: string, branch: string | undefined): boolean | undefined => {
+  if (branch === undefined || !refExists(repo, `refs/heads/${branch}`)) {
+    return undefined;
+  }
+  let upstream = "";
+  try {
+    upstream = execFileSync("git", ["rev-parse", "--abbrev-ref", "--symbolic-full-name", `${branch}@{upstream}`], {
+      cwd: repo,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+  } catch {
+    /* no upstream set: the remote's branch of the same name, if any, is it */
+  }
+  const remote = [upstream, `refs/remotes/origin/${branch}`].find((ref) => ref !== "" && refExists(repo, ref));
+  if (remote === undefined) {
+    return true;
+  }
+  return git(repo, "rev-list", "--count", `${remote}..refs/heads/${branch}`).trim() !== "0";
 };
 
 /** what a scope's diffs are between, named. A branch given by name keeps
@@ -1214,6 +1290,9 @@ export type StackEntry = {
   base: string;
   /** this layer's own branch */
   head: string;
+  /** a PR from another repo: its branch name says nothing about any branch
+      here, so it is always read from the forge */
+  fork?: boolean;
 };
 
 /** resolveStack.ts's output - the stack file both builders read */

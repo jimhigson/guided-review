@@ -7,7 +7,7 @@ import { editors, editorStore } from "../editor.ts";
 import { firstChangedLine } from "../firstChangedLine.ts";
 import { movedLinesOf } from "../movedCode.ts";
 import { notesStore } from "../notes.ts";
-import { changedSinceRead } from "../ticks.ts";
+import { changedSinceRead, markReadAgain } from "../ticks.ts";
 import { githubStore } from "../github.ts";
 import { threadsOffLine } from "../githubTypes.ts";
 import {
@@ -25,7 +25,9 @@ import {
 import { type ImageRow, type ReviewFile } from "../ReviewPayload.ts";
 import { registerRow, unregisterRow } from "../rowNodes.ts";
 import { payloadVersionStore, useStore } from "../stores.ts";
+import { countOfFile } from "../commentCounts.ts";
 import { AlsoEditedIn } from "./AlsoEditedIn.tsx";
+import { CommentBubble } from "./CommentBubble.tsx";
 import { GithubThread } from "./GithubThread.tsx";
 import { MonacoDiff } from "./MonacoDiff.tsx";
 import { PathLabel } from "./PathLabel.tsx";
@@ -128,12 +130,12 @@ export const Row = ({
     .join(", ");
   const href = links[fileKey(file)];
   const oldPath = renamedFrom?.[fileKey(file)];
-  const changedSince = useStore(changedSinceRead).has(tickKeyOf(file)) && !ticked;
+  const changedSince = useStore(changedSinceRead).has(tickKeyOf(file)) && ticked;
   const mechanical = payload.mechanical?.[fileKey(file)];
 
   return (
     <div
-      class={`row ${ticked ? "is-ticked" : ""} ${active ? "is-active" : ""}`}
+      class={`row ${ticked ? "is-ticked" : ""} ${changedSince ? "is-changed" : ""} ${active ? "is-active" : ""}`}
       ref={nodeRef}
       data-path={file.path}
     >
@@ -156,8 +158,22 @@ export const Row = ({
           </span>
         )}
         {changedSince && (
-          <span class="chip chip-changed" title="its diff changed after you ticked it as read">
-            Changed since read
+          <span
+            class="chip chip-changed"
+            title="its diff changed after you ticked it - the diff marks what was ticked and what came since"
+          >
+            Changed since ticked
+            <button
+              type="button"
+              class="chip-action"
+              title="the changes since are read too"
+              onClick={(event) => {
+                event.stopPropagation();
+                markReadAgain(tickKeyOf(file));
+              }}
+            >
+              Mark read
+            </button>
           </span>
         )}
         {conflict?.files[file.path] === "conflicted" && (
@@ -217,7 +233,9 @@ export const Row = ({
         >
           {editor.label} ↗
         </a>
-        {notes.length > 0 && <span class="note-count">{notes.length}</span>}
+        {/* a ticked file folds to its heading: the bubble says its notes are
+            still there, and whether any wait on an answer */}
+        <CommentBubble count={countOfFile(notes, undefined, file.path)} where="this file" />
         {prThreads.length > 0 && (
           <span
             class={`note-count gh-count ${openThreads === 0 ? "all-resolved" : ""}`}

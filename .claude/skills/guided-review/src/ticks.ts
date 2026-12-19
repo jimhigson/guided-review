@@ -6,6 +6,7 @@
 
 import { liveEditors } from "./liveEditors.ts";
 import { meta, payload, reviewId, server, sides } from "./payload.ts";
+import { changeSignature } from "./sinceTicked.ts";
 import { makeStore, toast } from "./stores.ts";
 
 // keyed by review: without it every review served on this port - or carried
@@ -18,9 +19,12 @@ const ticksUrl = (): string => `/ticks?review=${encodeURIComponent(reviewId)}`;
    {key, sha} for each, the sha an id of that diff - so "changed since read"
    means the diff really is different now, not that it differs from some
    snapshot the reader never saw (a build of the committed head, with the
-   reader's uncommitted work on top of it on disk). A plain key, as older
-   ticks.json files hold, takes the diff as it is the first time it is
-   looked at. */
+   reader's uncommitted work on top of it on disk). The id is of the change
+   alone - each hunk's lines out and in, not where they sit or what is around
+   them (see changeSignature) - so a rebase onto an upstream edit elsewhere in
+   the file, or a file rewritten byte for byte, leaves the tick standing. A
+   plain key, as older ticks.json files hold, takes the diff as it is the
+   first time it is looked at. */
 export type TickEntry = string | { key: string; sha: string };
 
 /** what each ticked key was of, when ticked */
@@ -35,17 +39,61 @@ const hashOf = (text: string): string => {
   return (hash >>> 0).toString(36);
 };
 
-/** the diff a row shows now: its before side, and its after side as the
-    disk (or its open editor) has it */
+const linesOf = (text: string): string[] => text.split(/\r\n|\r|\n/);
+
+/** the change a row shows now - its before side against its after side as
+    the disk (or its open editor) has it - by what it changes */
 const diffIdOf = (key: string): string | undefined => {
-  const side = sides[key];
-  if (side === undefined) {
-    return undefined;
-  }
-  return `${hashOf(side.before)}:${liveEditors.get(key)?.sha() ?? side.sha}`;
+  const now = sidesNow(key);
+  return now === undefined ? undefined : `d1:${hashOf(changeSignature(linesOf(now.before), linesOf(now.after)))}`;
 };
 
-/** ticks as stored: keys, taking each one's read-as id where it has one */
+/** the id ticks.json held before ids were of the change alone: both sides,
+    whole - still what an older tick is compared with, once */
+const legacyIdOf = (key: string): string | undefined => {
+  const side = sides[key];
+  return side === undefined ? undefined : `${hashOf(side.before)}:${liveEditors.get(key)?.sha() ?? side.sha}`;
+};
+
+/** the diff a row shows now, both sides - what a tick of it now is of. An
+    open editor has the after side as it is on disk; the payload's copy of it
+    is only refreshed for files with no editor open */
+const sidesNow = (key: string): { before: string; after: string } | undefined => {
+  const side = sides[key];
+  return side === undefined ? undefined : { before: side.before, after: liveEditors.get(key)?.content() ?? side.after };
+};
+
+/** keeps what a tick was of, so that when the file changes again the page
+    can show which of its changes were read and which came since. Served
+    only: an unserved page never changes under its reader */
+const keepTicked = (id: string, key: string): void => {
+  const now = sidesNow(key);
+  if (server === undefined || now === undefined) {
+    return;
+  }
+  void fetch(`/ticked/save?review=${encodeURIComponent(reviewId)}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Review-Token": server.token },
+    body: JSON.stringify({ id, ...now }),
+  }).catch(() => undefined);
+};
+
+/** the diff a ticked file was of when ticked, where the server kept it */
+export const readTicked = async (key: string): Promise<{ before: string; after: string } | undefined> => {
+  const id = readAs.get(key);
+  if (server === undefined || id === undefined) {
+    return undefined;
+  }
+  const response = await fetch(`/ticked/read?review=${encodeURIComponent(reviewId)}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Review-Token": server.token },
+    body: JSON.stringify({ id }),
+  }).catch(() => undefined);
+  return response?.ok === true ? ((await response.json()) as { before: string; after: string }) : undefined;
+};
+
+/** ticks as stored: keys, taking each one's read-as id where it has one. A
+    file ticked again somewhere else, of another diff, is read as of that */
 export const takeEntries = (entries: TickEntry[]): Set<string> => {
   const keys = new Set<string>();
   for (const entry of entries) {
@@ -53,6 +101,9 @@ export const takeEntries = (entries: TickEntry[]): Set<string> => {
       keys.add(entry);
     } else {
       keys.add(entry.key);
+      if (readAs.has(entry.key) && readAs.get(entry.key) !== entry.sha) {
+        clearChangedSinceRead(entry.key);
+      }
       readAs.set(entry.key, entry.sha);
     }
   }
@@ -65,11 +116,18 @@ const entriesOf = (ticked: Set<string>): TickEntry[] => {
   for (const key of [...readAs.keys()]) {
     if (!ticked.has(key)) readAs.delete(key);
   }
+  // unticked, a file isn't "read, then changed" any more - just not read
+  for (const key of changedSinceRead.get()) {
+    if (!ticked.has(key)) clearChangedSinceRead(key);
+  }
   return [...ticked].map((key) => {
-    const known = readAs.get(key) ?? diffIdOf(key);
-    if (known === undefined) return key;
-    readAs.set(key, known);
-    return { key, sha: known };
+    const was = readAs.get(key);
+    if (was !== undefined) return { key, sha: was };
+    const now = diffIdOf(key);
+    if (now === undefined) return key;
+    readAs.set(key, now);
+    keepTicked(now, key);
+    return { key, sha: now };
   });
 };
 
@@ -109,21 +167,34 @@ export const loadTicks = async (): Promise<Set<string>> => {
 };
 
 /** files whose diff changed after they were ticked as read - an agent acting
-    on a note, a rebase, another edit - by tick key. The app unticks them,
-    since "read" stopped being true, and their rows say why until they are
-    ticked again */
+    on a note, a rebase, another edit - by tick key. They stay ticked: what
+    was read is still read, and the diff marks which of its changes came
+    since. The row says so, and opens, until it is marked read again */
 export const changedSinceRead = makeStore(new Set<string>());
 
 /** asked once a row's sides are up to date with whatever just moved: marks
-    it only when it was ticked and its diff isn't the one ticked */
+    it when it was ticked and its diff isn't the one ticked - and unmarks it
+    when the diff is back to the one ticked (an edit undone) */
 export const markChangedSinceRead = (key: string): void => {
   // a file nobody has read yet changing is no news
-  if (!current.has(key) || changedSinceRead.get().has(key)) {
+  if (!current.has(key)) {
     return;
   }
   const now = diffIdOf(key);
   const was = readAs.get(key);
-  if (now === undefined || now === was) {
+  // a tick from before ids were of the change alone: the same diff, whole,
+  // is the same change - taken from here on by the id it has now
+  if (now !== undefined && was !== undefined && !was.startsWith("d1:") && was === legacyIdOf(key)) {
+    readAs.set(key, now);
+    keepTicked(now, key);
+    clearChangedSinceRead(key);
+    return;
+  }
+  if (now !== undefined && now === was) {
+    clearChangedSinceRead(key);
+    return;
+  }
+  if (now === undefined || changedSinceRead.get().has(key)) {
     return;
   }
   if (was === undefined) {
@@ -132,6 +203,26 @@ export const markChangedSinceRead = (key: string): void => {
     return;
   }
   changedSinceRead.set(new Set([...changedSinceRead.get(), key]));
+};
+
+/** what is read now is the file as it is: its changes since are read too */
+export const markReadAgain = (key: string): void => {
+  const now = diffIdOf(key);
+  if (now === undefined) {
+    return;
+  }
+  readAs.set(key, now);
+  keepTicked(now, key);
+  clearChangedSinceRead(key);
+  saveTicks(current);
+};
+
+/** every ticked file checked against the diff it was ticked of - as the page
+    loads, when the file may have changed while nobody had it open */
+export const checkTickedFiles = (): void => {
+  for (const key of current) {
+    markChangedSinceRead(key);
+  }
 };
 
 export const clearChangedSinceRead = (key: string): void => {

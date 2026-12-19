@@ -60,6 +60,8 @@ type ShellReview = {
   baseRef?: string;
   headSha?: string;
   block?: string;
+  /** read from its branch here - see unpushed() */
+  local?: boolean;
 };
 
 /** the slice of a review's payload this server reads */
@@ -83,7 +85,7 @@ const gitOut = (repo: string, ...args: string[]): string | undefined => {
 
 import { commentOnPr, fetchPrComments, replyToThread } from "./github.ts";
 import { type GithubReview } from "./src/githubTypes.ts";
-import { nameOfCommit } from "./reviewAssembly.ts";
+import { isUnpushed, nameOfCommit } from "./reviewAssembly.ts";
 import {
   applyPlan,
   changedBetween,
@@ -105,7 +107,7 @@ import {
   subjectOf,
 } from "./stackEdit.ts";
 import { parseNameStatus, type ScopeFile, scopeFiles, untrackedFiles } from "./scopeFiles.ts";
-import { type EditIndex, type RebuildRecipe, type ReviewStop, stagedRef, workingRef } from "./src/ReviewPayload.ts";
+import { type EditIndex, type RebuildRecipe, type ReviewStop, stagedRef, uncommittedRef, workingRef } from "./src/ReviewPayload.ts";
 
 const marker = "<!--REVIEW_SERVER-->";
 const shellPattern = /<script type="application\/json" id="shell">(?<json>[\s\S]*?)<\/script>/;
@@ -255,6 +257,9 @@ class ReviewStore {
   ticksFile: string;
   /** what prComments.ts last read off the forge for this review */
   githubFile: string;
+  /** what each tick was of, both sides, by the tick's own id - so a file that
+      changes after it was read can show which of its changes were read */
+  tickedDir: string;
   #seen: Set<string>;
 
   constructor(
@@ -276,6 +281,7 @@ class ReviewStore {
     this.notesMarkdown = join(dir, "notes.md");
     this.ticksFile = join(dir, "ticks.json");
     this.githubFile = join(dir, "github.json");
+    this.tickedDir = join(dir, "ticked");
     this.#seen = flatten(this.readNotes());
   }
 
@@ -321,6 +327,29 @@ class ReviewStore {
 
   writeTicks(ticked: unknown[]): void {
     writeFileSync(this.ticksFile, JSON.stringify(ticked, null, 2), "utf8");
+  }
+
+  /** a tick's id is the page's own, of any shape - named on disk by its hash */
+  #tickedFile(id: string): string {
+    return join(this.tickedDir, `${sha256(id)}.json`);
+  }
+
+  /** the diff a tick was of, as the page had it when ticked. The same diff
+      ticked twice is the same file, so a write over one changes nothing */
+  writeTicked(id: string, sides: { before: string; after: string }): void {
+    mkdirSync(this.tickedDir, { recursive: true });
+    writeFileSync(this.#tickedFile(id), JSON.stringify(sides), "utf8");
+  }
+
+  readTicked(id: string): { before: string; after: string } | undefined {
+    try {
+      const read = JSON.parse(ReviewStore.read(this.#tickedFile(id)) || "null") as { before?: unknown; after?: unknown } | null;
+      return typeof read?.before === "string" && typeof read.after === "string" ?
+          { before: read.before, after: read.after }
+        : undefined;
+    } catch {
+      return undefined;
+    }
   }
 
   /** the PR's comments, when prComments.ts has read them - undefined when it
@@ -581,6 +610,26 @@ class ReviewPage {
     };
   }
 
+  #unpushedFor = "";
+  #unpushed: string[] = [];
+
+  /** the branches of the page's PRs that have commits their remote doesn't -
+      worked out again only when a branch or a remote-tracking ref moves (a
+      commit, a push, a fetch), which one cheap git call can tell */
+  unpushed(): string[] {
+    this.#refreshShell();
+    const refs = gitOut(this.repo, "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads", "refs/remotes") ?? "";
+    if (refs === this.#unpushedFor) {
+      return this.#unpushed;
+    }
+    this.#unpushedFor = refs;
+    this.#unpushed = this.#reviews
+      .filter((review) => review.local === true && review.head !== undefined)
+      .map((review) => review.head ?? "")
+      .filter((branch) => isUnpushed(this.repo, branch) === true);
+    return this.#unpushed;
+  }
+
   /** the reviews the page carries, in order - what an open page compares
       with its own, to know the stack has changed under it */
   stackNow(): string {
@@ -756,10 +805,16 @@ class ReviewPage {
     console.log(
       `  the branch moved${store.movedBecause === "" ? "" : ` (${store.movedBecause})`} - rebuilding the review`,
     );
+    // a rebase remakes every commit: their rows' ticks, and any authored
+    // order naming them, follow each commit to what it became
+    const replaced = this.#rewritten(store.baseSha, store.headSha, base, head);
+    if (replaced.size > 0) {
+      this.#remapTicks(replaced);
+    }
     const dir = join(dirname(this.html), store.id);
     const groups = join(dir, "rebuild-groups.json");
     const leftOut = join(dir, "rebuild-left-out.json");
-    writeFileSync(groups, JSON.stringify(recipe.authored, null, 2), "utf8");
+    writeFileSync(groups, JSON.stringify(this.#remapAuthored(recipe.authored, replaced), null, 2), "utf8");
     writeFileSync(leftOut, JSON.stringify(recipe.leftOut), "utf8");
     const build = join(dirname(fileURLToPath(import.meta.url)), "build.ts");
     const child = spawn(
@@ -909,6 +964,10 @@ class ReviewPage {
         before = this.#show(`:${was}`);
         after = ReviewStore.read(this.resolveInRepo(path));
         numstat = gitOut(this.repo, "diff", "--numstat", "-M", "--", ...paths) ?? "";
+      } else if (stop === uncommittedRef) {
+        before = this.#show(`HEAD:${was}`);
+        after = ReviewStore.read(this.resolveInRepo(path));
+        numstat = gitOut(this.repo, "diff", "HEAD", "--numstat", "-M", "--", ...paths) ?? "";
       } else {
         before = this.#show(`${stop}^:${was}`);
         after = this.#show(`${stop}:${path}`);
@@ -1227,6 +1286,14 @@ class ReviewPage {
       the commits that were remade, the authored groups naming them, and the
       page itself, rebuilt */
   #afterMove(replaced: Map<string, string>): void {
+    this.#remapTicks(replaced);
+    this.rebuildNow(replaced);
+  }
+
+  /** every review's ticks of a commit's rows moved onto what that commit was
+      remade as - whether the diff a row shows is still the one ticked is the
+      page's to judge, by what it changes */
+  #remapTicks(replaced: Map<string, string>): void {
     const remapKey = (key: string): string => {
       const colon = key.indexOf(":");
       const commit = colon === -1 ? undefined : key.slice(0, colon);
@@ -1244,7 +1311,57 @@ class ReviewPage {
         store.writeTicks(moved);
       }
     }
-    this.rebuildNow(replaced);
+  }
+
+  /**
+   * each commit between an old base and head matched to what a rewrite made
+   * of it - a rebase, an amend - by what it changes: the lines it takes out
+   * and puts in, file by file, without the lines around them or where they
+   * sit. A commit rebased onto an upstream edit near its own is still
+   * itself. The rest are matched by subject, where one commit on each side
+   * has it - a commit whose change git had to redo in the rebase is still
+   * that commit, and its rows' ticks say which of its changes are new
+   */
+  #rewritten(oldBase: string, oldHead: string, newBase: string, newHead: string): Map<string, string> {
+    const commitsOf = (base: string, head: string): string[] =>
+      (gitOut(this.repo, "rev-list", "--reverse", `${base}..${head}`) ?? "").split("\n").filter((sha) => sha !== "");
+    const changeOf = (sha: string): string =>
+      sha256(
+        (gitOut(this.repo, "show", "--format=", "-U0", "--no-color", "--no-ext-diff", sha) ?? "")
+          .split("\n")
+          .filter((line) => line.startsWith("diff --git") || line.startsWith("+") || line.startsWith("-"))
+          .join("\n"),
+      );
+    const subjectOf = (sha: string): string => gitOut(this.repo, "log", "-1", "--format=%s", sha) ?? "";
+    const was = commitsOf(oldBase, oldHead);
+    const now = commitsOf(newBase, newHead).filter((sha) => !was.includes(sha));
+    const replaced = new Map<string, string>();
+    const left = was.filter((sha) => !now.includes(sha));
+    const byChange = new Map<string, string[]>();
+    for (const sha of now) {
+      const change = changeOf(sha);
+      byChange.set(change, [...(byChange.get(change) ?? []), sha]);
+    }
+    const unmatched: string[] = [];
+    for (const sha of left) {
+      const candidates = byChange.get(changeOf(sha)) ?? [];
+      const match = candidates.shift();
+      if (match === undefined) {
+        unmatched.push(sha);
+      } else {
+        replaced.set(sha, match);
+      }
+    }
+    const taken = new Set(replaced.values());
+    const rest = now.filter((sha) => !taken.has(sha));
+    for (const sha of unmatched) {
+      const subject = subjectOf(sha);
+      const same = rest.filter((other) => subjectOf(other) === subject);
+      if (same.length === 1 && unmatched.filter((other) => subjectOf(other) === subject).length === 1 && same[0] !== undefined) {
+        replaced.set(sha, same[0]);
+      }
+    }
+    return replaced;
   }
 
   /** an authored groups json with every commit it names that was remade
@@ -1684,6 +1801,21 @@ const handlePost = (
     respondJson(response, 200, { ok: true });
     return;
   }
+  if (path === "/ticked/save") {
+    const id = String(body.id ?? "");
+    if (id === "" || typeof body.before !== "string" || typeof body.after !== "string") {
+      respondJson(response, 400, { error: "a tick's id and both its sides" });
+      return;
+    }
+    store.writeTicked(id, { before: body.before, after: body.after });
+    respondJson(response, 200, { ok: true });
+    return;
+  }
+  if (path === "/ticked/read") {
+    const sides = store.readTicked(String(body.id ?? ""));
+    respondJson(response, sides === undefined ? 404 : 200, sides ?? { error: "not kept" });
+    return;
+  }
   if (path === "/handoff") {
     respondJson(response, 200, { count: store.handOff(body as Notes) });
     return;
@@ -1717,6 +1849,8 @@ const handlePost = (
       holds: reviewPage.holds(),
       // which branch is checked out, and so which review edits it
       checkout: reviewPage.checkoutNow(),
+      // which PRs' branches have commits not pushed yet
+      unpushed: reviewPage.unpushed(),
       // the reviews the page carries now - a PR joining the stack adds one
       stack: reviewPage.stackNow(),
       stale: reviewPage.stale(),
@@ -1756,6 +1890,30 @@ const handlePost = (
         response,
         200,
         reviewPage.stopSides(String(body.stop ?? ""), (body.files as { path: string; from?: string }[]) ?? []),
+      );
+    } catch (error) {
+      respondJson(response, 400, { error: (error as Error).message });
+    }
+    return;
+  }
+  if (path === "/sides") {
+    // a file the build left out for its length, asked for anyway: its sides
+    // as the row would have had them - the review's range (the disk, when
+    // the checkout is this review), or one commit or stop of it
+    const file = String(body.path ?? "");
+    const from = typeof body.from === "string" ? body.from : undefined;
+    const commit = typeof body.commit === "string" ? body.commit : undefined;
+    try {
+      reviewPage.resolveInRepo(file);
+      if (commit !== undefined && ![stagedRef, workingRef, uncommittedRef].includes(commit) && !/^[0-9a-f]{7,64}$/.test(commit)) {
+        throw new Error(`${commit} is not a commit of this review`);
+      }
+      respondJson(
+        response,
+        200,
+        commit === undefined ?
+          reviewPage.before(store, file, from, editable)
+        : reviewPage.stopSides(commit, [{ path: file, ...(from === undefined ? {} : { from }) }])[file],
       );
     } catch (error) {
       respondJson(response, 400, { error: (error as Error).message });

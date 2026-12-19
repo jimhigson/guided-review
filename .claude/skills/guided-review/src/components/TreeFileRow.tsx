@@ -1,10 +1,15 @@
 import { isImagePath } from "../imagePaths.ts";
-import { awaitingReply, messagesOf, type Note } from "../notes.ts";
+import { countOfFile } from "../commentCounts.ts";
+import { githubStore } from "../github.ts";
+import { type Note } from "../notes.ts";
 import { basename, dirname } from "../paths.ts";
 import { fileHref } from "../fileHref.ts";
 import { tickKeyOf } from "../payload.ts";
 import { type ReadingState } from "../readingState.ts";
 import { type ReviewFile } from "../ReviewPayload.ts";
+import { useStore } from "../stores.ts";
+import { changedSinceRead } from "../ticks.ts";
+import { CommentBubble } from "./CommentBubble.tsx";
 import { FileStatusChip } from "./FileStatusChip.tsx";
 import { TruncatedPathLabel } from "./PathLabel.tsx";
 
@@ -34,7 +39,9 @@ export type TreeFileRowProps = {
     flows inline with its ticked neighbours to save vertical space */
 export const TreeFileRow = ({ file, state, notes, showDir, item }: TreeFileRowProps) => {
   const ticked = state.ticked.has(tickKeyOf(file));
-  const waiting = notes.filter((note) => awaitingReply(messagesOf(note))).length;
+  const github = useStore(githubStore);
+  // read, then changed since: still a pill, but one that stands out
+  const changed = useStore(changedSinceRead).has(tickKeyOf(file)) && ticked;
   const label = (
     <>
       {!ticked && (
@@ -50,7 +57,7 @@ export const TreeFileRow = ({ file, state, notes, showDir, item }: TreeFileRowPr
   return (
     <li
       {...item?.props}
-      class={`tree-file tree-file-${file.status} ${ticked ? "is-ticked" : ""} ${state.activeId === file.id ? "is-active" : ""} ${item?.selected === true ? "is-selected" : ""}`}
+      class={`tree-file tree-file-${file.status} ${ticked ? "is-ticked" : ""} ${changed ? "is-changed" : ""} ${state.activeId === file.id ? "is-active" : ""} ${item?.selected === true ? "is-selected" : ""}`}
     >
       <input
         class="tick small"
@@ -86,21 +93,11 @@ export const TreeFileRow = ({ file, state, notes, showDir, item }: TreeFileRowPr
           {label}
         </a>
       }
-      {/* outlined while any thread waits on the agent, filled once it has
-          answered them all - kept on a ticked file too, since a reply
-          landing there is exactly what's worth noticing */}
-      {notes.length > 0 && (
-        <span
-          class={`note-count note-bubble ${waiting > 0 ? "is-waiting" : "is-answered"}`}
-          title={
-            waiting > 0 ?
-              `${notes.length} note(s), ${waiting} waiting on the agent`
-            : `${notes.length} note(s), all answered by the agent`
-          }
-        >
-          {notes.length}
-        </span>
-      )}
+      {/* outlined while any thread waits on an answer, filled once all have
+          one - kept on a ticked file's pill too, since a reply landing there
+          is exactly what's worth noticing. The PR's own threads on the file
+          count as well as the page's notes */}
+      <CommentBubble count={countOfFile(notes, github, file.path)} where="this file" />
     </li>
   );
 };

@@ -1,6 +1,11 @@
+import { addCounts, countOfFile, noComments } from "../commentCounts.ts";
+import { githubStore } from "../github.ts";
+import { notesStore } from "../notes.ts";
 import { tickKeyOf } from "../payload.ts";
 import { type ReadingState } from "../readingState.ts";
 import { type ReviewFile, type ReviewGroup } from "../ReviewPayload.ts";
+import { useStore } from "../stores.ts";
+import { CommentBubble } from "./CommentBubble.tsx";
 import { Row } from "./Row.tsx";
 
 export type GroupProps = {
@@ -13,6 +18,8 @@ export type GroupProps = {
 
 export const Group = ({ group, index, files, open, state }: GroupProps) => {
   const done = files.filter((file) => state.ticked.has(tickKeyOf(file))).length;
+  const notes = useStore(notesStore);
+  const github = useStore(githubStore);
 
   return (
     <section class={`group ${open ? "is-open" : ""}`}>
@@ -32,6 +39,16 @@ export const Group = ({ group, index, files, open, state }: GroupProps) => {
         <span class="group-count">
           {done}/{files.length} files
         </span>
+        {/* folded, its rows' comments are out of sight - so it carries them */}
+        {!open && (
+          <CommentBubble
+            count={[...new Set(files.map((file) => file.path))].reduce(
+              (sum, path) => addCounts(sum, countOfFile(notes[path] ?? [], github, path)),
+              noComments,
+            )}
+            where="this chapter"
+          />
+        )}
         <button
           type="button"
           class="caret"

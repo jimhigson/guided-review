@@ -9,11 +9,14 @@ import { useTree } from "@headless-tree/react";
 import { type ComponentChildren, type VNode } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 
+import { addCounts, countOfFile, noComments } from "../commentCounts.ts";
+import { githubStore } from "../github.ts";
 import { notesStore } from "../notes.ts";
 import { files as reviewFiles, tickKeyOf } from "../payload.ts";
 import { type ReadingState } from "../readingState.ts";
 import { type ReviewFile } from "../ReviewPayload.ts";
 import { payloadVersionStore, useStore } from "../stores.ts";
+import { CommentBubble } from "./CommentBubble.tsx";
 import { TreeFileRow } from "./TreeFileRow.tsx";
 
 /** a folder's heading: its own markup, inside the element the tree item is */
@@ -89,6 +92,7 @@ export type ContentsTreeProps = {
  */
 export const ContentsTree = ({ state, nodes, label, as: Container, rootClass }: ContentsTreeProps) => {
   const notes = useStore(notesStore);
+  const github = useStore(githubStore);
   const payloadVersion = useStore(payloadVersionStore);
   // what the reader folded or unfolded, over each folder's own default
   const [overrides, setOverrides] = useState(() => new Map<string, boolean>());
@@ -334,6 +338,16 @@ export const ContentsTree = ({ state, nodes, label, as: Container, rootClass }: 
           <span class="tree-count">
             {done}/{node.files.length}
           </span>
+        )}
+        {/* folded, its files' bubbles are out of sight - so it carries them */}
+        {!open && (
+          <CommentBubble
+            count={[...new Set(node.files.map((file) => file.path))].reduce(
+              (sum, path) => addCounts(sum, countOfFile(notes[path] ?? [], github, path)),
+              noComments,
+            )}
+            where={node.name}
+          />
         )}
         {node.tail?.(folder)}
       </>

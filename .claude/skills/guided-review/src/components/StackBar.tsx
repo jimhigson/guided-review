@@ -2,8 +2,10 @@ import { useEffect, useRef, useState } from "preact/hooks";
 
 import { prTip } from "../barTips.ts";
 import { checkoutStore, reloadForOwnChange } from "../checkoutSync.ts";
+import { type CommentCount, noComments, useReviewComments, useSiblingComments } from "../commentCounts.ts";
 import { restack } from "../heldActions.ts";
 import { staleStore } from "../heldSync.ts";
+import { unpushedStore } from "../pushState.ts";
 import { liveEditors } from "../liveEditors.ts";
 import { activeReview, files, holds, server, shell, total } from "../payload.ts";
 import { type ReadingState } from "../readingState.ts";
@@ -12,6 +14,7 @@ import { switchReview } from "../reviewSwitch.ts";
 import { loadStackProgress, setSiblingTicked, stackProgressStore } from "../stackProgress.ts";
 import { keepCurrentInView } from "./barScroll.ts";
 import { toast, useStore } from "../stores.ts";
+import { CommentBubble } from "./CommentBubble.tsx";
 
 /** checks the PR's branch out in the served checkout (`gh stack checkout`),
     then reloads - which review the checkout can edit is settled as the page
@@ -134,7 +137,13 @@ export type StackBarProps = { state: ReadingState };
 export const StackBar = ({ state }: StackBarProps) => {
   const progress = useStore(stackProgressStore);
   const stale = useStore(staleStore);
+  const unpushed = useStore(unpushedStore);
   const bar = useRef<HTMLElement>(null);
+  // a PR with comments still waiting on an answer says so on its pill
+  const ownComments = useReviewComments();
+  const siblingComments = useSiblingComments(activeReview.key);
+  const commentsOf = (review: ShellReview): CommentCount =>
+    review.key === activeReview.key ? ownComments : (siblingComments[review.key] ?? noComments);
 
   useEffect(() => {
     loadStackProgress();
@@ -216,6 +225,7 @@ export const StackBar = ({ state }: StackBarProps) => {
               <span class="stack-pr in-pill is-current" title={prTip(review, `PR ${index + 1}/${layers.length}`)} aria-current="page">
                 <span class="stack-number">{review.label}</span>
                 <span class="stack-title">{review.title}</span>
+                <CommentBubble count={commentsOf(review)} where="this PR" onlyOpen />
               </span>
               <PrMenu branch={review.head} title={review.title} />
             </span>
@@ -230,6 +240,7 @@ export const StackBar = ({ state }: StackBarProps) => {
               >
                 <span class="stack-number">{review.label}</span>
                 <span class="stack-title">{review.title}</span>
+                <CommentBubble count={commentsOf(review)} where="this PR" onlyOpen />
               </button>
               <PrMenu branch={review.head} title={review.title} />
             </span>
@@ -272,6 +283,14 @@ export const StackBar = ({ state }: StackBarProps) => {
               );
             })()
           }
+          {review.head !== undefined && unpushed.has(review.head) && (
+            <span
+              class="stack-unpushed"
+              title={`${review.head} has commits not pushed yet - this page reads it as it is here, ahead of ${review.url === "" ? "anything on the forge" : "its PR on the forge"}`}
+            >
+              unpushed
+            </span>
+          )}
           {holds.some((held) => held.branch === review.head) && (
             <span class="stack-held" title={`${review.head ?? ""} has review edits, not committed into it yet`}>
               review edits

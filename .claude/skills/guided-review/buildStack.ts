@@ -23,11 +23,13 @@
  * layer's groups json into the directory and re-run this build - the serving
  * process picks up the overwritten html without restarting.
  *
- * A layer with a PR is fetched from refs/pull/<n>/head (matching
- * resolvePr.sh); a local-only layer is read from its branch in this checkout,
- * which is the only copy there is. Either way each layer is diffed against the
- * layer below it - the range GitHub shows for a stacked PR, and the same range
- * for a stack that hasn't been pushed anywhere.
+ * Every layer is read from its branch in this checkout - the stack as it is
+ * here, pushed or not - and only a PR with no branch here (checked out
+ * nowhere, or from a fork) is fetched from refs/pull/<n>/head, matching
+ * resolvePr.sh. Each layer is diffed against the layer below it - the range
+ * GitHub shows for a stacked PR, and the same range for a stack that hasn't
+ * been pushed anywhere. A layer whose branch has commits its remote doesn't
+ * is recorded as unpushed, for the stack bar to say so.
  */
 
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
@@ -49,7 +51,8 @@ import {
   reviewBlockId,
   type StackEntry,
   sizeOf,
-  stackHeadRef as headRefOf,
+  isUnpushed,
+  stackHeadRef,
   stackTrunkRef,
 } from "./reviewAssembly.ts";
 import {
@@ -229,9 +232,12 @@ const main = async (): Promise<void> => {
   if (bottom === undefined) {
     throw new Error("stack.json has no entries");
   }
-  const trunk = stackTrunkRef(repo, bottom.base);
+  // each layer as this checkout has it - its local branch, pushed or not -
+  // and only a PR with no branch here as the forge has it
+  const headRefOf = (entry: StackEntry): string => stackHeadRef(repo, entry);
+  const trunk = stackTrunkRef(repo, bottom.base, headRefOf(bottom));
   // a stacked PR's base branch is the head of the PR below it, so the
-  // fetched sibling head is the exact base ref
+  // sibling's head is the exact base ref
   const baseOf = (index: number): string => {
     const below = stack.entries[index - 1];
     return below === undefined ? trunk : headRefOf(below);
@@ -247,6 +253,8 @@ const main = async (): Promise<void> => {
       url: entry.url,
       head: entry.head,
       ...withSize(repo, base, headRefOf(entry)),
+      ...(headRefOf(entry) === entry.head ? { local: true } : {}),
+      ...(headRefOf(entry) === entry.head && isUnpushed(repo, entry.head) === true ? { unpushed: true } : {}),
     };
 
     if (!existsSync(groupsPath)) {

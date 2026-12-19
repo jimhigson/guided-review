@@ -92,16 +92,20 @@ export const App = ({ initialTicks }: AppProps) => {
     loaded.current = true;
   }, [ticked]);
 
-  // a read file whose diff changed isn't read any more: untick it, and unfold
-  // it so the change is there to see. The mark stays until it is ticked again
+  // a read file whose diff changed stays read - what was read still was -
+  // but unfolds, so the change is there to see: its diff marks which of its
+  // changes were read and which came since, until it is marked read again
   useEffect(
     () =>
       changedSinceRead.subscribe(() => {
         const changed = changedSinceRead.get();
-        setTicked((previous) => {
-          const stale = [...previous].filter((key) => changed.has(key));
-          return stale.length === 0 ? previous : new Set([...previous].filter((key) => !changed.has(key)));
-        });
+        // its chapter too: one read to the end has folded away
+        setClosedGroups((closed) =>
+          files.reduce(
+            (set, file) => (changed.has(tickKeyOf(file)) ? withMembership(set, file.groupIndex, false) : set),
+            closed,
+          ),
+        );
         setCollapsed((folded) =>
           files.reduce(
             (set, file) => (changed.has(tickKeyOf(file)) ? withMembership(set, file.id, false) : set),
@@ -119,9 +123,12 @@ export const App = ({ initialTicks }: AppProps) => {
     () =>
       adoptTicks.subscribe(() => {
         const fresh = adoptTicks.get();
-        // ticked elsewhere - another tab, an agent - is read as of now there
+        // newly ticked elsewhere - another tab, an agent - is read as of now
+        // there (one ticked again of another diff, takeEntries has cleared)
         for (const key of fresh) {
-          clearChangedSinceRead(key);
+          if (!ticked.has(key)) {
+            clearChangedSinceRead(key);
+          }
         }
         setTicked(fresh);
         setCollapsed((folded) =>

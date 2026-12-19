@@ -290,6 +290,13 @@ export type ShellReview = {
       with baseSha, what a served page compares against to know the branch
       has moved and the review needs rebuilding */
   headSha?: string;
+  /** read from its branch in this checkout, rather than from the forge -
+      what "unpushed" is worked out for */
+  local?: boolean;
+  /** its branch here has commits its remote doesn't - never pushed, or
+      added to since - so the forge's PR (if any) is behind what is read
+      here. A served page follows this live */
+  unpushed?: boolean;
   /** an instructions file in the stack directory awaits a contributing agent */
   awaitingContribution?: boolean;
   /** the every-layer-at-once review, which the stack bar offers as a toggle

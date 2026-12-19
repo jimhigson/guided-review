@@ -5,7 +5,10 @@ import { activeReview, commits, holds, selectedCommit, stops } from "../payload.
 import { heldKey, isHeldKey, stagedRef, uncommittedRef, workingRef } from "../ReviewPayload.ts";
 import { selectCommitAndRemount } from "../reviewSwitch.ts";
 import { checkoutStore } from "../checkoutSync.ts";
+import { countOfCommit } from "../commentCounts.ts";
+import { notesStore } from "../notes.ts";
 import { useStore } from "../stores.ts";
+import { CommentBubble } from "./CommentBubble.tsx";
 import { keepCurrentInView } from "./barScroll.ts";
 
 /**
@@ -18,6 +21,7 @@ import { keepCurrentInView } from "./barScroll.ts";
 export const CommitBar = () => {
   const bar = useRef<HTMLElement>(null);
   const head = useStore(checkoutStore).head;
+  const notes = useStore(notesStore);
   useEffect(() => keepCurrentInView(bar.current), []);
 
   // a served review that follows its branch always has one: even a single
@@ -57,6 +61,8 @@ export const CommitBar = () => {
             {commit.short}
           </span>
           {!local(commit.sha) && <span class="commit-subject">{commit.subject}</span>}
+          {/* notes written reading this commit that still wait on an answer */}
+          <CommentBubble count={countOfCommit(notes, commit.sha)} where="this commit" onlyOpen />
           {(commit.sha === head ||
             // the checkout on a PR's review edits
             (head !== null && holds.some((held) => heldKey(held.branch) === commit.sha && held.commit === head))) && (

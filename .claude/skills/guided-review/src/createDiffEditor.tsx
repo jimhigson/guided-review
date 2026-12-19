@@ -30,6 +30,8 @@ import {
 import { languageFor } from "./monacoLoader.ts";
 import { movedRunsOf } from "./movedCode.ts";
 import { notesFor } from "./notes.ts";
+import { lineRuns, sinceTicked } from "./sinceTicked.ts";
+import { changedSinceRead, readTicked } from "./ticks.ts";
 import { type SaveTarget, saveTargetOf } from "./editTarget.ts";
 import { reviewId, server, sides } from "./payload.ts";
 import { type MovedRun } from "./ReviewPayload.ts";
@@ -121,9 +123,20 @@ const buildDiffEditorHandle = (
     originalEditor: editor.getOriginalEditor(),
     layout: () => editor.layout(),
     dispose: () => editor.dispose(),
-    contentHeight: () => editor.getModifiedEditor().getContentHeight(),
+    // either side can be the taller: side by side, each pads itself to line
+    // up with the other, but inline the deleted lines live in the modified
+    // editor alone
+    contentHeight: () =>
+      Math.max(editor.getModifiedEditor().getContentHeight(), editor.getOriginalEditor().getContentHeight()),
     startSizing: (fitToContent) => {
       const diffUpdates = editor.onDidUpdateDiff(fitToContent);
+      // unfolding an unchanged stretch - or folding it again - changes how
+      // tall the content is without changing the diff, so it has to be
+      // watched for itself, or the editor keeps its folded height and
+      // scrolls the whole file inside it
+      const sizing = [editor.getModifiedEditor(), editor.getOriginalEditor()].map((side) =>
+        side.onDidContentSizeChange(fitToContent),
+      );
       // one choice drives every editor on the page, including the ones already built
       const stopFollowing = diffViewStore.subscribe(() => {
         editor.updateOptions(sideBySideOptions(diffViewStore.get()));
@@ -131,6 +144,9 @@ const buildDiffEditorHandle = (
       });
       return () => {
         diffUpdates.dispose();
+        for (const watch of sizing) {
+          watch.dispose();
+        }
         stopFollowing();
       };
     },
@@ -409,6 +425,7 @@ export const createDiffEditor = (
       modified.setValue(after);
     }
     setCounts(counts);
+    redrawSinceTicked();
   };
 
   /** a save into the PR's held edits: the server checks the content it is
@@ -789,6 +806,131 @@ export const createDiffEditor = (
   };
   let unwireMoves = wireMoves(handle);
 
+  /* a ticked file that changed since it was ticked: each hunk of its diff
+     marked as read when ticked or new since - see sinceTicked.ts. What the
+     tick was of is fetched once each time the file is marked changed */
+  let tickedSides: { before: string; after: string } | null | undefined;
+  let redrawSinceTicked = (): void => {};
+
+  const wireSinceTicked = (surface: EditorHandle): (() => void) => {
+    if (kind === "threeWay" || server === undefined) {
+      return () => {};
+    }
+    const { modifiedEditor, originalEditor } = surface;
+    const afterMarks = modifiedEditor.createDecorationsCollection([]);
+    const beforeMarks = originalEditor?.createDecorationsCollection([]);
+    let zoneIds: string[] = [];
+    let live = true;
+
+    const lineMark = (line: number, since: boolean, isNew: boolean): MonacoDecoration => ({
+      range: new monaco.Range(line, 1, line, 1),
+      options: {
+        isWholeLine: true,
+        className: since ? `tick-since-line${isNew ? " tick-since-new" : ""}` : "tick-prev-line",
+        linesDecorationsClassName: `tick-edge ${since ? "tick-edge-since" : "tick-edge-prev"}`,
+      },
+    });
+
+    const clear = (): void => {
+      afterMarks.clear();
+      beforeMarks?.clear();
+      modifiedEditor.changeViewZones((accessor) => {
+        for (const id of zoneIds) {
+          accessor.removeZone(id);
+        }
+      });
+      zoneIds = [];
+    };
+
+    const draw = (): void => {
+      clear();
+      const was = tickedSides;
+      if (!changedSinceRead.get().has(fileKey) || was === undefined || was === null) {
+        fitToContent();
+        return;
+      }
+      const after = modified.getLinesContent();
+      const marked = sinceTicked(
+        { before: linesOf(was.before), after: linesOf(was.after) },
+        { before: linesOf(sides[fileKey]?.before ?? side.before), after },
+      );
+      const isNew = new Set(marked.newLines);
+      const afterDecorations: MonacoDecoration[] = [];
+      const beforeDecorations: MonacoDecoration[] = [];
+      const labels: { afterLineNumber: number; since: boolean }[] = [];
+      if (kind === "plain") {
+        // a new file is one hunk: its lines are what is compared
+        for (const run of lineRuns(after.length, marked.newLines)) {
+          for (let line = run.start; line < run.end; line++) {
+            afterDecorations.push(lineMark(line + 1, run.since, run.since));
+          }
+          if (run.since) {
+            labels.push({ afterLineNumber: run.start, since: true });
+          }
+        }
+      } else {
+        for (const hunk of marked.hunks) {
+          for (let line = hunk.afterStart; line < hunk.afterEnd; line++) {
+            afterDecorations.push(lineMark(line + 1, hunk.since, isNew.has(line)));
+          }
+          for (let line = hunk.beforeStart; line < hunk.beforeEnd; line++) {
+            beforeDecorations.push(lineMark(line + 1, hunk.since, false));
+          }
+          labels.push({ afterLineNumber: hunk.afterStart, since: hunk.since });
+        }
+      }
+      afterMarks.set(afterDecorations);
+      beforeMarks?.set(beforeDecorations);
+      modifiedEditor.changeViewZones((accessor) => {
+        zoneIds = labels.map(({ afterLineNumber, since }) => {
+          const domNode = document.createElement("div");
+          domNode.className = `tick-label ${since ? "tick-label-since" : "tick-label-prev"}`;
+          const text = document.createElement("span");
+          text.textContent = since ? "changes since ticked" : "previously ticked";
+          domNode.append(text);
+          return accessor.addZone({ afterLineNumber, heightInPx: lineHeight + 2, suppressMouseDown: true, domNode });
+        });
+      });
+      fitToContent();
+    };
+
+    const refresh = async (): Promise<void> => {
+      if (!changedSinceRead.get().has(fileKey)) {
+        // read again, or unticked: the next mark is of another tick
+        tickedSides = undefined;
+        draw();
+        return;
+      }
+      if (tickedSides === undefined) {
+        tickedSides = (await readTicked(fileKey)) ?? null;
+        if (!live) {
+          return;
+        }
+      }
+      draw();
+    };
+
+    // typing - or the disk changing under it - redraws, once it settles
+    let redrawTimer: ReturnType<typeof setTimeout> | undefined;
+    const edits = modified.onDidChangeContent(() => {
+      clearTimeout(redrawTimer);
+      redrawTimer = setTimeout(draw, realignDelayMs * 2);
+    });
+    const stopFollowingMarks = changedSinceRead.subscribe(() => void refresh());
+    redrawSinceTicked = draw;
+    void refresh();
+
+    return () => {
+      live = false;
+      redrawSinceTicked = () => {};
+      clearTimeout(redrawTimer);
+      edits.dispose();
+      stopFollowingMarks();
+      clear();
+    };
+  };
+  let unwireSinceTicked = wireSinceTicked(handle);
+
   if (server !== undefined) {
     if (editable) {
       // synced almost as soon as it's typed, rather than sitting unsaved until
@@ -804,6 +946,7 @@ export const createDiffEditor = (
 
     liveEditors.set(fileKey, {
       sha: () => sha,
+      content: () => modified.getValue(),
       refreshNotes: () => drawNotes(),
       isDirty: () => dirty,
       applyFromDisk,
@@ -826,6 +969,7 @@ export const createDiffEditor = (
     kind = next;
     unwireNotes();
     unwireMoves();
+    unwireSinceTicked();
     stopSizing();
     handle.dispose();
     host.replaceChildren();
@@ -833,6 +977,7 @@ export const createDiffEditor = (
     stopSizing = handle.startSizing(fitToContent);
     unwireNotes = server === undefined ? () => {} : wireNotes(handle);
     unwireMoves = wireMoves(handle);
+    unwireSinceTicked = wireSinceTicked(handle);
     fitToContent();
   });
 
@@ -841,6 +986,7 @@ export const createDiffEditor = (
       stopFollowingView();
       unwireNotes();
       unwireMoves();
+      unwireSinceTicked();
       stopSizing();
       clearTimeout(saveTimer);
       liveEditors.delete(fileKey);

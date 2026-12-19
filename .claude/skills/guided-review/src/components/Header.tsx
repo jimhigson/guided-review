@@ -5,7 +5,8 @@ import { editors, editorStore, type EditorId, setEditor } from "../editor.ts";
 import faviconUrl from "../favicon.png";
 import { notesAsMarkdown, notesStore } from "../notes.ts";
 import { offlineStore } from "../offline.ts";
-import { files, meta, server, tickKeyOf, total } from "../payload.ts";
+import { activeReview, files, meta, server, shell, tickKeyOf, total } from "../payload.ts";
+import { unpushedStore } from "../pushState.ts";
 import { type ReadingState } from "../readingState.ts";
 import { useStore } from "../stores.ts";
 import { setTheme, themeStore } from "../theme.ts";
@@ -22,6 +23,7 @@ export const Header = ({ state }: HeaderProps) => {
   const diffView = useStore(diffViewStore);
   const theme = useStore(themeStore);
   const offline = useStore(offlineStore);
+  const unpushed = useStore(unpushedStore);
   const editor = useStore(editorStore);
 
   // the contents and the group headings stick below this header, whatever
@@ -78,6 +80,15 @@ export const Header = ({ state }: HeaderProps) => {
       <HeldBar />
       <div class="top-inner">
         <p class="top-title">{meta.headerTitle ?? meta.title}</p>
+        {/* a PR on its own has no stack bar to say so in */}
+        {shell.reviews.length < 2 && activeReview.head !== undefined && unpushed.has(activeReview.head) && (
+          <span
+            class="stack-unpushed"
+            title={`${activeReview.head} has commits not pushed yet - this page reads it as it is here`}
+          >
+            unpushed
+          </span>
+        )}
         {offline && (
           <span
             class="offline-chip"

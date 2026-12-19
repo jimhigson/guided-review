@@ -30,7 +30,7 @@ in the middle:
 | --- | --- |
 | `resolvePr.sh` | a PR number/branch/url → the local refs to diff, fetched (forks included) |
 | `remotePr.ts` | a pr url (or `owner/name#n`) → the same, cloning the repo bare and blobless when this machine hasn't got it |
-| `resolveStack.ts` | the same target, or `--stack` for a `gh stack` (pushed or not) → the whole stack it belongs to, for the page's stack bar |
+| `resolveStack.ts` | nothing (or `--stack`) for the local `gh stack`, pushed or not, or a PR target, which resolves through the local stack when one holds it → the whole stack, for the page's stack bar |
 | `buildStack.ts` | every authored review of a stack (one groups json per PR, from however many agents) → ONE page with an in-place review switcher |
 | `changedFiles.sh` | the scope's file list as `STATUS<TAB>PATH`, binaries dropped — except raster images, which get compare viewers |
 | `mechanical.ts` | the scope's purely mechanical files (imports only, reformatting, a rename whose old name is gone, code moved verbatim), for offering to pre-tick them |
@@ -148,9 +148,10 @@ git log -1 <sha> --format="%H%n%s%n%b"                 # single-commit mode
 git status -sb && git log --oneline origin/main..HEAD  # to detect working-tree mode
 ```
 
-`resolvePr.sh` prints `{number, title, url, base, head}`. The head comes from
-`refs/pull/<n>/head`, so a PR from a fork resolves exactly like one from a
-branch on the origin. Pass its `base`/`head` to everything downstream, and its
+`resolvePr.sh` prints `{number, title, url, base, head, local}`. The head is
+the PR's branch in this checkout when there is one (`local: true`): the PR as
+it is here, pushed or not. Otherwise it comes from `refs/pull/<n>/head`, so a
+PR from a fork resolves exactly like one from a branch on the origin. Pass its `base`/`head` to everything downstream, and its
 `number` to `build.ts --pr` so the per-file links land on the right page.
 
 For whole-PR mode, every following step's "the diff" means the three-dot
@@ -221,17 +222,30 @@ should show.
 ### Stacks, on the forge or only local
 
 Also check whether the change sits in a **stack**: a chain of branches, each
-based on the one below it. There are two ways to resolve one, and a stack does
-**not** have to be on a forge to be reviewed:
+based on the one below it. A stack does **not** have to be on a forge to be
+reviewed, and **the local stack comes first**: a review is of the branches as
+they are in this checkout, pushed or not, and never of the forge's copy when
+there is a local one.
 
 ```bash
-node .claude/skills/guided-review/resolveStack.ts 34       > stack.json  # from a PR
-node .claude/skills/guided-review/resolveStack.ts --stack  > stack.json  # from gh stack
+node .claude/skills/guided-review/resolveStack.ts          > stack.json  # the gh stack this checkout is on
+node .claude/skills/guided-review/resolveStack.ts 34       > stack.json  # a PR: its local stack if one holds it
 ```
 
-- **From a PR** (a number, branch or url): walks the chain of open PRs, each
-  based on the head branch of the one below.
-- **`--stack`**: reads `gh stack view --json` for the branches of this
+- **No argument, or `--stack`**: the `gh stack` this checkout is on.
+- **A PR** (a number, branch or url): if the local `gh stack` holds it (by
+  branch, or by its PR number), it resolves as that stack, without asking
+  the forge. Otherwise it walks the chain of open PRs, each based on the head
+  branch of the one below.
+- **Either way, each layer is read from its branch here** whenever this
+  checkout has that branch, and from `refs/pull/<n>/head` only when it
+  doesn't (a PR checked out nowhere here, or from a fork). A PR whose branch
+  has commits its remote doesn't is labelled **unpushed** in the stack bar,
+  since the forge shows less than the page does. `resolvePr.sh` does the same
+  for a single PR: its head is the local branch when there is one
+  (`"local": true`), and its base is whichever of the base branch and its
+  remote copy the head forks from nearer the head.
+- **The gh stack** reads `gh stack view --json` for the branches of this
   checkout's stack, **pushed or not**. Use it whenever the repo uses
   `gh stack`, and always for a stack whose layers have no PRs yet - reviewing
   a stack *before* submitting it is much of the point of building it in
@@ -267,9 +281,9 @@ stack, in either of two shapes:
   Put the directory somewhere every contributing agent can find from any
   worktree of the repo — the convention is
   `$(git rev-parse --path-format=absolute --git-common-dir)/guided-review/stack-<trunk-most pr>`.
-  `buildStack.ts` fetches each PR from `refs/pull/<n>/head`, reads a
-  local-only layer straight from its branch in the checkout (the only copy
-  there is), diffs each layer against the one below it, and writes ONE page:
+  `buildStack.ts` reads each layer from its branch in the checkout (the
+  stack as it is here, pushed or not), fetches from `refs/pull/<n>/head` only
+  a PR with no branch here, diffs each layer against the one below it, and writes ONE page:
   every authored review switchable from the bar, siblings without a groups
   json shown greyed (marked *awaiting review* when an instructions file
   exists). A local stack needs no remote at all: with no `origin` the trunk is
@@ -458,7 +472,8 @@ verbatim). Pre-tick them as read?". If they agree, set
 The page marks every mechanical file with a "Mechanical" chip, whose tooltip
 gives the reason, either way. With pre-ticking on, a review nothing has been
 ticked in yet starts with those files ticked. They're still in the reading
-order, folded, and if one changes later it unticks like any other read file.
+order, folded, and if one changes later it is marked changed since ticked,
+like any other read file.
 Don't spend reading agents on them: give each a one-line note saying what
 the mechanical change is.
 
@@ -494,7 +509,11 @@ What the page renders from is each file's **whole before and after**
 (`git show <rev>:<path>` either side, the working copy for the "after" in
 working-tree mode) — Monaco computes and folds the diff itself rather than
 being handed a patch. Files longer than `--max-side-lines` (default 2000)
-are not embedded; their row says so and points at the file in the tree.
+are not embedded, so the page stays small enough to open. A served page's row
+offers **Show anyway**, which fetches the file's sides from the server
+(`/sides`) for that row: the review's range, or the commit or stop being read.
+A file shown anyway is fetched again after a rebuild, which leaves it out
+again. Unserved, the row says to serve the review to see it.
 
 **Image files get versions, not sides.** For each raster image in the groups,
 `build.ts` captures its bytes at every ref worth comparing — always
@@ -795,10 +814,28 @@ others degrade safely to read-only-with-notes.
   hold their edits against it (see "Editing any PR"). A reload on a stop
   comes back to it. A review authored
   commit by commit keeps its own bar instead.
-- **Read, then changed:** a ticked file whose diff changes (an edit on disk,
-  a rebase) is unticked and unfolded, with "Changed since read" until it is
-  ticked again. Line counts follow every change, whether or not the diff is
-  open.
+- **Read, then changed:** a tick is of a *change*, not of a file. Its id
+  (`sha` in `ticks.json`) is a hash of the diff's hunks: the lines each hunk
+  takes out and puts in, in order. It leaves out where they sit and the
+  unchanged lines around them (`changeSignature` in `sinceTicked.ts`). So a
+  rebase onto an upstream edit in lines the PR never touched keeps the tick,
+  even an import rewritten two lines from the PR's own edit. So does a file
+  rewritten byte for byte, or a commit remade with a new hash. When the
+  branch moves, the server matches each old commit to what the rewrite made
+  of it, by the lines it changes without context, else by a subject only one
+  commit has. It moves the ticks on that commit's rows over (`#rewritten`,
+  `#remapTicks`). Only a change to what the diff does marks a file. A ticked
+  file whose change does change (an edit on disk, a conflict redone in a
+  rebase) **stays ticked**. It unfolds, its chapter too, with a "Changed
+  since ticked" chip whose **Mark read** takes the change as read. Its diff
+  marks each hunk: one the ticked diff had too is "previously ticked" (grey
+  tab and gutter bar), and any other is "changes since ticked" (accent). In
+  a new file, which is one hunk, the new lines are marked instead. The server
+  keeps what each tick was of, both sides, under `<review>/ticked/`, which is
+  how the page knows which hunks were read. Undoing the change clears the
+  mark, and a change made while no page was open is found once the first
+  poll has the rows as the disk has them. Line counts follow every change,
+  whether or not the diff is open.
 - **Not followed between rebuilds:** uncommitted edits on disk update the
   after side and counts live, but moved-code boxes and images wait for the
   next rebuild, which only a commit or a rebase triggers. A commit review,
@@ -1259,6 +1296,17 @@ diffs stay in `ui-monospace`.
   and restarting the image sweep; a switch away from unsaved editor changes
   asks first. A sibling with no review is greyed with a forge ↗ link, plus an
   *awaiting review* chip when an instructions file was left for its agent.
+  A PR whose branch here has commits its remote doesn't (never pushed, or
+  committed to since) carries an **unpushed** label. The build records it
+  (`unpushed`, and `local` for a PR read from its branch here), and the
+  server says it again on every poll (`unpushed()` in `serve.ts`, which reruns
+  git only when a branch or remote-tracking ref moves). A push clears the
+  label without a rebuild. A lone PR, with no stack bar, shows it beside the
+  header's title. A PR or commit with a comment still waiting on an answer
+  (a note whose last word is the reviewer's, or an unresolved forge thread)
+  shows a **speech bubble** on its pill. The other PRs' notes are fetched
+  every 15s (`commentCounts.ts`), and a commit's are the notes written while
+  reading it (their first message's `commit`).
   The bar lives inside `header.top`, so the measured `--header-height` — and
   everything sticky under it — already accounts for it.
 - **A contents sidebar**, sticky beside the reading order: every group and
@@ -1270,7 +1318,13 @@ diffs stay in `ui-monospace`.
   click opens its group and the file itself and scrolls to it; a scroll-spy keeps the file
   being read highlighted, suppressed for a second after a click so an explicit
   jump isn't overruled by the rows it travelled past. Under 60rem it becomes
-  an overlay that starts closed and closes again once used.
+  an overlay that starts closed and closes again once used. **Comments stay in
+  sight**: a file with notes or forge threads carries a speech bubble, hollow
+  while one waits on an answer and filled once all are answered, and it keeps
+  the bubble on its pill once ticked. A folded chapter (or directory) carries
+  the bubble for its files, as does a folded chapter in the reading order
+  (`CommentBubble`). A ticked file marked changed since ticked keeps its pill,
+  outlined in the accent.
 - **The split between the two is draggable**, from `react-resizable-panels`
   (a react library, reached through `preact/compat` — `resolve.alias` in
   `buildPage.ts` and matching `paths` in `tsconfig.json` mean one preact
@@ -1312,7 +1366,11 @@ diffs stay in `ui-monospace`.
   They render into a **Monaco diff editor**, loaded from jsdelivr: syntax
   highlighting per file extension, and `hideUnchangedRegions` so long files
   collapse to their changed parts — the reason for using an editor rather than
-  a static patch. It is read-only, its language services' diagnostics are off
+  a static patch. Each editor is **as tall as its content**, so the page
+  scrolls rather than a box inside it, and it follows the content as it
+  changes: unfolding an unchanged stretch (or folding it again) changes the
+  height without changing the diff, so both sides' `onDidContentSizeChange`
+  are watched as well as the diff. It is read-only, its language services' diagnostics are off
   (nothing here is being fixed, and it saves a multi-megabyte worker), its
   themes carry the page's own palette, and
   `scrollbar.alwaysConsumeMouseWheel: false` keeps the page scrolling when the
@@ -1415,8 +1473,9 @@ diffs stay in `ui-monospace`.
   every PR of the stack, reviewed or not, and `byPath`, each path to the
   commits that change it. A row looks up its own path and nothing else
   (`alsoEditedIn.ts`). `buildStack.ts` indexes every layer. `build.ts --mode
-  pr` indexes its own PR, and with `--stack` every layer too, fetching the
-  siblings; one it can't fetch is a warning, not a failed build. "PR 2/3" is
+  pr` indexes its own PR, and with `--stack` every layer too, each read
+  from its branch here, and a sibling with no branch here fetched; one it
+  can't fetch is a warning, not a failed build. "PR 2/3" is
   the second PR of a stack of three, reviewed or not, everywhere on the page.
   `fixtures/commitStack.sh` edits `src/parse/block.ts` in both of its PRs to
   try this on.

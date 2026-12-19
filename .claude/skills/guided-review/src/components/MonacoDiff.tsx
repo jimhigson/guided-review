@@ -6,6 +6,7 @@ import {
   type EditorStatus,
 } from "../createDiffEditor.tsx";
 import { diffViewStore } from "../diffView.ts";
+import { showAnyway, wasShownAnyway } from "../largeFiles.ts";
 import { loadMonaco } from "../monacoLoader.ts";
 import { saveTargetOf } from "../editTarget.ts";
 import { activeReview, commits, conflict, payload, server, sides } from "../payload.ts";
@@ -18,7 +19,7 @@ const refLabel = ({ name, sha }: SideRef): string =>
 /** what this row's diff is between: the review's own range, or its commit's */
 const refsOf = (commit: string | undefined): SideRefs | undefined =>
   commit === undefined ? payload.refs : commits.find((candidate) => candidate.sha === commit)?.refs;
-import { useStore } from "../stores.ts";
+import { payloadVersionStore, useStore } from "../stores.ts";
 
 /** what each 3-way colour means, in the order they're worth checking */
 const threeWayKey = [
@@ -96,9 +97,30 @@ export const MonacoDiff = ({
   const [status, setStatus] = useState<EditorStatus>({ kind: "", text: "" });
   const threeWay =
     useStore(diffViewStore) === "threeWay" && sides[fileKey]?.incoming !== undefined;
+  // a file too long to embed, until the reader asks for it anyway
+  const [embedded, setEmbedded] = useState(sides[fileKey] !== undefined);
+  const [fetching, setFetching] = useState(false);
+  const payloadVersion = useStore(payloadVersionStore);
+
+  const fetchAnyway = async (): Promise<void> => {
+    setFetching(true);
+    const ok = await showAnyway(path, fileKey, commit);
+    setFetching(false);
+    if (ok) {
+      setEmbedded(true);
+    }
+  };
+
+  // a rebuild leaves a too-long file out again: one already asked for is
+  // fetched again, rather than the diff vanishing from under the reader
+  useEffect(() => {
+    if (sides[fileKey] === undefined && wasShownAnyway(fileKey)) {
+      void showAnyway(path, fileKey, commit).then((ok) => ok && setEmbedded(true));
+    }
+  }, [payloadVersion]);
 
   useEffect(() => {
-    if (sides[fileKey] === undefined) {
+    if (!embedded || sides[fileKey] === undefined) {
       return;
     }
     let live = true;
@@ -126,13 +148,25 @@ export const MonacoDiff = ({
       controls.current?.dispose();
       controls.current = undefined;
     };
-  }, [path, fileKey, commit, fileStatus, setCounts]);
+  }, [path, fileKey, commit, fileStatus, setCounts, embedded]);
 
-  if (sides[fileKey] === undefined) {
+  if (!embedded) {
     return (
       <p class="diff-missing">
-        not embedded — longer than <code>--max-side-lines</code> when this
-        review was built; read the file in the tree itself
+        {server === undefined ?
+          <>
+            not embedded — longer than <code>--max-side-lines</code> when this
+            review was built; serve the review to show it here, or read the
+            file in the tree itself
+          </>
+        : <>
+            not embedded — longer than <code>--max-side-lines</code> when this
+            review was built, so it isn't loaded until asked for.{" "}
+            <button type="button" class="show-anyway" disabled={fetching} onClick={() => void fetchAnyway()}>
+              {fetching ? "Loading…" : "Show anyway"}
+            </button>
+          </>
+        }
       </p>
     );
   }

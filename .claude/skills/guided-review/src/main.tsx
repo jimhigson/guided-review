@@ -6,6 +6,7 @@ import { reconcileFiles, trackedPaths } from "./fileSync.ts";
 import { followScope, type ScopeFile } from "./scopeSync.ts";
 import { followStops, loadStopSides } from "./stopSync.ts";
 import { followHolds } from "./heldSync.ts";
+import { followUnpushed } from "./pushState.ts";
 import { type CheckoutNow, followCheckout } from "./checkoutSync.ts";
 import { type HeldEdits, type ReviewStop } from "./ReviewPayload.ts";
 import { imageStatsStore, startImageStatsSweep } from "./imageDiff/imageStats.ts";
@@ -29,6 +30,7 @@ import { toast } from "./stores.ts";
 import "./theme.ts";
 import {
   adoptTicks,
+  checkTickedFiles,
   currentTicks,
   getLastFromServer,
   loadTicks,
@@ -65,6 +67,8 @@ type ServerState = {
   checkout?: CheckoutNow | null;
   /** the reviews the page carries now, as the server reads them */
   stack?: string | null;
+  /** the branches of its PRs with commits not pushed yet */
+  unpushed?: string[] | null;
 };
 
 const agentSaid = (state: ServerState) =>
@@ -79,6 +83,9 @@ const agentSaid = (state: ServerState) =>
   );
 
 let missedPolls = 0;
+
+/** the ticked files have been checked against the diffs they were ticked of */
+let ticksChecked = false;
 
 const reviewQuery = (): string => `?review=${encodeURIComponent(reviewId)}`;
 
@@ -138,7 +145,17 @@ const pollState = async (): Promise<void> => {
   await followStops(state.stops);
   await followHolds(state.holds, state.stale);
   followCheckout(state.checkout, state.stack);
+  followUnpushed(state.unpushed);
+  // with the rows now as the disk has them, every ticked file is checked
+  // against what it was ticked of - it may have changed while no page was
+  // open on it. Not before: the build's copy of a file with uncommitted
+  // work is no change at all
+  if (!ticksChecked) {
+    ticksChecked = true;
+    checkTickedFiles();
+  }
 };
+
 
 const mountApp = (root: HTMLElement, initialTicks: Set<string>): void => {
   document.title = meta.title;
@@ -164,6 +181,7 @@ const main = async (): Promise<void> => {
       return;
     }
     selectReview(key);
+    ticksChecked = false;
     imageStatsStore.set({});
     await loadNotes();
     await loadGithub();

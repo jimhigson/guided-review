@@ -2493,3 +2493,82 @@ a.also-place:hover { text-decoration: underline; }
 }
 
 .stack-forge { font-size: 1rem; color: var(--ink-faint); }
+
+/* a file too long to embed: loaded from the server when asked for */
+.show-anyway {
+  margin-left: 0.4rem;
+  font: inherit;
+  color: var(--accent);
+  background: var(--accent-soft);
+  border: 1px solid var(--accent);
+  border-radius: 3px;
+  padding: 0.05rem 0.55rem;
+  cursor: pointer;
+}
+
+.show-anyway:disabled { opacity: 0.6; cursor: progress; }
+
+/* ---- a ticked file that changed since -----------------------------------
+   it stays ticked, and its diff says hunk by hunk what was read when it was
+   ticked and what came since: a bar in the gutter and a tab above each hunk,
+   grey for read, the accent for new. Within a new hunk, the lines that are
+   themselves new since the tick are shaded too */
+.tick-edge { margin-left: 2px; width: 3px !important; }
+.tick-edge-since { background: var(--accent); }
+.tick-edge-prev { background: var(--ink-faint); }
+.tick-since-new { background: color-mix(in srgb, var(--accent) 12%, transparent); }
+
+.tick-label {
+  display: flex;
+  align-items: flex-end;
+  padding-left: 0.3rem;
+  font-family: var(--body);
+  font-size: 0.8rem;
+  line-height: 1.3;
+  pointer-events: none;
+}
+
+.tick-label > span {
+  padding: 0 0.45rem;
+  border-radius: 3px 3px 0 0;
+}
+
+.tick-label-since > span { color: var(--accent-ink); background: var(--accent); }
+.tick-label-prev > span { color: var(--ink-soft); background: var(--accent-soft); }
+
+.tick-label-prev > span::before {
+  font-family: "bootstrap-icons";
+  content: "\f272"; /* bi-check2 */
+  margin-right: 0.25rem;
+}
+
+/* the chip's own way out: the changes since are read too */
+.chip-action {
+  margin-left: 0.4rem;
+  padding: 0 0.35rem;
+  font: inherit;
+  font-weight: 600;
+  color: var(--accent-ink);
+  background: var(--accent);
+  border: 0;
+  border-radius: 3px;
+  cursor: pointer;
+}
+
+/* read, then changed: not faded away like the rest of what is read */
+.row.is-ticked.is-changed .row-head { opacity: 1; }
+ul > li.tree-file.is-ticked.is-changed { opacity: 1; border-color: var(--accent); }
+
+/* a PR whose branch here has commits not pushed: what is read is ahead of
+   whatever the forge shows */
+.stack-unpushed {
+  flex: none;
+  align-self: center;
+  font-size: 0.8rem;
+  font-weight: 600;
+  padding: 0 0.4rem;
+  color: var(--mod);
+  border: 1px solid var(--mod);
+  border-radius: 999px;
+  white-space: nowrap;
+}

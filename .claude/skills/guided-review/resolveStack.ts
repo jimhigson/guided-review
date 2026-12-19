@@ -5,15 +5,22 @@
  *   node resolveStack.ts my-branch
  *   node resolveStack.ts https://github.com/owner/repo/pull/34
  *   node resolveStack.ts --stack          # the gh stack this checkout is on
+ *   node resolveStack.ts                  # the same
+ *
+ * The local stack comes first: with no argument, or given a PR or branch
+ * the `gh stack` this checkout is on holds, it is that stack, as its
+ * branches are here - pushed or not. Builders then read every layer from its
+ * local branch, and the page labels a PR whose branch has commits its remote
+ * doesn't as "unpushed".
  *
  * Two ways in, because a stack does not need a forge to exist:
  *
- * - **From a PR** (the default): a stack is a chain of open PRs where each
+ * - **From a PR**, when no local stack holds it: a stack is a chain of open PRs where each
  *   one's base branch is the head branch of the one below it. This walks the
  *   chain both ways from the given PR. The walk stops (with a note on stderr)
  *   if a PR has more than one open PR based on its head, since the chain above
  *   that point is ambiguous.
- * - **From `gh stack`** (`--stack`): the chain of branches `gh stack` holds
+ * - **From `gh stack`** (`--stack`, or no argument): the chain of branches `gh stack` holds
  *   for this checkout, whether or not any of them has been pushed. Use this
  *   for a stack of local branches - one you are reviewing before submitting,
  *   or that will never be submitted at all. Layers that do have PRs keep their
@@ -53,13 +60,12 @@ type OpenPr = {
   url: string;
   baseRefName: string;
   headRefName: string;
+  /** from a fork: its branch is nothing to do with any branch here */
+  isCrossRepository?: boolean;
 };
 
-const [target] = process.argv.slice(2);
-if (target === undefined) {
-  console.error("usage: resolveStack.ts <number|branch|url>|--stack");
-  process.exit(1);
-}
+// no target is the local stack this checkout is on
+const [target = "--stack"] = process.argv.slice(2);
 
 const gh = (...args: string[]): string =>
   execFileSync("gh", args, { encoding: "utf8", maxBuffer: 16 * 1_024 * 1_024 });
@@ -67,10 +73,10 @@ const gh = (...args: string[]): string =>
 const git = (...args: string[]): string =>
   execFileSync("git", args, { encoding: "utf8", maxBuffer: 16 * 1_024 * 1_024 });
 
-const printStack = (current: string, entries: StackEntry[], what: string): void => {
+const printStack = (current: string, entries: StackEntry[], what: string, resolvedWith: string[]): void => {
   // how it was resolved, so a serving page can resolve it again and follow
   // the stack as PRs join it or leave
-  console.log(JSON.stringify({ current, entries, resolvedWith: [target] }, null, 2));
+  console.log(JSON.stringify({ current, entries, resolvedWith }, null, 2));
   console.error(
     entries.length > 1 ?
       `${what} sits in a stack of ${entries.length}`
@@ -78,9 +84,21 @@ const printStack = (current: string, entries: StackEntry[], what: string): void 
   );
 };
 
+/** `gh stack`'s view of this checkout, or undefined where it has none - not
+    installed, or this checkout is on no stack */
+const readGhStack = (): GhStack | undefined => {
+  try {
+    const stack = JSON.parse(
+      execFileSync("gh", ["stack", "view", "--json"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }),
+    ) as GhStack;
+    return stack.branches.length > 0 ? stack : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
 /** the layers `gh stack` holds for this checkout, pushed or not */
-const fromGhStack = (): void => {
-  const stack = JSON.parse(gh("stack", "view", "--json")) as GhStack;
+const fromGhStack = (stack: GhStack, current = stack.currentBranch): void => {
   const entries: StackEntry[] = stack.branches.map((branch, index) => {
     const number = branch.pr?.number;
     const below = stack.branches[index - 1];
@@ -99,22 +117,42 @@ const fromGhStack = (): void => {
       head: branch.name,
     };
   });
-  const current =
-    entries.find((entry) => entry.head === stack.currentBranch)?.key ?? entries.at(-1)?.key ?? "";
+  const currentKey =
+    entries.find((entry) => entry.head === current)?.key ?? entries.at(-1)?.key ?? "";
   const pushed = entries.filter((entry) => entry.number !== undefined).length;
   printStack(
-    current,
+    currentKey,
     entries,
-    `${stack.currentBranch} (${pushed === 0 ? "no layer pushed yet" : `${pushed}/${entries.length} pushed`})`,
+    `${current} (${pushed === 0 ? "no layer pushed yet" : `${pushed}/${entries.length} with a PR`})`,
+    ["--stack"],
   );
 };
 
+const ghStack = readGhStack();
+
 if (target === "--stack") {
-  fromGhStack();
+  if (ghStack === undefined) {
+    console.error("this checkout is on no gh stack (is the gh-stack extension installed?)");
+    process.exit(1);
+  }
+  fromGhStack(ghStack);
   process.exit(0);
 }
 
-const prFields = "number,title,url,baseRefName,headRefName";
+// a PR (or branch) of the local stack this checkout is on is resolved as
+// that stack: the branches as they are here, pushed or not, rather than as
+// the forge last saw them. Only a PR the local stack doesn't hold is walked
+// on the forge
+const prNumber = /^\d+$/.test(target) ? Number(target) : Number(/\/pull\/(\d+)/.exec(target)?.[1] ?? Number.NaN);
+const inLocalStack = ghStack?.branches.find(
+  (branch) => branch.name === target || (!Number.isNaN(prNumber) && branch.pr?.number === prNumber),
+);
+if (ghStack !== undefined && inLocalStack !== undefined) {
+  fromGhStack(ghStack, inLocalStack.name);
+  process.exit(0);
+}
+
+const prFields = "number,title,url,baseRefName,headRefName,isCrossRepository";
 
 const anchor = JSON.parse(gh("pr", "view", target, "--json", prFields)) as OpenPr;
 const openPrs = JSON.parse(
@@ -164,7 +202,7 @@ for (;;) {
 }
 
 const entries: StackEntry[] = [...below, anchor, ...above].map(
-  ({ number, title, url, baseRefName, headRefName }) => ({
+  ({ number, title, url, baseRefName, headRefName, isCrossRepository }) => ({
     key: String(number),
     label: `#${number}`,
     number,
@@ -172,7 +210,8 @@ const entries: StackEntry[] = [...below, anchor, ...above].map(
     url,
     base: baseRefName,
     head: headRefName,
+    ...(isCrossRepository === true ? { fork: true } : {}),
   }),
 );
 
-printStack(String(anchor.number), entries, `#${anchor.number}`);
+printStack(String(anchor.number), entries, `#${anchor.number}`, [target]);

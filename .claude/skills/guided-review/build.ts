@@ -42,6 +42,7 @@ import {
   type ReviewOptions,
   editIndexOf,
   fetchStackRefs,
+  isUnpushed,
   headBranchOf,
   sizeOf,
   stackHeadRef,
@@ -207,6 +208,8 @@ const shellFor = (
     ...(headSha === undefined ? {} : { headSha }),
     ...(head === undefined ? {} : { head }),
     ...(options.mode === "pr" && headSha !== undefined ? sized(sizeOf(repo, baseSha, headSha)) : {}),
+    ...(options.mode === "pr" && head !== undefined && isUnpushed(repo, head) !== undefined ? { local: true } : {}),
+    ...(options.mode === "pr" && isUnpushed(repo, head) === true ? { unpushed: true } : {}),
   };
 
   // a PR's own commits, for its rows to say which of them edit each file
@@ -230,15 +233,21 @@ const shellFor = (
   // edited - this layer's as the review reads it, the others' as fetched. A
   // sibling that can't be had is only a warning: it costs the index that
   // layer, not the build
-  // this layer too: the one above is measured from its fetched head
+  // this layer too: the one above is measured from its head. Every layer is
+  // read from its branch here where it has one - the stack as the reader has
+  // it - and only from the forge where it doesn't
   fetchStackRefs(repo, stack.entries, false);
   const [bottom] = stack.entries;
-  const trunk = bottom === undefined ? "" : stackTrunkRef(repo, bottom.base);
+  const trunk = bottom === undefined ? "" : stackTrunkRef(repo, bottom.base, stackHeadRef(repo, bottom));
   const layers = stack.entries.map((entry, index) => {
     const below = stack.entries[index - 1];
     return entry.key === mine?.key && headSha !== undefined ?
         { key: entry.key, base: baseSha, head: headSha }
-      : { key: entry.key, base: below === undefined ? trunk : stackHeadRef(below), head: stackHeadRef(entry) };
+      : {
+          key: entry.key,
+          base: below === undefined ? trunk : stackHeadRef(repo, below),
+          head: stackHeadRef(repo, entry),
+        };
   });
   const edits = editIndexOf(repo, layers);
   return {
@@ -246,8 +255,10 @@ const shellFor = (
     edits,
     reviews: stack.entries.map((entry, index) => {
       const layer = layers[index];
+      const local = layer !== undefined && (entry.key === mine?.key ? own.local === true : layer.head === entry.head);
+      const unpushed = local ? { local: true, ...(isUnpushed(repo, entry.head) === true ? { unpushed: true } : {}) } : {};
       return entry.key === mine?.key ?
-          { ...own, key: entry.key, label: entry.label, title: entry.title, url: entry.url, head: entry.head, block: reviewBlockId(entry.key) }
+          { ...own, key: entry.key, label: entry.label, title: entry.title, url: entry.url, head: entry.head, block: reviewBlockId(entry.key), ...unpushed }
         : {
             key: entry.key,
             label: entry.label,
@@ -255,6 +266,7 @@ const shellFor = (
             url: entry.url,
             head: entry.head,
             ...sized(layer === undefined ? undefined : sizeOf(repo, layer.base, layer.head)),
+            ...unpushed,
           };
     }),
   };
