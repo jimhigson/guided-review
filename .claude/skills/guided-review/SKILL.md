@@ -912,11 +912,65 @@ In the page:
 in a thread, or from the strip for the PR itself. It only ever happens on a
 deliberate click in the page, and the thread shows the reply straight away
 because the server re-reads the PR as it posts. Nothing is posted by the
-agent, by the watch, or by opening the page.
+watch or by opening the page, and nothing by the agent unless the reviewer
+said yes to it (see the next section).
 
 Tell the reviewer the difference between the two kinds of comment in the page:
 a **note** is for you, the agent, and stays local; a **GitHub reply** goes to
 the PR, where the rest of the team will see it.
+
+### Review feedback: offer to put it on the PR
+
+When you review the code - your own findings, or what the reading agents
+turned up: a bug, a risk, a question for the author - don't leave the
+feedback only in the chat, where it dies with the session. **Offer, in one
+line, to put it on the PR as comments**, each where it is about. Wait for a
+yes before posting anything: a comment on the PR is seen by the whole team
+and notifies people, and the reviewer may want to drop or reword some
+first. Say how many comments, on which PRs.
+
+Where each one goes:
+
+- **A finding about a line** is an inline comment on that file and line.
+  Use the new side (`"side": "RIGHT"`) for a line the change adds or keeps,
+  and the old side (`"LEFT"`) for one it removes. GitHub only takes a
+  comment on a line inside the diff's hunks, so put a finding about a line
+  outside them in the review body, naming `path:line`.
+- **In a stack, on the PR whose own change it is about**: the layer whose
+  diff has that line, not the top PR or the one being read when you noticed
+  it. A layer reads only its own diff, so a comment on its PR is in front of
+  whoever reviews that PR.
+- **A finding about one commit's change**, in a PR read commit by commit,
+  is anchored on that commit (the review's `commit_id`), so it reads against
+  what that commit did. GitHub marks it outdated if a later commit of the PR
+  rewrote the line, which is what happened.
+- **A finding about the PR as a whole**, or one no line carries, goes in
+  the review's body.
+
+Post **one review per PR** (one per commit, for commit-anchored findings),
+with `event: "COMMENT"`, so the team gets one notification per PR, not one
+per comment. Use `REQUEST_CHANGES` or `APPROVE` only when the reviewer asks:
+a verdict is theirs to give.
+
+```bash
+gh api repos/{owner}/{repo}/pulls/<number>/reviews --method POST --input - <<'JSON'
+{
+  "commit_id": "<the PR's head, or the commit the findings are about>",
+  "event": "COMMENT",
+  "body": "<anything not about a line, or empty>",
+  "comments": [
+    { "path": "src/parse/block.ts", "line": 42, "side": "RIGHT", "body": "<markdown>" }
+  ]
+}
+JSON
+```
+
+Keep each comment to what you would say to the author: the problem, why it
+matters, and a fix if there is an obvious one. A PR nobody has pushed has
+nowhere on the forge for comments yet. Say which findings are for it, and
+offer again once it is pushed. With `prComments.ts --watch` running, the
+comments appear in the page as GitHub threads on their lines at its next
+read.
 
 ### Act on notes as they are written
 
