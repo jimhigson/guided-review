@@ -37,6 +37,7 @@ import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
 import { buildPage } from "./buildPage.ts";
+import { staleAbove } from "./stackEdit.ts";
 import {
   type AuthoredCommit,
   type AuthoredGroups,
@@ -243,6 +244,11 @@ const main = async (): Promise<void> => {
     return below === undefined ? trunk : headRefOf(below);
   };
 
+  // the PRs not on top of the PR below as it is now - it was amended, or
+  // committed to, and they haven't been rebased onto it. A fork's branch
+  // isn't anything here, whatever it is called
+  const notRebased = new Set(staleAbove(repo, stack.entries.map((entry) => (entry.fork === true ? "" : entry.head))));
+
   for (const [index, entry] of stack.entries.entries()) {
     const groupsPath = join(stackDir, `${entry.key}.groups.json`);
     const base = baseOf(index);
@@ -255,6 +261,7 @@ const main = async (): Promise<void> => {
       ...withSize(repo, base, headRefOf(entry)),
       ...(headRefOf(entry) === entry.head ? { local: true } : {}),
       ...(headRefOf(entry) === entry.head && isUnpushed(repo, entry.head) === true ? { unpushed: true } : {}),
+      ...(notRebased.has(entry.head) ? { notRebased: true } : {}),
     };
 
     if (!existsSync(groupsPath)) {
@@ -265,6 +272,11 @@ const main = async (): Promise<void> => {
 
     const authored = JSON.parse(readFileSync(groupsPath, "utf8")) as AuthoredGroups;
     authoredLayers.push({ entry, authored, place: `PR ${index + 1}/${stack.entries.length}` });
+    // the files the layer's first build left out of its reading order, on
+    // purpose - kept, so a file that comes into the PR later (a commit made
+    // since) is shown as new rather than taken as left out too
+    const leftOutPath = join(stackDir, `${entry.key}.left-out.json`);
+    const leftOut = existsSync(leftOutPath) ? (JSON.parse(readFileSync(leftOutPath, "utf8")) as string[]) : undefined;
     const collected = collectReview(
       repo,
       {
@@ -272,18 +284,25 @@ const main = async (): Promise<void> => {
         base,
         head: headRefOf(entry),
         ...(entry.number === undefined ? {} : { pr: String(entry.number) }),
+        ...(leftOut === undefined ? {} : { leftOut }),
         maxSideLines: Number(values["max-side-lines"]),
         maxImages: Number(values["max-images"]),
       },
       authored,
       `img-${entry.key}`,
     );
+    if (leftOut === undefined) {
+      writeFileSync(leftOutPath, `${JSON.stringify(collected.payload.leftOut ?? [])}\n`, "utf8");
+    }
 
     reviews.push({
       ...bare,
       block: reviewBlockId(entry.key),
       reviewId: collected.payload.id,
       baseSha: collected.baseSha,
+      // what the server follows: a layer read from its branch here is built
+      // again when the branch moves, and shows files that come into it live
+      ...(bare.local === true ? { baseRef: base, headSha: git(repo, "rev-parse", headRefOf(entry)).trim() } : {}),
     });
     reviewBlocks.push(
       jsonBlock(reviewBlockId(entry.key), collected.payload),
@@ -359,6 +378,8 @@ const main = async (): Promise<void> => {
         block: reviewBlockId(key),
         reviewId: collected.payload.id,
         baseSha: collected.baseSha,
+        // what an open page compares against, to take a rebuild in
+        headSha: git(repo, "rev-parse", headRefOf(top)).trim(),
         ...withSize(repo, trunk, headRefOf(top)),
       });
       reviewBlocks.push(jsonBlock(reviewBlockId(key), collected.payload), ...collected.imageBlocks);

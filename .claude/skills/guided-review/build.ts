@@ -28,6 +28,7 @@ import { parseArgs } from "node:util";
 
 import { buildPage } from "./buildPage.ts";
 import { resolveConflict } from "./conflict.ts";
+import { staleAbove } from "./stackEdit.ts";
 import {
   type AuthoredGroups,
   baseRefOf,
@@ -250,13 +251,18 @@ const shellFor = (
         };
   });
   const edits = editIndexOf(repo, layers);
+  // the PRs not on top of the PR below as it is now (see stackEdit.ts)
+  const notRebased = new Set(staleAbove(repo, stack.entries.map((entry) => (entry.fork === true ? "" : entry.head))));
   return {
     current: mine?.key ?? key,
     edits,
     reviews: stack.entries.map((entry, index) => {
       const layer = layers[index];
       const local = layer !== undefined && (entry.key === mine?.key ? own.local === true : layer.head === entry.head);
-      const unpushed = local ? { local: true, ...(isUnpushed(repo, entry.head) === true ? { unpushed: true } : {}) } : {};
+      const unpushed = {
+        ...(local ? { local: true, ...(isUnpushed(repo, entry.head) === true ? { unpushed: true } : {}) } : {}),
+        ...(notRebased.has(entry.head) ? { notRebased: true } : {}),
+      };
       return entry.key === mine?.key ?
           { ...own, key: entry.key, label: entry.label, title: entry.title, url: entry.url, head: entry.head, block: reviewBlockId(entry.key), ...unpushed }
         : {

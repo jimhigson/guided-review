@@ -134,7 +134,7 @@ export const followBuild = async (build: ServerBuild | undefined): Promise<void>
     for (const [key, editor] of liveEditors) {
       const side = sides[key];
       if (side !== undefined) {
-        editor.applyBefore(side.before, stats[key] ?? [0, 0], editable ? undefined : side.after);
+        editor.applyBefore(side.before, stats[key] ?? [0, 0], editable ? undefined : side.after, editable ? undefined : side.sha);
         editor.refreshMoves();
       }
     }

@@ -1,11 +1,12 @@
 import { useEffect, useRef } from "preact/hooks";
 
 import { commitTip, prTip } from "../barTips.ts";
-import { activeReview, commits, holds, selectedCommit, stops } from "../payload.ts";
+import { activeReview, commits, holds, selectedCommit, shell, stops } from "../payload.ts";
 import { heldKey, isHeldKey, stagedRef, uncommittedRef, workingRef } from "../ReviewPayload.ts";
 import { selectCommitAndRemount } from "../reviewSwitch.ts";
 import { checkoutStore } from "../checkoutSync.ts";
 import { countOfCommit } from "../commentCounts.ts";
+import { isNotRebased, staleStore } from "../heldSync.ts";
 import { notesStore } from "../notes.ts";
 import { useStore } from "../stores.ts";
 import { CommentBubble } from "./CommentBubble.tsx";
@@ -22,6 +23,7 @@ export const CommitBar = () => {
   const bar = useRef<HTMLElement>(null);
   const head = useStore(checkoutStore).head;
   const notes = useStore(notesStore);
+  const stale = useStore(staleStore);
   useEffect(() => keepCurrentInView(bar.current), []);
 
   // a served review that follows its branch always has one: even a single
@@ -31,6 +33,15 @@ export const CommitBar = () => {
   }
   const local = (sha: string): boolean =>
     sha === uncommittedRef || sha === stagedRef || sha === workingRef || isHeldKey(sha);
+  // the branch a commit is from: in the every-PR review, the PR the edit
+  // index puts it in; otherwise this review's own
+  const branchOf = (sha: string): string | undefined => {
+    if (activeReview.aggregate !== true) {
+      return activeReview.head;
+    }
+    const key = shell.edits?.commits.find((commit) => commit.sha === sha)?.review;
+    return shell.reviews.find((review) => review.key === key)?.head;
+  };
 
   return (
     <nav class="commit-bar bar-scrolls" aria-label="Commits in this PR" ref={bar}>
@@ -63,6 +74,14 @@ export const CommitBar = () => {
           {!local(commit.sha) && <span class="commit-subject">{commit.subject}</span>}
           {/* notes written reading this commit that still wait on an answer */}
           <CommentBubble count={countOfCommit(notes, commit.sha)} where="this commit" onlyOpen />
+          {!local(commit.sha) && isNotRebased(stale, branchOf(commit.sha)) && (
+            <span
+              class="commit-not-rebased"
+              title={`${branchOf(commit.sha) ?? "its PR"} isn't rebased onto the PR below as it is now - this commit still sits on the PR below as it was`}
+            >
+              not rebased
+            </span>
+          )}
           {(commit.sha === head ||
             // the checkout on a PR's review edits
             (head !== null && holds.some((held) => heldKey(held.branch) === commit.sha && held.commit === head))) && (

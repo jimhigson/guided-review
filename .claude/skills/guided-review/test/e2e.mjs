@@ -2174,7 +2174,122 @@ const scenarioU = async () => {
   server.stop();
 };
 
-const scenarios = { U: scenarioU, T: scenarioT, S: scenarioS, R: scenarioR, Q: scenarioQ, P: scenarioP, O: scenarioO, N: scenarioN, M: scenarioM, L: scenarioL, K: scenarioK, J: scenarioJ, I: scenarioI, H: scenarioH, G: scenarioG, A: scenarioA, B: scenarioB, C: scenarioC, D: scenarioD, E: scenarioE, F: scenarioF };
+
+/* ---- V: a PR amended outside the page, the PRs above it not rebased ------
+   a stack served from its local branches follows them: an amend made in a
+   terminal rebuilds the page, with no push - the amended PR shows what came
+   into it - and the PRs above, still on its old head, say "not rebased", on
+   their pills and on their commits. They keep reading only their own
+   commits, measured from that old head. "Rebase upstack" finds the old head
+   in git's reflog, and replays them */
+const scenarioV = async () => {
+  const S = "V";
+  const repo = fresh("repo-v");
+  gitInit(repo);
+  const git = (cmd) => sh(`git ${cmd}`, repo).trim();
+  const commit = (files, message) => {
+    write(repo, files);
+    sh(`git add -A && git commit -qm '${message}'`, repo);
+    return git("rev-parse HEAD");
+  };
+  commit({ "README.md": "v\n" }, "trunk");
+  sh("git checkout -qb one", repo);
+  commit({ "a.ts": "export const a = 1;\n" }, "one: add a");
+  commit({ "b.ts": "export const b = 1;\nexport const bb = 2;\n" }, "one: add b");
+  sh("git checkout -qb two", repo);
+  commit({ "b.ts": "export const b = 1;\nexport const bb = 22;\n" }, "two: change b");
+  commit({ "c.ts": "export const c = 1;\n" }, "two: add c");
+  sh("git checkout -qb three", repo);
+  const three1 = commit({ "d.ts": "export const d = 1;\n" }, "three: add d");
+  const three2 = commit({ "e.ts": "export const e = 1;\n" }, "three: add e");
+  sh("git checkout -q main", repo);
+
+  const dir = fresh("stack-v");
+  const entry = (key, base) => ({ key, label: key, title: key, url: "", base, head: key });
+  writeFileSync(join(dir, "stack.json"), JSON.stringify({ current: "two", entries: [entry("one", "main"), entry("two", "one"), entry("three", "two")] }));
+  const item = (path, status) => ({ path, status, note: `${path} here` });
+  writeFileSync(join(dir, "one.groups.json"), JSON.stringify({ meta: { title: "one" }, groups: [{ title: "one", items: [item("a.ts", "A"), item("b.ts", "A")] }] }));
+  writeFileSync(join(dir, "two.groups.json"), JSON.stringify({ meta: { title: "two" }, groups: [{ title: "two", items: [item("b.ts", "M"), item("c.ts", "A")] }] }));
+  writeFileSync(
+    join(dir, "three.groups.json"),
+    JSON.stringify({
+      meta: { title: "three" },
+      commits: [
+        { ref: three1, groups: [{ title: "d", items: [item("d.ts", "A")] }] },
+        { ref: three2, groups: [{ title: "e", items: [item("e.ts", "A")] }] },
+      ],
+    }),
+  );
+  const html = join(ROOT, "v.html");
+  sh(`node ${SKILL}/buildStack.ts --dir ${dir} --out ${html} --repo .`, repo);
+  const server = await serve(repo, html);
+  const { page, errors } = await open(server.port);
+  const base = `http://127.0.0.1:${server.port}/`;
+  const go = async (review) => {
+    await page.goto(`${base}?review=${review}`);
+    await page.waitForSelector(".row", { state: "attached" });
+    await sleep(1500);
+  };
+  const press = async (locator) => {
+    await Promise.all([page.waitForEvent("load", { timeout: 60_000 }), locator.click()]);
+    await page.waitForSelector(".row", { state: "attached" });
+    await sleep(1500);
+  };
+  const step = (key) => page.locator(".stack-step", { has: page.locator(".stack-number", { hasText: new RegExp(`^${key}$`) }) });
+  const labelled = async () =>
+    Promise.all(["one", "two", "three"].map(async (key) => (await step(key).locator(".stack-not-rebased").count()) === 1));
+  check(S, "a stack on top of itself says nothing about rebasing", JSON.stringify(await labelled()) === "[false,false,false]", JSON.stringify(await labelled()));
+
+  // the bottom PR amended in a terminal - in a worktree of its own, so the
+  // served checkout stays where it is - with a new file in it
+  const outside = join(ROOT, "repo-v-outside");
+  rmSync(outside, { recursive: true, force: true });
+  sh(`git worktree add -q ${outside} one`, repo);
+  write(outside, { "a.ts": "export const a = 11;\n", "one-new.ts": "export const fresh = true;\n" });
+  sh("git add -A && git commit -q --amend --no-edit", outside);
+  sh(`git worktree remove --force ${outside}`, repo);
+
+  const seen = await until(async () => JSON.stringify(await labelled()) === "[false,true,true]", 30_000);
+  check(S, "the PRs above an amended PR say they are not rebased", seen === true, JSON.stringify(await labelled()));
+  check(S, "...and are offered a rebase upstack", (await page.locator(".stack-restack").innerText().catch(() => "")) === "Rebase 2 upstack");
+
+  // the page rebuilt for the amend, with nothing pushed anywhere
+  await go("one");
+  const fresh1 = await until(async () => ((await rowsOf(page)).includes("one-new.ts") ? true : undefined), 30_000);
+  check(S, "a file the amend brought into the PR shows, with no push", fresh1 === true, JSON.stringify(await rowsOf(page)));
+  await openDiff(page, "a.ts");
+  const amended = await until(async () => (await model(page, "modified", "a.ts"))?.includes("a = 11"), 45_000);
+  check(S, "...and the amended file reads as amended", amended === true, `${await model(page, "modified", "a.ts")} | ${server.log().split("\n").filter((line) => !line.includes(" GET ") && !line.includes(" POST ")).slice(-8).join(" / ")}`);
+
+  // a PR not rebased still reads only its own change, from the old head
+  await go("two");
+  const twoRows = await rowsOf(page);
+  check(S, "a PR not rebased reads only its own files, not the amended PR's", !twoRows.includes("a.ts") && !twoRows.includes("one-new.ts"), JSON.stringify(twoRows));
+  await openDiff(page, "b.ts");
+  const twoBefore = await until(() => model(page, "original", "b.ts"));
+  check(S, "...measured from the head it still sits on", twoBefore?.includes("bb = 2;") === true, twoBefore);
+
+  // its commits: each of a PR not rebased says so
+  await go("three");
+  const commitLabels = await page.locator(".commit-bar .commit-step").evaluateAll((nodes) =>
+    nodes.filter((node) => node.querySelector(".commit-subject") !== null).map((node) => node.querySelector(".commit-not-rebased") !== null),
+  );
+  check(S, "each commit of a PR not rebased says so too", commitLabels.length === 2 && commitLabels.every(Boolean), JSON.stringify(commitLabels));
+
+  // rebase upstack: the old head found in the reflog, as nothing recorded it
+  await press(page.locator(".stack-restack"));
+  const onTop = (lower, upper) => sh(`git merge-base --is-ancestor ${lower} ${upper} && echo yes || echo no`, repo).trim() === "yes";
+  check(S, "rebasing upstack after an amend made outside the page puts each PR back on the one below", onTop("one", "two") && onTop("two", "three"));
+  check(S, "...replaying only their own commits", git("rev-list --count one..two") === "2" && git("rev-list --count two..three") === "2");
+  const cleared = await until(async () => JSON.stringify(await labelled()) === "[false,false,false]", 30_000);
+  check(S, "...and nothing says not rebased any more", cleared === true, JSON.stringify(await labelled()));
+  check(S, "...on the commits either", (await page.locator(".commit-not-rebased").count()) === 0);
+  check(S, "no page errors", errors.length === 0, errors.slice(0, 3).join(" | "));
+  await page.close();
+  server.stop();
+};
+
+const scenarios = { V: scenarioV, U: scenarioU, T: scenarioT, S: scenarioS, R: scenarioR, Q: scenarioQ, P: scenarioP, O: scenarioO, N: scenarioN, M: scenarioM, L: scenarioL, K: scenarioK, J: scenarioJ, I: scenarioI, H: scenarioH, G: scenarioG, A: scenarioA, B: scenarioB, C: scenarioC, D: scenarioD, E: scenarioE, F: scenarioF };
 try {
   browser = await chromium.launch();
 } catch (error) {

@@ -245,6 +245,12 @@ node .claude/skills/guided-review/resolveStack.ts 34       > stack.json  # a PR:
   for a single PR: its head is the local branch when there is one
   (`"local": true`), and its base is whichever of the base branch and its
   remote copy the head forks from nearer the head.
+- **A served stack page keeps up with those branches.** A commit, amend or
+  rebase on any of them rebuilds the page in the background, and open
+  pages take it in. Never push, and never rebuild by hand, just to show
+  the reviewer a change. A PR left on an old head of the PR below is
+  labelled **not rebased** until "Rebase N upstack" (or `gh stack rebase`)
+  moves it.
 - **The gh stack** reads `gh stack view --json` for the branches of this
   checkout's stack, **pushed or not**. Use it whenever the repo uses
   `gh stack`, and always for a stack whose layers have no PRs yet - reviewing
@@ -1581,9 +1587,32 @@ diffs stay in `ui-monospace`.
   conflict moves nothing and becomes a note to the agent (see "A conflict the
   page hit"). After a move the server remaps every review's ticks and the
   authored groups' commit refs to the new commits, rebuilds the page from its
-  recipe (a stack page has one too, `kind: "stack"`; a per-commit or stacked
-  review's recipe has `follow: false`, so it is rebuilt only then, never on its
-  own) and the page reloads.
+  recipe (a stack page has one too, `kind: "stack"`) and the page reloads.
+- **Not rebased: a PR left on an old head of the PR below**, by the page or
+  by anything else - an amend, a rebase, or a commit in a terminal. Any PR
+  of the stack whose branch here doesn't contain the PR below as it is now
+  is "not rebased", and so is every PR above it (`staleAbove` in
+  `stackEdit.ts`, worked out at build and again each poll). Its pill in the
+  stack bar says **not rebased**, as does each of its commits in the commit
+  bar, and **Rebase N upstack** counts it. The restack replays it from the
+  old head it still sits on: the one the page recorded, else the newest
+  head the PR below's reflog has that it contains (`merge-base
+  --fork-point`). Until then it reads as its own commits only, measured from
+  that old head (`forkPoint.ts`, also used by `changedFiles.sh`, the build
+  and the server): a merge base would count the PR below's old commits as
+  its own.
+- **A stack page follows its branches.** Each layer read from its branch
+  here records the head it was built at (`headSha`) and the ref it is
+  based on (`baseRef`). When any of those branches moves - a commit, an
+  amend, a rebase, made anywhere - the server rebuilds the whole page in
+  the background (`maybeRebuildStack`), matching each moved layer's commits
+  to what they became first, so ticks and commit-by-commit orders follow
+  them. Open pages take the new build in, with no push and no reload. A
+  file that comes into a layer later is shown in "Not in the reading
+  order", live: the first build of each layer keeps what it left out on
+  purpose in `<key>.left-out.json` in the stack directory, and only those
+  stay out. A stack page's recipe still has `follow: false`: that is the
+  single-review follower, which the stack's own replaces.
 - **Monaco's diff gutter menu is off** (`renderGutterMenu: false`): it lays
   its items out from the last diff, so a file cut shorter - Revert, held
   content arriving - asked it for lines that no longer exist and it threw

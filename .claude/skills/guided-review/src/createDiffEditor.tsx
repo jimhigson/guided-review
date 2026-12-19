@@ -415,14 +415,31 @@ export const createDiffEditor = (
   };
 
   /** the review was rebuilt under the page - see rebuildSync.ts. The left side
-      takes the new before; the right is the disk's when saved to disk, the
-      held edits' when saved into them (kept, as the rebuild doesn't carry
-      them - and setting the commit's own content here would autosave over
-      what is held), and the head's new content when read-only */
-  const applyBefore = (before: string, counts: [number, number], after?: string): void => {
+      takes the new before; the right is the disk's when saved to disk, and
+      otherwise the head's new content. `rebuiltSha` (the new content's sha)
+      says this is a rebuild, in which a PR that isn't checked out moved too:
+      an editor saving into held edits then takes the head's content as well,
+      without saving it back, unless it has edits not yet saved - and the
+      next poll puts any held content back over it, as the rebuild reset
+      what was held */
+  const applyBefore = (before: string, counts: [number, number], after?: string, rebuiltSha?: string): void => {
     otherModels.get("original")?.setValue(before);
-    if (after !== undefined && target === undefined) {
+    if (
+      after !== undefined &&
+      after !== modified.getValue() &&
+      (target === undefined || (target.kind === "held" && !dirty && rebuiltSha !== undefined))
+    ) {
       modified.setValue(after);
+      if (target !== undefined) {
+        // setValue arms the autosave like an edit would: this is no edit
+        clearTimeout(saveTimer);
+        dirty = false;
+        setDirty(false);
+        setStatus({ kind: "", text: "" });
+      }
+      if (rebuiltSha !== undefined) {
+        sha = rebuiltSha;
+      }
     }
     setCounts(counts);
     redrawSinceTicked();

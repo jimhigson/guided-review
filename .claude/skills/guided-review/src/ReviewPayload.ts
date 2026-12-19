@@ -297,6 +297,10 @@ export type ShellReview = {
       added to since - so the forge's PR (if any) is behind what is read
       here. A served page follows this live */
   unpushed?: boolean;
+  /** not on top of the PR below as it is now: that PR was amended, rebased
+      or committed to, and this one hasn't been rebased onto it - nor has
+      anything above it. A served page follows this live */
+  notRebased?: boolean;
   /** an instructions file in the stack directory awaits a contributing agent */
   awaitingContribution?: boolean;
   /** the every-layer-at-once review, which the stack bar offers as a toggle

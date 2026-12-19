@@ -10,6 +10,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { type ConflictRefs, conflictFiles, pathOnSide } from "./conflict.ts";
+import { forkBaseOf } from "./forkPoint.ts";
 import { findMechanical } from "./mechanicalChanges.ts";
 import { collectDiffLines, findMoves, type MoveScope, movedRunsByRow } from "./moveDetection.ts";
 import { scopeFiles } from "./scopeFiles.ts";
@@ -315,10 +316,12 @@ const resolveBaseSha = (repo: string, options: ReviewOptions): string => {
 
 const mergeBases = new Map<string, string>();
 
-/** where a head left its base - asked once per pair, since every file asks */
+/** where a head left its base - its fork point, where the base branch was
+    rewritten under it (see forkPoint.ts) - asked once per pair, since every
+    file asks */
 const mergeBaseOf = (repo: string, base: string, head: string): string => {
   const pair = `${repo}\u0000${base}\u0000${head}`;
-  const known = mergeBases.get(pair) ?? git(repo, "merge-base", base, head).trim();
+  const known = mergeBases.get(pair) ?? forkBaseOf(repo, base, head);
   mergeBases.set(pair, known);
   return known;
 };
@@ -351,7 +354,7 @@ const diffFor = (repo: string, options: ReviewOptions, path: string, status: str
     return git(repo, "show", options.ref ?? "", "--", path);
   }
   if (options.mode === "pr") {
-    return git(repo, "diff", `${options.base}...${options.head}`, "--", path);
+    return git(repo, "diff", mergeBaseOf(repo, options.base ?? "", options.head ?? ""), options.head ?? "", "--", path);
   }
   if (options.mode === "conflict") {
     // measured from the current side, as the 2-way view shows it
@@ -783,9 +786,10 @@ export const sizeOf = (repo: string, base: string, head: string): ChangeSize | u
 };
 
 const sizeBetween = (repo: string, base: string, head: string): ChangeSize => {
-  const stat = git(repo, "diff", "--shortstat", `${base}...${head}`);
+  const from = mergeBaseOf(repo, base, head);
+  const stat = git(repo, "diff", "--shortstat", from, head);
   return {
-    commits: Number(git(repo, "rev-list", "--count", `${base}..${head}`).trim()),
+    commits: Number(git(repo, "rev-list", "--count", `${from}..${head}`).trim()),
     files: Number(/(\d+) files? changed/.exec(stat)?.[1] ?? 0),
     added: Number(/(\d+) insertion/.exec(stat)?.[1] ?? 0),
     removed: Number(/(\d+) deletion/.exec(stat)?.[1] ?? 0),
@@ -808,8 +812,9 @@ export const editIndexOf = (repo: string, layers: EditLayer[]): EditIndex => {
     let history: ReturnType<typeof historyOf>;
     let lines: Map<string, [number, number]>;
     try {
-      history = historyOf(repo, layer.base, layer.head);
-      lines = lineCountsOf(repo, layer.base, layer.head);
+      const from = mergeBaseOf(repo, layer.base, layer.head);
+      history = historyOf(repo, from, layer.head);
+      lines = lineCountsOf(repo, from, layer.head);
     } catch {
       console.error(`warning: couldn't read the commits of ${layer.key}; rows won't say where it edits them`);
       continue;
@@ -1004,7 +1009,7 @@ const moveScopeOf = (options: ReviewOptions, commit: string | undefined): MoveSc
 const renamesIn = (repo: string, scope: MoveScope): Map<string, string> => {
   const listing =
     scope.mode === "commit" ? git(repo, "show", "--format=", "--name-status", "-M", scope.ref)
-    : scope.mode === "pr" ? git(repo, "diff", "--name-status", "-M", `${scope.base}...${scope.head}`)
+    : scope.mode === "pr" ? git(repo, "diff", "--name-status", "-M", mergeBaseOf(repo, scope.base, scope.head), scope.head)
     : git(repo, "diff", "--name-status", "-M", "HEAD");
   const renames = new Map<string, string>();
   for (const line of linesOf(listing)) {
@@ -1026,7 +1031,7 @@ const beforeRevOf = (repo: string, scope: MoveScope): string =>
     path alone it reads as all new */
 const renamedDiff = (repo: string, scope: MoveScope, from: string, to: string): string =>
   scope.mode === "commit" ? git(repo, "show", "--format=", "-M", scope.ref, "--", from, to)
-  : scope.mode === "pr" ? git(repo, "diff", "-M", `${scope.base}...${scope.head}`, "--", from, to)
+  : scope.mode === "pr" ? git(repo, "diff", "-M", mergeBaseOf(repo, scope.base, scope.head), scope.head, "--", from, to)
   : git(repo, "diff", "-M", "HEAD", "--", from, to);
 
 /** each listed file's moved code, keyed as its sides are. Found across the

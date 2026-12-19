@@ -33,8 +33,16 @@ case "$mode" in
   pr)
     base="${2:?pr mode needs a base ref}"
     head="${3:?pr mode needs a head ref}"
-    # three-dot: diff against the merge base, matching github's own view
-    git diff --name-status "$base...$head"
+    # from the merge base, matching github's own view - or, where the base is
+    # a branch here rewritten under the head (the PR below amended, this one
+    # not rebased onto it yet), from the base's old head it still sits on,
+    # so the old commits below don't count as its own (see forkPoint.ts)
+    from=$(git merge-base "$base" "$head")
+    if ! git merge-base --is-ancestor "$base" "$head" &&
+      git show-ref --verify --quiet "refs/heads/$base"; then
+      from=$(git merge-base --fork-point "$base" "$head" 2>/dev/null || printf '%s' "$from")
+    fi
+    git diff --name-status "$from" "$head"
     ;;
   conflict)
     # the files git couldn't merge, then any the resolver changed beyond

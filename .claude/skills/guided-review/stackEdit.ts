@@ -442,13 +442,13 @@ export const planRestack = (repo: string, layers: string[]): Plan => {
     }
     const movedHere = moves.find((move) => move.branch === below);
     const belowNew = movedHere?.to ?? belowNow;
-    const belowOld = movedHere?.from ?? refValue(repo, restackFromRef(below));
-    if (belowOld === undefined || run(repo, ["merge-base", "--is-ancestor", belowNew, tip]).status === 0) {
+    if (run(repo, ["merge-base", "--is-ancestor", belowNew, tip]).status === 0) {
       // already on top of the PR below
       continue;
     }
-    if (run(repo, ["merge-base", "--is-ancestor", belowOld, tip]).status !== 0) {
-      return { moves, replaced, refused: `${branch} isn't on top of ${below} as it was - run gh stack rebase first` };
+    const belowOld = movedHere?.from ?? oldHeadUnder(repo, below, tip);
+    if (belowOld === undefined) {
+      return { moves, replaced, refused: `${branch} isn't on top of ${below}, and git can't tell where it left it - run gh stack rebase first` };
     }
     const replayed = replayAll(repo, branch, commitsOf(repo, belowOld, tip), belowNew, replaced);
     if ("conflict" in replayed) {
@@ -459,14 +459,33 @@ export const planRestack = (repo: string, layers: string[]): Plan => {
   return { moves, replaced };
 };
 
-/** the PRs that sit on an older head of the PR below - what a restack
-    would replay. A PR moved by a commit or amend leaves the next one up
-    stale, and so on up the stack */
+/** the head the PR below had that `tip` still sits on: where the page
+    recorded it, when the page moved it, or else the newest head its reflog
+    has that `tip` contains - an amend or rebase made anywhere else */
+const oldHeadUnder = (repo: string, below: string, tip: string): string | undefined => {
+  const recorded = refValue(repo, restackFromRef(below));
+  if (recorded !== undefined && run(repo, ["merge-base", "--is-ancestor", recorded, tip]).status === 0) {
+    return recorded;
+  }
+  const fork = run(repo, ["merge-base", "--fork-point", `refs/heads/${below}`, tip]);
+  const at = fork.stdout.trim();
+  return fork.status === 0 && at !== "" ? at : undefined;
+};
+
+/** the PRs not rebased onto the PR below as it is now - it was amended, or
+    rebased, or committed to, whether from the page or anywhere else - and
+    so what a restack would replay. Every PR above one of them is too: it
+    moves when the one below it is restacked. Only branches here count: a
+    PR read from the forge is wherever the forge has it */
 export const staleAbove = (repo: string, layers: string[]): string[] => {
   const stale: string[] = [];
   for (const [index, branch] of layers.entries()) {
     const below = layers[index - 1];
     if (below === undefined) {
+      continue;
+    }
+    const tip = refValue(repo, `refs/heads/${branch}`);
+    if (tip === undefined) {
       continue;
     }
     // the PR below will move when restacked, so this one will too
@@ -475,8 +494,7 @@ export const staleAbove = (repo: string, layers: string[]): string[] => {
       continue;
     }
     const belowNow = refValue(repo, `refs/heads/${below}`);
-    const onTop = belowNow !== undefined && run(repo, ["merge-base", "--is-ancestor", belowNow, branch]).status === 0;
-    if (refValue(repo, restackFromRef(below)) !== undefined && !onTop) {
+    if (belowNow !== undefined && run(repo, ["merge-base", "--is-ancestor", belowNow, tip]).status !== 0) {
       stale.push(branch);
     }
   }

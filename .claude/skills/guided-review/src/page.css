@@ -2559,6 +2559,22 @@ a.also-place:hover { text-decoration: underline; }
 .row.is-ticked.is-changed .row-head { opacity: 1; }
 ul > li.tree-file.is-ticked.is-changed { opacity: 1; border-color: var(--accent); }
 
+/* a PR, or a commit of one, not rebased onto the PR below as it is now -
+   that PR was amended or committed to, and this still sits on its old head */
+.stack-not-rebased,
+.commit-not-rebased {
+  flex: none;
+  align-self: center;
+  font-size: 0.8rem;
+  font-weight: 600;
+  padding: 0 0.4rem;
+  color: var(--del);
+  border: 1px solid var(--del);
+  border-radius: 999px;
+  white-space: nowrap;
+}
+.commit-not-rebased { font-size: 0.75rem; margin-left: 0.35rem; }
+
 /* a PR whose branch here has commits not pushed: what is read is ahead of
    whatever the forge shows */
 .stack-unpushed {

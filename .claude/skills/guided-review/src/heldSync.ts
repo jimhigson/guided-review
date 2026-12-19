@@ -8,14 +8,22 @@
 
 import { lineCounts } from "./lineCounts.ts";
 import { liveEditors } from "./liveEditors.ts";
-import { activeReview, activeReviewIsEditable, reviewId, server, setHolds, sides, stats } from "./payload.ts";
+import { activeReview, activeReviewIsEditable, reviewId, server, setHolds, shell, sides, stats } from "./payload.ts";
 import { type HeldEdits, heldKey, type Side, sideKey } from "./ReviewPayload.ts";
 import { bumpPayloadVersion, makeStore } from "./stores.ts";
 
 type HeldSide = { before: string; after: string; sha: string; added: number; removed: number };
 
-/** the PRs a commit or amend left on an older head of the PR below them */
-export const staleStore = makeStore<string[]>([]);
+/** the PRs not rebased onto the PR below as it is now - it was amended,
+    rebased or committed to, from the page or anywhere else - by branch. As
+    built, then as the server says each poll */
+export const staleStore = makeStore<string[]>(
+  shell.reviews.flatMap((review) => (review.notRebased === true && review.head !== undefined ? [review.head] : [])),
+);
+
+/** a commit's PR is not rebased onto the PR below, so neither is it */
+export const isNotRebased = (stale: readonly string[], head: string | undefined): boolean =>
+  head !== undefined && stale.includes(head);
 
 let signature = "";
 

@@ -83,6 +83,7 @@ const gitOut = (repo: string, ...args: string[]): string | undefined => {
   }
 };
 
+import { forkBaseOf } from "./forkPoint.ts";
 import { commentOnPr, fetchPrComments, replyToThread } from "./github.ts";
 import { type GithubReview } from "./src/githubTypes.ts";
 import { isUnpushed, nameOfCommit } from "./reviewAssembly.ts";
@@ -758,8 +759,10 @@ class ReviewPage {
   }
 
   /** where the review's before side should be read from now: where its head
-      left its base ref - which a rebase, or merging the base in, moves - or
-      the base ref itself where there is no head (HEAD, under a working tree) */
+      left its base ref - which a rebase, or merging the base in, moves; the
+      base's old head where the base was rewritten under it (forkPoint.ts) -
+      or the base ref itself where there is no head (HEAD, under a working
+      tree) */
   baseNow(store: ReviewStore): string {
     if (store.baseRef === undefined) {
       return store.baseSha;
@@ -767,7 +770,7 @@ class ReviewPage {
     const base =
       store.head === undefined ?
         gitOut(this.repo, "rev-parse", store.baseRef)
-      : gitOut(this.repo, "merge-base", store.baseRef, store.head);
+      : forkBaseOf(this.repo, store.baseRef, store.head);
     return base === undefined || base === "" ? store.baseSha : base;
   }
 
@@ -1391,15 +1394,7 @@ class ReviewPage {
     }
     const scripts = dirname(fileURLToPath(import.meta.url));
     if (recipe.kind === "stack") {
-      const dir = recipe.args[recipe.args.indexOf("--dir") + 1] ?? "";
-      for (const name of readdirSync(dir).filter((file) => file.endsWith(".groups.json"))) {
-        const path = join(dir, name);
-        const authored = JSON.parse(readFileSync(path, "utf8")) as unknown;
-        const remapped = this.#remapAuthored(authored, replaced);
-        if (remapped !== authored) {
-          writeFileSync(path, `${JSON.stringify(remapped, null, 2)}\n`, "utf8");
-        }
-      }
+      this.#remapStackGroups(recipe, replaced);
       execFileSync(process.execPath, [join(scripts, "buildStack.ts"), ...recipe.args, "--out", this.html], {
         cwd: this.repo,
         stdio: ["ignore", "ignore", "pipe"],
@@ -1417,6 +1412,107 @@ class ReviewPage {
       );
     }
     console.log("  rebuilt the review for the moved branches");
+  }
+
+  /** every layer's authored groups in the stack directory, with the commits
+      they name that were remade named as what they became */
+  #remapStackGroups(recipe: RebuildRecipe, replaced: Map<string, string>): void {
+    if (replaced.size === 0) {
+      return;
+    }
+    const dir = recipe.args[recipe.args.indexOf("--dir") + 1] ?? "";
+    for (const name of readdirSync(dir).filter((file) => file.endsWith(".groups.json"))) {
+      const path = join(dir, name);
+      const authored = JSON.parse(readFileSync(path, "utf8")) as unknown;
+      const remapped = this.#remapAuthored(authored, replaced);
+      if (remapped !== authored) {
+        writeFileSync(path, `${JSON.stringify(remapped, null, 2)}\n`, "utf8");
+      }
+    }
+  }
+
+  /** a stack page's own rebuild is under way, or failed for these heads -
+      not tried again until one of them moves again */
+  #stackRebuilding = false;
+  #stackFailedFor = "";
+
+  /**
+   * a stack page: a layer read from its branch here whose branch moved since
+   * the page was built - a commit, an amend, a rebase, made anywhere - builds
+   * the whole page again, in the background, the way it was first built. So
+   * the stack is always read as it is here, with no push needed to see a
+   * commit. Each moved layer's commits are matched to what they became first,
+   * so ticks, and any order authored commit by commit, follow them. Every
+   * review says it is rebuilding meanwhile, and an open page takes the new
+   * build in on its next poll
+   */
+  maybeRebuildStack(): void {
+    const recipe = this.#recipe;
+    if (recipe?.kind !== "stack" || this.#stackRebuilding || this.#midOperation()) {
+      return;
+    }
+    this.#refreshShell();
+    const heads = new Map(
+      (gitOut(this.repo, "for-each-ref", "--format=%(refname:lstrip=2) %(objectname)", "refs/heads") ?? "")
+        .split("\n")
+        .map((line) => line.split(" ") as [string, string]),
+    );
+    const moved = this.#reviews.flatMap((review) => {
+      if (review.aggregate === true || review.local !== true || review.head === undefined || review.headSha === undefined) {
+        return [];
+      }
+      const now = heads.get(review.head);
+      return now === undefined || now === review.headSha ? [] : [{ review, now }];
+    });
+    const signature = moved.map(({ now }) => now).join(" ");
+    if (moved.length === 0 || signature === this.#stackFailedFor) {
+      return;
+    }
+    const replaced = new Map<string, string>();
+    for (const { review, now } of moved) {
+      const oldHead = review.headSha ?? now;
+      const oldBase = review.baseSha ?? oldHead;
+      const newBase = review.baseRef === undefined ? oldBase : forkBaseOf(this.repo, review.baseRef, now);
+      for (const [was, is] of this.#rewritten(oldBase, oldHead, newBase, now)) {
+        replaced.set(was, is);
+      }
+    }
+    this.#remapTicks(replaced);
+    this.#remapStackGroups(recipe, replaced);
+    const [first] = moved;
+    const because = first === undefined ? "" : (gitOut(this.repo, "reflog", "-1", "--format=%gs", `refs/heads/${first.review.head ?? ""}`) ?? "");
+    const stores = this.stores();
+    for (const store of stores) {
+      store.rebuilding = true;
+      store.movedBecause = because;
+    }
+    this.#stackRebuilding = true;
+    console.log(
+      `  ${moved.map(({ review }) => review.head).join(", ")} moved${because === "" ? "" : ` (${because})`} - rebuilding the stack`,
+    );
+    const child = spawn(
+      process.execPath,
+      [join(dirname(fileURLToPath(import.meta.url)), "buildStack.ts"), ...recipe.args, "--out", this.html],
+      { cwd: this.repo, stdio: ["ignore", "ignore", "pipe"] },
+    );
+    let errors = "";
+    child.stderr.on("data", (chunk: Buffer) => {
+      errors += chunk.toString("utf8");
+    });
+    child.on("close", (code) => {
+      this.#stackRebuilding = false;
+      const lines = errors.trim().split("\n");
+      const failure =
+        code === 0 ? "" : (
+          (lines.find((line) => /^\s*(\w*Error|error|fatal):/.test(line))?.trim() ?? lines.at(-1) ?? "buildStack.ts failed")
+        );
+      this.#stackFailedFor = code === 0 ? "" : signature;
+      for (const store of stores) {
+        store.rebuilding = false;
+        store.failure = failure;
+      }
+      console.log(code === 0 ? "  rebuilt the stack" : `  rebuilding the stack failed:\n${lines.slice(-5).join("\n")}`);
+    });
   }
 
   /** where a conflict is written for restack.ts to pick up */
@@ -1826,6 +1922,7 @@ const handlePost = (
     // the checkout can actually change. And whether the branch has moved
     // since the page was built, which starts a rebuild
     reviewPage.maybeRebuild(store);
+    reviewPage.maybeRebuildStack();
     respondJson(response, 200, {
       notes: store.readNotes(),
       ticked: store.readTicks(),

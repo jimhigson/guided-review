@@ -291,6 +291,20 @@ export const StackBar = ({ state }: StackBarProps) => {
               unpushed
             </span>
           )}
+          {review.head !== undefined && stale.includes(review.head) && (
+            <span
+              class="stack-not-rebased"
+              title={(() => {
+                const below = layers[index - 1]?.head;
+                const which = below === undefined ? "the PR below" : below;
+                return `${review.head} isn't on ${which} as it is now - ${
+                  stale.includes(below ?? "") ? `${which} isn't rebased either` : `${which} was amended or committed to since`
+                }. This page reads it as it is, on the old ${which}${server === undefined ? "" : `; "Rebase ${stale.length} upstack" replays it`}`;
+              })()}
+            >
+              not rebased
+            </span>
+          )}
           {holds.some((held) => held.branch === review.head) && (
             <span class="stack-held" title={`${review.head ?? ""} has review edits, not committed into it yet`}>
               review edits
@@ -299,7 +313,7 @@ export const StackBar = ({ state }: StackBarProps) => {
           <CheckoutPointer branch={review.head} />
         </span>
       ))}
-      {stale.length > 0 && (
+      {stale.length > 0 && server !== undefined && (
         <button
           type="button"
           class="stack-restack"

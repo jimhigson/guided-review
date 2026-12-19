@@ -24,6 +24,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
+import { forkBaseOf } from "./forkPoint.ts";
 import { type MovedRun } from "./src/ReviewPayload.ts";
 
 export type DiffLine = {
@@ -152,7 +153,7 @@ export const collectDiffLines = (repo: string, scope: MoveScope): DiffLines => {
     return parseDiff(git(repo, "show", "--format=", ...flags, scope.ref));
   }
   if (scope.mode === "pr") {
-    return parseDiff(git(repo, "diff", ...flags, `${scope.base}...${scope.head}`));
+    return parseDiff(git(repo, "diff", ...flags, forkBaseOf(repo, scope.base, scope.head), scope.head));
   }
   // worktree: tracked changes against HEAD, and untracked files whole
   const lines = parseDiff(git(repo, "diff", ...flags, "HEAD"));

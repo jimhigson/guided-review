@@ -25,7 +25,7 @@ export type LiveEditor = {
   isDirty: () => boolean;
   /** the review's base moved: a new before side, and the line counts against
       it - and, where the right side isn't the disk, a new after side too */
-  applyBefore: (before: string, counts: [number, number], after?: string) => void;
+  applyBefore: (before: string, counts: [number, number], after?: string, rebuiltSha?: string) => void;
   /** re-draw the moved-code boxes from whatever the payload now says */
   refreshMoves: () => void;
 };
