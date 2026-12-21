@@ -41,7 +41,6 @@ export type ServerBuild = {
 type Built = { review: ShellReview; payload: string; images: Record<string, string> };
 
 let inFlight = false;
-let toldRebuilding = false;
 let toldFailure = "";
 
 /** an inert json block, made or replaced */
@@ -58,16 +57,12 @@ export const followBuild = async (build: ServerBuild | undefined): Promise<void>
   if (server === undefined || build === undefined || build.headSha === null || inFlight) {
     return;
   }
+  // RebuildStatus says so for as long as it lasts
   if (build.rebuilding) {
-    if (!toldRebuilding) {
-      toldRebuilding = true;
-      toast(`the branch moved${build.movedBecause === "" ? "" : ` (${build.movedBecause})`} — rebuilding the review…`);
-    }
     return;
   }
   if (build.failure !== undefined && build.failure !== "" && build.failure !== toldFailure) {
     toldFailure = build.failure;
-    toldRebuilding = false;
     toast(`couldn't rebuild the review — this is still the old build: ${build.failure}`, "warn");
     return;
   }
@@ -150,6 +145,5 @@ export const followBuild = async (build: ServerBuild | undefined): Promise<void>
     );
   } finally {
     inFlight = false;
-    toldRebuilding = false;
   }
 };

@@ -33,6 +33,14 @@
  * GitHub shows for a stacked PR, and the same range for a stack that hasn't
  * been pushed anywhere. A layer whose branch has commits its remote doesn't
  * is recorded as unpushed, for the stack bar to say so.
+ *
+ * A build replacing a page keeps that page's review of every PR whose diff,
+ * reading order and options are what they were (previousBuild.ts): a branch
+ * moving - an amend, a commit, a rebase - reads only the PRs it changed, not
+ * the whole stack. --fresh reads every PR again regardless.
+ *
+ * With GR_BUILD_PROGRESS=1, each PR is announced as it is begun and as it is
+ * done, one `GR_PROGRESS <json>` line each, for serve.ts to tell an open page.
  */
 
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
@@ -40,11 +48,14 @@ import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
 import { buildPage } from "./buildPage.ts";
+import { assemblyVersion, keptReview, readPreviousBuild } from "./previousBuild.ts";
 import { staleAbove } from "./stackEdit.ts";
 import {
   type AuthoredCommit,
   type AuthoredGroups,
+  baseShaOf,
   collectReview,
+  fingerprintOf,
   finishCss,
   editIndexOf,
   fetchStackRefs,
@@ -58,6 +69,8 @@ import {
   pathOrderByCommitOf,
   pathOrderOf,
   pushFieldsOf,
+  refreshedPayload,
+  type ReviewOptions,
   stackHeadRef,
   stackTrunkRef,
 } from "./reviewAssembly.ts";
@@ -214,6 +227,7 @@ const { values } = parseArgs({
     repo: { type: "string" },
     "max-side-lines": { type: "string", default: "2000" },
     "max-images": { type: "string", default: "100" },
+    fresh: { type: "boolean", default: false },
   },
 });
 
@@ -229,6 +243,64 @@ const outPath = values.out;
 const repo = values.repo ?? git(process.cwd(), "rev-parse", "--show-toplevel").trim();
 const stack = readResolvedStack(join(stackDir, "stack.json"));
 
+/** the page this build replaces, for the reviews it can keep */
+const previous = values.fresh === true ? undefined : readPreviousBuild(outPath);
+
+/** where a PR's build has got to: begun (reading its files from git), or
+    done - read, or kept as the page it replaces had it */
+type Progress = { key: string; label: string; state: "reading" | "read" | "kept" } | { state: "page" };
+
+const progress = (said: Progress): void => {
+  if (process.env.GR_BUILD_PROGRESS === "1") {
+    console.log(`GR_PROGRESS ${JSON.stringify(said)}`);
+  }
+};
+
+/**
+ * one PR's review: the replaced page's, where it was built from the same
+ * fingerprint and its renames still hold, else read from git afresh
+ */
+const reviewOf = (
+  key: string,
+  label: string,
+  options: ReviewOptions,
+  authored: AuthoredGroups,
+  /** what its reading order leaves out is recorded on its first build, and
+      the builds after it are told it - as a PR's is, and "all"'s isn't */
+  recordsLeftOut: boolean,
+): {
+  payload: ReturnType<typeof collectReview>["payload"];
+  blocks: string[];
+  baseSha: string;
+  fingerprint: string | undefined;
+  kept: boolean;
+  empty: string[];
+} => {
+  const imagePrefix = `img-${key}`;
+  const fingerprint = fingerprintOf(repo, options, authored, imagePrefix, assemblyVersion);
+  const kept = keptReview(previous, key, fingerprint, (payload) => refreshedPayload(repo, options, payload));
+  if (kept !== undefined) {
+    progress({ key, label, state: "kept" });
+    return { payload: kept.payload, blocks: kept.blocks, baseSha: baseShaOf(repo, options), fingerprint, kept: true, empty: [] };
+  }
+  progress({ key, label, state: "reading" });
+  const collected = collectReview(repo, options, authored, imagePrefix);
+  progress({ key, label, state: "read" });
+  return {
+    payload: collected.payload,
+    blocks: [jsonBlock(reviewBlockId(key), collected.payload), ...collected.imageBlocks],
+    baseSha: collected.baseSha,
+    // a first build works out what its reading order leaves out, and the
+    // builds after it are told: the same review, which the fingerprint says
+    fingerprint:
+      recordsLeftOut && options.leftOut === undefined ?
+        fingerprintOf(repo, { ...options, leftOut: collected.payload.leftOut ?? [] }, authored, imagePrefix, assemblyVersion)
+      : fingerprint,
+    kept: false,
+    empty: collected.empty,
+  };
+};
+
 const main = async (): Promise<void> => {
   fetchStackRefs(repo, stack.entries, true);
 
@@ -243,7 +315,12 @@ const main = async (): Promise<void> => {
   }
   // each layer as this checkout has it - its local branch, pushed or not -
   // and only a PR with no branch here as the forge has it
-  const headRefOf = (entry: StackEntry): string => stackHeadRef(repo, entry);
+  const headRefs = new Map<StackEntry, string>();
+  const headRefOf = (entry: StackEntry): string => {
+    const known = headRefs.get(entry) ?? stackHeadRef(repo, entry);
+    headRefs.set(entry, known);
+    return known;
+  };
   const trunk = stackTrunkRef(repo, bottom.base, headRefOf(bottom));
   // a stacked PR's base branch is the head of the PR below it, so the
   // sibling's head is the exact base ref
@@ -296,8 +373,9 @@ const main = async (): Promise<void> => {
       !ordered ? []
       : existsSync(leftOutPath) ? (JSON.parse(readFileSync(leftOutPath, "utf8")) as string[])
       : undefined;
-    const collected = collectReview(
-      repo,
+    const collected = reviewOf(
+      entry.key,
+      entry.label,
       {
         mode: "pr",
         base,
@@ -308,7 +386,7 @@ const main = async (): Promise<void> => {
         maxImages: Number(values["max-images"]),
       },
       authored,
-      `img-${entry.key}`,
+      true,
     );
     if (leftOut === undefined) {
       writeFileSync(leftOutPath, `${JSON.stringify(collected.payload.leftOut ?? [])}\n`, "utf8");
@@ -324,15 +402,13 @@ const main = async (): Promise<void> => {
       // what the server follows: a layer read from its branch here is built
       // again when the branch moves, and shows files that come into it live
       ...(bare.local === true ? { baseRef: base, headSha: git(repo, "rev-parse", headRefOf(entry)).trim() } : {}),
+      ...(collected.fingerprint === undefined ? {} : { fingerprint: collected.fingerprint }),
     });
-    reviewBlocks.push(
-      jsonBlock(reviewBlockId(entry.key), collected.payload),
-      ...collected.imageBlocks,
-    );
+    reviewBlocks.push(...collected.blocks);
     carried.push(entry.key);
 
     console.log(
-      `${entry.label}  ${Object.keys(collected.payload.stats).length} files, ${collected.imageBlocks.length} images  (${collected.payload.id})`,
+      `${entry.label}  ${Object.keys(collected.payload.stats).length} files, ${collected.blocks.length - 1} images  (${collected.payload.id})${collected.kept ? "  - kept, unchanged" : ""}`,
     );
     for (const path of collected.empty) {
       console.error(`  warning: no diff found for ${path}`);
@@ -355,8 +431,9 @@ const main = async (): Promise<void> => {
     const labels = authoredLayers.map(({ entry }) => entry.label);
     const key = aggregateKey(stack.entries);
     if (top !== undefined) {
-      const collected = collectReview(
-        repo,
+      const collected = reviewOf(
+        key,
+        "all",
         {
           mode: "pr",
           base: trunk,
@@ -388,7 +465,7 @@ const main = async (): Promise<void> => {
             },
             groups: mergeLayers(authoredLayers),
           },
-        `img-${key}`,
+        false,
       );
       reviews.push({
         key,
@@ -402,11 +479,12 @@ const main = async (): Promise<void> => {
         // what an open page compares against, to take a rebuild in
         headSha: git(repo, "rev-parse", headRefOf(top)).trim(),
         ...withSize(repo, trunk, headRefOf(top)),
+        ...(collected.fingerprint === undefined ? {} : { fingerprint: collected.fingerprint }),
       });
-      reviewBlocks.push(jsonBlock(reviewBlockId(key), collected.payload), ...collected.imageBlocks);
+      reviewBlocks.push(...collected.blocks);
       carried.push(key);
       console.log(
-        `all  ${Object.keys(collected.payload.stats).length} files, ${collected.imageBlocks.length} images  (${collected.payload.id})`,
+        `all  ${Object.keys(collected.payload.stats).length} files, ${collected.blocks.length - 1} images  (${collected.payload.id})${collected.kept ? "  - kept, unchanged" : ""}`,
       );
       for (const path of collected.empty) {
         console.error(`  warning: ${path} has no diff across the whole stack (changed then undone?)`);
@@ -434,6 +512,7 @@ const main = async (): Promise<void> => {
     stack.entries.map((entry, index) => ({ key: entry.key, base: baseOf(index), head: headRefOf(entry) })),
   );
   const shell: ReviewShell = { reviews, current, edits };
+  progress({ state: "page" });
   const { script, css } = await buildPage();
   // how to build this page again - for the server, once the page itself has
   // moved the stack's branches (committing held edits, restacking). Never on

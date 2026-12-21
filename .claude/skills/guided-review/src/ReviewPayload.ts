@@ -222,6 +222,10 @@ export type ReviewPayload = {
       rename, code moved verbatim - with what made each so, keyed as `sides`
       is. See mechanicalChanges.ts */
   mechanical?: Record<string, string>;
+  /** what the mechanical renames asked of the branch, at the commit they
+      asked it of - for the stack's next build to keep the review where the
+      answers still hold (previousBuild.ts). Of the review's range only */
+  renameChecks?: { at: string; used: string[]; unused: string[] };
   /** where each renamed file came from, keyed as `sides` is - absent for a
       page built before renames were followed */
   renamedFrom?: Record<string, string>;
@@ -334,6 +338,10 @@ export type ShellReview = {
   /** its commits, files and lines - every PR's, reviewed or not. Absent from
       a page built before this, and where the review isn't of a PR */
   size?: ChangeSize;
+  /** what its review was made from, hashed (reviewAssembly.ts's
+      fingerprintOf): the next build of the stack keeps this review as it is
+      where the hash comes out the same, rather than reading it again */
+  fingerprint?: string;
 };
 
 /** one commit of a PR of the stack, as the edit index lists it */
@@ -445,3 +453,20 @@ declare global {
     __reviewServer?: ReviewServer;
   }
 }
+
+/** a rebuild under way, as the server tells an open page: when it began,
+    what moved, and how far each review has got - so a reader whose branch
+    just moved sees the page is catching up, and with what */
+export type RebuildProgress = {
+  startedAt: number;
+  /** the reflog's word for the move ("commit: ...", "rebase (finish): ...") */
+  because: string;
+  /** the branches that moved */
+  moved: string[];
+  /** each review's build, by key: waiting its turn, being read from git
+      again, read, or kept as it was - its diff no different. Empty for a
+      page of one review */
+  layers: Record<string, "waiting" | "reading" | "read" | "kept">;
+  /** every review done: the page itself being put together */
+  page: boolean;
+};

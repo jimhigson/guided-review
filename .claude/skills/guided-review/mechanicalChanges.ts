@@ -17,6 +17,7 @@
  */
 
 import { execFileSync } from "node:child_process";
+import { availableParallelism } from "node:os";
 
 import { type DiffLine, type DiffLines, importLines, type Move, tokenPattern } from "./moveDetection.ts";
 
@@ -43,15 +44,106 @@ const stillUsed = (repo: string, name: string, at: string | undefined): boolean 
 };
 
 /**
+ * whether what a scope's renames found of the branch at one commit is still
+ * so at another - the same diff, on a branch that has moved under it (a PR
+ * below amended, and this one rebased onto it). Only the files that differ
+ * between the two can have changed the answer: a name that was gone is
+ * looked for in them alone, and one still used is asked about again, which
+ * a name that is there answers at its first match
+ */
+export const renameChecksHold = (repo: string, checks: RenameChecks, was: string, now: string): boolean => {
+  if (was === now || (checks.used.length === 0 && checks.unused.length === 0)) {
+    return true;
+  }
+  let differ: string[];
+  try {
+    differ = execFileSync("git", ["diff", "--name-only", "--no-renames", "-z", was, now], {
+      cwd: repo,
+      encoding: "utf8",
+      maxBuffer: 64 * 1_024 * 1_024,
+      stdio: ["ignore", "pipe", "ignore"],
+    })
+      .split("\0")
+      .filter((path) => path !== "");
+  } catch {
+    return false;
+  }
+  if (differ.length === 0) {
+    return true;
+  }
+  const stillUsed = stillUsedOf(repo, checks.used, now);
+  if (checks.used.some((name) => !stillUsed.has(name))) {
+    return false;
+  }
+  for (let start = 0; start < differ.length && checks.unused.length > 0; start += 500) {
+    const paths = differ.slice(start, start + 500);
+    let out = "";
+    try {
+      out = execFileSync(
+        "git",
+        ["grep", "-l", "-w", "-F", ...checks.unused.flatMap((name) => ["-e", name]), now, "--", ...paths.map((path) => `:(literal)${path}`)],
+        { cwd: repo, encoding: "utf8", maxBuffer: 64 * 1_024 * 1_024, stdio: ["ignore", "pipe", "ignore"] },
+      );
+    } catch (error) {
+      const failure = error as { status?: number; stdout?: string };
+      // exit 1 is no match anywhere; anything else, and nothing can be said
+      if (failure.status !== 1) {
+        return false;
+      }
+      out = failure.stdout ?? "";
+    }
+    if (out.trim() !== "") {
+      return false;
+    }
+  }
+  return true;
+};
+
+/** which of these identifiers still appear anywhere in the branch: the same
+    git grep for each as stillUsed, but run side by side under one xargs -
+    one name absent from the branch is a whole scan of it, and a stack's
+    worth of them one after another is most of a build */
+const stillUsedOf = (repo: string, names: string[], at: string | undefined): Set<string> => {
+  if (names.length === 0) {
+    return new Set();
+  }
+  const script = `if git grep -q -w -e "$1" ${at === undefined ? "" : '"$GR_AT"'}; then printf '%s\\n' "$1"; fi`;
+  try {
+    const out = execFileSync(
+      "xargs",
+      ["-0", "-n", "1", "-P", String(Math.max(2, availableParallelism())), "sh", "-c", script, "stillUsed"],
+      {
+        cwd: repo,
+        input: `${names.join("\0")}\0`,
+        encoding: "utf8",
+        env: { ...process.env, ...(at === undefined ? {} : { GR_AT: at }) },
+        maxBuffer: 64 * 1_024 * 1_024,
+        stdio: ["pipe", "pipe", "ignore"],
+      },
+    );
+    return new Set(out.split("\n").filter((name) => name !== ""));
+  } catch {
+    return new Set(names.filter((name) => stillUsed(repo, name, at)));
+  }
+};
+
+/**
  * each mechanical file of a scope's diff, by the path the review lists it
  * under, with what made it so. `at` is the ref the branch is read at - its
  * head - or undefined for the working tree
  */
+/** the names a scope's renames were checked for, and what the branch said:
+    still used somewhere, or gone */
+export type RenameChecks = { used: string[]; unused: string[] };
+
 export const findMechanical = (
   repo: string,
   { removed, added }: DiffLines,
   moves: Move[],
   at: string | undefined,
+  /** filled in with what was asked of the branch, for a later build to
+      check still holds (renameChecksHold) rather than ask it all again */
+  checks?: RenameChecks,
 ): Mechanical => {
   // lines a verbatim move accounts for, edits aside
   const movedLines = new Set<string>();
@@ -121,8 +213,14 @@ export const findMechanical = (
 
   // a rename is one when the old name went everywhere, consistently
   const genuine = new Map<string, boolean>();
+  const asked = [...renames].flatMap(([was, now]) => (now === "\u0000" ? [] : [was]));
+  const used = stillUsedOf(repo, asked, at);
+  if (checks !== undefined) {
+    checks.used.push(...asked.filter((name) => used.has(name)));
+    checks.unused.push(...asked.filter((name) => !used.has(name)));
+  }
   for (const [was, now] of renames) {
-    genuine.set(was, now !== "\u0000" && !stillUsed(repo, was, at));
+    genuine.set(was, now !== "\u0000" && !used.has(was));
   }
 
   const mechanical: Mechanical = {};

@@ -108,7 +108,7 @@ import {
   subjectOf,
 } from "./stackEdit.ts";
 import { parseNameStatus, type ScopeFile, scopeFiles, untrackedFiles } from "./scopeFiles.ts";
-import { type EditIndex, type PushState, type RebuildRecipe, type ReviewStop, stagedRef, uncommittedRef, workingRef } from "./src/ReviewPayload.ts";
+import { type EditIndex, type PushState, type RebuildProgress, type RebuildRecipe, type ReviewStop, stagedRef, uncommittedRef, workingRef } from "./src/ReviewPayload.ts";
 
 const marker = "<!--REVIEW_SERVER-->";
 const shellPattern = /<script type="application\/json" id="shell">(?<json>[\s\S]*?)<\/script>/;
@@ -242,6 +242,8 @@ class ReviewStore {
   /** a rebuild is running, or failed for this head and base - not retried
       until one of them moves again */
   rebuilding = false;
+  /** when the running rebuild began */
+  rebuildStartedAt = 0;
   failedFor = "";
   /** why the last rebuild failed, for the page to say - cleared by one that works */
   failure = "";
@@ -814,6 +816,7 @@ class ReviewPage {
       return;
     }
     store.rebuilding = true;
+    store.rebuildStartedAt = Date.now();
     store.movedBecause = gitOut(this.repo, "reflog", "-1", "--format=%gs", store.head ?? "HEAD") ?? "";
     console.log(
       `  the branch moved${store.movedBecause === "" ? "" : ` (${store.movedBecause})`} - rebuilding the review`,
@@ -1007,7 +1010,11 @@ class ReviewPage {
     if (store.baseRef === undefined || store.perCommit) {
       return undefined;
     }
-    const scope = scopeFiles(this.repo, store.baseSha, onDisk ? undefined : store.head);
+    // a PR's files are those since where it leaves its base now: the PR
+    // below amended, and this one rebased onto it, moves that - and until the
+    // rebuild is in, the build's own base would count the PR below's new
+    // work as this one's
+    const scope = scopeFiles(this.repo, store.head === undefined ? store.baseSha : this.baseNow(store), onDisk ? undefined : store.head);
     store.announceScope(scope);
     return scope;
   }
@@ -1445,6 +1452,20 @@ class ReviewPage {
       not tried again until one of them moves again */
   #stackRebuilding = false;
   #stackFailedFor = "";
+  /** how far the stack's rebuild has got, as buildStack.ts reports it */
+  #stackProgress: RebuildProgress | undefined;
+
+  /** a rebuild under way, for an open page to show: the stack's, PR by PR,
+      or the one review's */
+  rebuildProgress(store: ReviewStore): RebuildProgress | null {
+    if (this.#stackProgress !== undefined) {
+      return this.#stackProgress;
+    }
+    if (!store.rebuilding) {
+      return null;
+    }
+    return { startedAt: store.rebuildStartedAt, because: store.movedBecause, moved: store.head === undefined ? [] : [store.head], layers: {}, page: false };
+  }
 
   /**
    * a stack page: a layer read from its branch here whose branch moved since
@@ -1497,20 +1518,52 @@ class ReviewPage {
       store.movedBecause = because;
     }
     this.#stackRebuilding = true;
+    const progress: RebuildProgress = {
+      startedAt: Date.now(),
+      because,
+      moved: moved.flatMap(({ review }) => (review.head === undefined ? [] : [review.head])),
+      layers: Object.fromEntries(this.#reviews.flatMap((review) => (review.block === undefined ? [] : [[review.key, "waiting"] as const]))),
+      page: false,
+    };
+    this.#stackProgress = progress;
     console.log(
       `  ${moved.map(({ review }) => review.head).join(", ")} moved${because === "" ? "" : ` (${because})`} - rebuilding the stack`,
     );
     const child = spawn(
       process.execPath,
       [join(dirname(fileURLToPath(import.meta.url)), "buildStack.ts"), ...recipe.args, "--out", this.html],
-      { cwd: this.repo, stdio: ["ignore", "ignore", "pipe"] },
+      { cwd: this.repo, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, GR_BUILD_PROGRESS: "1" } },
     );
+    // each PR as the build begins and finishes it, for the page to show
+    let said = "";
+    child.stdout.on("data", (chunk: Buffer) => {
+      said += chunk.toString("utf8");
+      const lines = said.split("\n");
+      said = lines.pop() ?? "";
+      for (const line of lines) {
+        if (!line.startsWith("GR_PROGRESS ")) {
+          continue;
+        }
+        try {
+          const step = JSON.parse(line.slice("GR_PROGRESS ".length)) as { key?: string; state: string };
+          if (step.state === "page") {
+            progress.page = true;
+          } else if (step.key !== undefined && (step.state === "reading" || step.state === "read" || step.state === "kept")) {
+            progress.layers[step.key] = step.state;
+          }
+        } catch {
+          // a line that isn't progress after all
+        }
+      }
+    });
     let errors = "";
     child.stderr.on("data", (chunk: Buffer) => {
       errors += chunk.toString("utf8");
     });
     child.on("close", (code) => {
       this.#stackRebuilding = false;
+      this.#stackProgress = undefined;
+      const kept = Object.values(progress.layers).filter((state) => state === "kept").length;
       const lines = errors.trim().split("\n");
       const failure =
         code === 0 ? "" : (
@@ -1521,7 +1574,11 @@ class ReviewPage {
         store.rebuilding = false;
         store.failure = failure;
       }
-      console.log(code === 0 ? "  rebuilt the stack" : `  rebuilding the stack failed:\n${lines.slice(-5).join("\n")}`);
+      console.log(
+        code === 0 ?
+          `  rebuilt the stack in ${((Date.now() - progress.startedAt) / 1_000).toFixed(1)}s (${kept} of ${Object.keys(progress.layers).length} reviews unchanged, kept)`
+        : `  rebuilding the stack failed:\n${lines.slice(-5).join("\n")}`,
+      );
     });
   }
 
@@ -1940,6 +1997,8 @@ const handlePost = (
       files: editable ? reviewPage.fileState((body.paths as string[]) ?? []) : {},
       // what the page now being served was built at - a page built at
       // something else takes the new build in
+      // a rebuild under way, PR by PR
+      rebuild: reviewPage.rebuildProgress(store),
       build: {
         baseSha: store.baseSha,
         headSha: store.headSha ?? null,

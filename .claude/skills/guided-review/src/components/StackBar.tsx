@@ -6,6 +6,7 @@ import { type CommentCount, noComments, useReviewComments, useSiblingComments } 
 import { restack } from "../heldActions.ts";
 import { staleStore } from "../heldSync.ts";
 import { pushesStore, pushLabel, pushTip, unpushedStore } from "../pushState.ts";
+import { rebuildProgressStore } from "../rebuildProgress.ts";
 import { liveEditors } from "../liveEditors.ts";
 import { activeReview, files, holds, server, shell, tickKeyOf, total } from "../payload.ts";
 import { type ReadingState } from "../readingState.ts";
@@ -140,6 +141,7 @@ export const StackBar = ({ state }: StackBarProps) => {
   const stale = useStore(staleStore);
   const unpushed = useStore(unpushedStore);
   const pushes = useStore(pushesStore);
+  const rebuilding = useStore(rebuildProgressStore);
   const bar = useRef<HTMLElement>(null);
   // a PR with comments still waiting on an answer says so on its pill
   const ownComments = useReviewComments();
@@ -203,6 +205,11 @@ export const StackBar = ({ state }: StackBarProps) => {
       no doubt which PR each is about */
   const labelsOf = (review: ShellReview, index: number) => (
     <>
+      {rebuilding?.layers[review.key] === "reading" && (
+        <span class="stack-rebuilding" title={`${review.label} changed - the page is reading it from git again, and takes it in when done`}>
+          rebuilding
+        </span>
+      )}
       {review.unordered === true && (
         <span
           class="stack-unordered"
@@ -251,7 +258,7 @@ export const StackBar = ({ state }: StackBarProps) => {
         // file of this one is read", and this means "show me all of them"
         <button
           type="button"
-          class={`stack-all ${readingEveryLayer ? "is-current" : ""}`}
+          class={`stack-all ${readingEveryLayer ? "is-current" : ""} ${rebuilding?.layers[everyLayer.key] === "reading" ? "is-rebuilding" : ""}`}
           aria-pressed={readingEveryLayer}
           title={`${prTip(everyLayer)}\nevery file once, with what each PR said about it`}
           disabled={readingEveryLayer}

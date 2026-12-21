@@ -1,9 +1,11 @@
 import { dismissToast, toastStore, useStore } from "../stores.ts";
+import { RebuildStatus } from "./RebuildStatus.tsx";
 
 export const Toasts = () => {
   const toasts = useStore(toastStore);
   return (
     <div class="toasts" aria-live="polite">
+      <RebuildStatus />
       {toasts.map((entry) => (
         <div
           class={`toast toast-${entry.kind} ${entry.leaving ? "leaving" : ""}`}

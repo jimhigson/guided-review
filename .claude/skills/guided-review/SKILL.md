@@ -247,8 +247,11 @@ node .claude/skills/guided-review/resolveStack.ts 34       > stack.json  # a PR:
   remote copy the head forks from nearer the head.
 - **A served stack page keeps up with those branches.** A commit, amend or
   rebase on any of them rebuilds the page in the background, and open
-  pages take it in. Never push, and never rebuild by hand, just to show
-  the reviewer a change. A PR left on an old head of the PR below is
+  pages take it in. Only the PRs whose diff changed are read again: an
+  amend low in the stack, and the rebase of everything above it, reads
+  that PR and "all", and keeps the rest. While it runs the page says so,
+  and which PRs it is reading. Never push, and never rebuild by hand, just
+  to show the reviewer a change. A PR left on an old head of the PR below is
   labelled **not rebased** until "Rebase N upstack" (or `gh stack rebase`)
   moves it.
 - **The gh stack** reads `gh stack view --json` for the branches of this
@@ -1639,12 +1642,40 @@ diffs stay in `ui-monospace`.
   amend, a rebase, made anywhere - the server rebuilds the whole page in
   the background (`maybeRebuildStack`), matching each moved layer's commits
   to what they became first, so ticks and commit-by-commit orders follow
-  them. Open pages take the new build in, with no push and no reload. A
-  file that comes into a layer later is shown in "Not in the reading
-  order", live: the first build of each layer keeps what it left out on
+  them. Open pages take the new build in, with no push and no reload.
+  Until then, a PR's live scope is measured from where it forks off now,
+  not from the build's base, so a PR rebased onto an amended one never
+  takes the amended PR's files for its own. A file that comes into a layer
+  later is shown in "Not in the reading order", live: the first build of each layer keeps what it left out on
   purpose in `<key>.left-out.json` in the stack directory, and only those
   stay out. A stack page's recipe still has `follow: false`: that is the
   single-review follower, which the stack's own replaces.
+- **A stack rebuild keeps what didn't change** (`previousBuild.ts`). Each
+  review in the shell records a `fingerprint` (`fingerprintOf`): a hash of
+  its range's `git diff --raw -M` (every file named by blob, so not which
+  commits hold the change or where the range starts), the package.json files
+  at both ends, its authored order and left-out list, the build's options,
+  and the build-side source (`assemblyVersion`). A build reads the page it
+  replaces (`--out`), and where a review's fingerprint is the one recorded,
+  copies its payload and image blocks rather than reading every file from
+  git again. Only what names commits is worked out afresh
+  (`refreshedPayload`: the refs, the base sha). One thing a review holds
+  that its diff doesn't decide is whether a renamed name is gone from the
+  whole branch (`mechanicalChanges.ts`). The payload records what it asked
+  and the head it asked at (`renameChecks`), and a kept review asks again
+  only of the files that differ between that head and the new one
+  (`renameChecksHold`), so a name brought back below the rename rebuilds
+  the PR. `--fresh` reads every PR regardless. With `GR_BUILD_PROGRESS=1`
+  the build prints a `GR_PROGRESS <json>` line as each review is begun and
+  done. The server passes these to the page on `/state` as `rebuild`
+  (`RebuildProgress`), and `RebuildStatus.tsx` shows them for as long as
+  the rebuild runs; the stack bar marks the PRs being read again.
+- **A build reads git in bulk.** Every side of every row comes from one
+  `git cat-file --batch` (`readAhead`), line counts from one `--numstat`
+  per range or commit, package.json lookups in one batch, and the
+  mechanical-rename greps run side by side under one `xargs -P`. A process
+  per file made a 15-PR, 800-file stack take three minutes; it takes about
+  twenty seconds from cold.
 - **Monaco's diff gutter menu is off** (`renderGutterMenu: false`): it lays
   its items out from the last diff, so a file cut shorter - Revert, held
   content arriving - asked it for lines that no longer exist and it threw

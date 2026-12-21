@@ -2387,7 +2387,151 @@ const scenarioV = async () => {
   server.stop();
 };
 
-const scenarios = { W: scenarioW, V: scenarioV, U: scenarioU, T: scenarioT, S: scenarioS, R: scenarioR, Q: scenarioQ, P: scenarioP, O: scenarioO, N: scenarioN, M: scenarioM, L: scenarioL, K: scenarioK, J: scenarioJ, I: scenarioI, H: scenarioH, G: scenarioG, A: scenarioA, B: scenarioB, C: scenarioC, D: scenarioD, E: scenarioE, F: scenarioF };
+/* ---- X: a moved branch reads again only the PRs it changed ---------------
+   a stack page is built again whenever one of its branches moves, and a
+   build keeps the page's review of every PR whose diff, reading order and
+   options are what they were: an amend low in the stack, and the rebase
+   that follows it, reads only the amended PR and "all" again. A kept review
+   is the one a fresh build would make - even where a renamed name it calls
+   gone from the branch comes back, below it, which it checks for. While a
+   rebuild runs, the page says so, and which PRs it is reading */
+const scenarioX = async () => {
+  const S = "X";
+  const repo = fresh("repo-x");
+  gitInit(repo);
+  const commit = (files, message) => {
+    write(repo, files);
+    sh(`git add -A && git commit -qm '${message}'`, repo);
+  };
+  commit({ "README.md": "x\n", "lib.ts": "export const oldName = 1;\nexport const use = oldName + 1;\n" }, "trunk");
+  sh("git checkout -qb one", repo);
+  commit({ "a.ts": "export const a = 1;\n" }, "one: add a");
+  sh("git checkout -qb two", repo);
+  commit({ "b.ts": "export const b = 1;\n" }, "two: add b");
+  sh("git checkout -qb three", repo);
+  // a rename, and the old name gone from the branch: mechanical
+  commit({ "lib.ts": "export const newName = 1;\nexport const use = newName + 1;\n", "c.ts": "export const c = 1;\n" }, "three: rename");
+  sh("git checkout -q main", repo);
+
+  const dir = fresh("stack-x");
+  const entry = (key, base) => ({ key, label: key, title: key, url: "", base, head: key });
+  writeFileSync(join(dir, "stack.json"), JSON.stringify({ current: "two", entries: [entry("one", "main"), entry("two", "one"), entry("three", "two")] }));
+  const item = (path, status) => ({ path, status, note: `${path} here` });
+  writeFileSync(join(dir, "one.groups.json"), JSON.stringify({ meta: { title: "one" }, groups: [{ title: "one", items: [item("a.ts", "A")] }] }));
+  writeFileSync(join(dir, "two.groups.json"), JSON.stringify({ meta: { title: "two" }, groups: [{ title: "two", items: [item("b.ts", "A")] }] }));
+  writeFileSync(join(dir, "three.groups.json"), JSON.stringify({ meta: { title: "three" }, groups: [{ title: "three", items: [item("lib.ts", "M"), item("c.ts", "A")] }] }));
+  const html = join(ROOT, "x.html");
+  const freshHtml = join(ROOT, "x-fresh.html");
+  const buildX = (extra = "", out = html) => sh(`node ${SKILL}/buildStack.ts --dir ${dir} --out ${out} --repo . ${extra}`, repo);
+  const keptIn = (out) => out.split("\n").filter((line) => line.includes("kept, unchanged")).map((line) => line.split(/\s+/)[0]);
+  /** every review's payload block, as written - the shell aside, which records when it was built */
+  const payloadsOf = (file) =>
+    Object.fromEntries(
+      [...readFileSync(file, "utf8").matchAll(/<script type="application\/json" id="(review-[^"]+)">([\s\S]*?)<\/script>/g)].map(([, id, text]) => [id, text]),
+    );
+  const sameAsFresh = () => {
+    // a build with no page to replace reads every PR
+    rmSync(freshHtml, { force: true });
+    buildX("", freshHtml);
+    const kept = payloadsOf(html);
+    const made = payloadsOf(freshHtml);
+    const differ = Object.keys(made).filter((id) => kept[id] !== made[id]);
+    return { same: Object.keys(kept).length === Object.keys(made).length && differ.length === 0, differ };
+  };
+  const mechanicalIn = (file, key) => JSON.parse(payloadsOf(file)[`review-${key}`] ?? "{}").mechanical ?? {};
+
+  buildX();
+  check(S, "a renamed name gone from the branch makes a mechanical change", mechanicalIn(html, "three")["lib.ts"]?.startsWith("rename") === true, JSON.stringify(mechanicalIn(html, "three")));
+  const again = buildX();
+  check(S, "building a stack again with nothing moved keeps every review", JSON.stringify(keptIn(again).sort()) === JSON.stringify(["all", "one", "three", "two"]), again);
+
+  // the bottom PR amended, and the rest rebased onto it: only it and "all"
+  // have a new diff
+  const outside = join(ROOT, "repo-x-outside");
+  const moveOne = (files) => {
+    rmSync(outside, { recursive: true, force: true });
+    sh(`git worktree add -q ${outside} three`, repo);
+    sh("git checkout -q one", outside);
+    const was = sh("git rev-parse one", outside).trim();
+    write(outside, files);
+    // the amended commit replaces the old one: only what is above it replays
+    sh(`git add -A && git commit -q --amend --no-edit && git checkout -q three && git rebase -q --update-refs --onto one ${was}`, outside);
+    sh(`git worktree remove --force ${outside}`, repo);
+  };
+  moveOne({ "a.ts": "export const a = 2;\n" });
+  const rebuilt = buildX();
+  check(S, "an amend low in the stack reads again only the amended PR and all", JSON.stringify(keptIn(rebuilt).sort()) === JSON.stringify(["three", "two"]), rebuilt);
+  const asFresh = sameAsFresh();
+  check(S, "...and every review it kept is the one a fresh build makes", asFresh.same, asFresh.differ.join(", "));
+
+  // the old name comes back below the rename: the PR above's diff is just as
+  // it was, but its rename is no longer one
+  moveOne({ "back.ts": "export const again = oldName;\n" });
+  const renamedBack = buildX();
+  check(S, "a renamed name used again below the rename reads that PR again", !keptIn(renamedBack).includes("three") && keptIn(renamedBack).includes("two"), renamedBack);
+  check(S, "...and its rename is no longer mechanical", mechanicalIn(html, "three")["lib.ts"] === undefined, JSON.stringify(mechanicalIn(html, "three")));
+  const asFresh2 = sameAsFresh();
+  check(S, "...the same as a fresh build", asFresh2.same, asFresh2.differ.join(", "));
+
+  // served: the move seen on the next poll, with the rebuild's progress, and
+  // the PR above's files still its own while the rebuild runs
+  const server = await serve(repo, html);
+  const idOf = Object.fromEntries(shellOf(html).map((review) => [review.key, review.reviewId]));
+  await until(() => existsSync(join(ROOT, idOf.one, "token")));
+  const token = readFileSync(join(ROOT, idOf.one, "token"), "utf8").trim();
+  moveOne({ "a.ts": "export const a = 3;\n", "one-new.ts": "export const n = 1;\n" });
+  const state = await (
+    await fetch(`http://127.0.0.1:${server.port}/state?review=${encodeURIComponent(idOf.two)}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Review-Token": token },
+      body: JSON.stringify({ paths: [] }),
+    })
+  ).json();
+  check(
+    S,
+    "a branch moving starts a rebuild the page is told about, every PR waiting its turn",
+    state.rebuild !== null && state.rebuild?.moved?.includes("one") === true && Object.keys(state.rebuild?.layers ?? {}).sort().join() === "all,one,three,two",
+    JSON.stringify(state.rebuild),
+  );
+  check(
+    S,
+    "while it runs, a PR rebased onto the amended one doesn't take its files for its own",
+    Array.isArray(state.scope) && state.scope.every((file) => file.path !== "one-new.ts" && file.path !== "a.ts"),
+    JSON.stringify(state.scope),
+  );
+  const done = await until(() => /rebuilt the stack in [\d.]+s \(2 of 4 reviews unchanged, kept\)/.test(server.log()), 60_000);
+  check(S, "the served rebuild keeps the PRs it didn't change", done === true, server.log().split("\n").filter((line) => /moved|rebuilt|failed/.test(line)).join(" / "));
+
+  // what the page shows while one runs: the server's progress, as the page
+  // would be told it
+  const { page, errors } = await open(server.port);
+  await page.goto(`http://127.0.0.1:${server.port}/?review=two`);
+  await page.waitForSelector(".row", { state: "attached" });
+  const progress = { startedAt: Date.now() - 4_000, because: "commit (amend): one", moved: ["one", "two", "three"], layers: { one: "read", two: "kept", three: "reading", all: "waiting" }, page: false };
+  const polls = (url) => url.pathname === "/state";
+  await page.route(
+    polls,
+    async (route) => {
+      const response = await route.fetch();
+      await route.fulfill({ response, json: { ...(await response.json()), rebuild: progress } });
+    },
+  );
+  const status = await until(async () => {
+    const text = await page.locator(".toast-rebuild").innerText().catch(() => "");
+    return text === "" ? undefined : text;
+  }, 10_000);
+  check(S, "while a rebuild runs the page says so, and what it is reading", /Rebuilding the page - one and 2 more PRs moved/.test(status ?? "") && /reading three again/.test(status ?? "") && /2 of 4 done, 1 unchanged/.test(status ?? ""), status);
+  const marked = await page.locator(".stack-step .stack-rebuilding").evaluateAll((nodes) => nodes.map((node) => node.closest(".stack-step")?.querySelector(".stack-number")?.textContent));
+  check(S, "...and the PR being read again says so on its pill", JSON.stringify(marked) === '["three"]', JSON.stringify(marked));
+  await page.unroute(polls);
+  const cleared = await until(async () => (await page.locator(".toast-rebuild").count()) === 0, 10_000);
+  check(S, "...until it is done", cleared === true);
+  check(S, "no page errors", errors.length === 0, errors.slice(0, 3).join(" | "));
+  await page.close();
+  server.stop();
+};
+
+const scenarios = { X: scenarioX, W: scenarioW, V: scenarioV, U: scenarioU, T: scenarioT, S: scenarioS, R: scenarioR, Q: scenarioQ, P: scenarioP, O: scenarioO, N: scenarioN, M: scenarioM, L: scenarioL, K: scenarioK, J: scenarioJ, I: scenarioI, H: scenarioH, G: scenarioG, A: scenarioA, B: scenarioB, C: scenarioC, D: scenarioD, E: scenarioE, F: scenarioF };
 try {
   browser = await chromium.launch();
 } catch (error) {

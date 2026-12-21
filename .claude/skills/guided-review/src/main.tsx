@@ -7,8 +7,9 @@ import { followScope, type ScopeFile } from "./scopeSync.ts";
 import { followStops, loadStopSides } from "./stopSync.ts";
 import { followHolds } from "./heldSync.ts";
 import { followUnpushed } from "./pushState.ts";
+import { followRebuildProgress } from "./rebuildProgress.ts";
 import { type CheckoutNow, followCheckout } from "./checkoutSync.ts";
-import { type HeldEdits, type PushState, type ReviewStop } from "./ReviewPayload.ts";
+import { type HeldEdits, type PushState, type RebuildProgress, type ReviewStop } from "./ReviewPayload.ts";
 import { imageStatsStore, startImageStatsSweep } from "./imageDiff/imageStats.ts";
 import { liveEditors } from "./liveEditors.ts";
 import { followPageTheme } from "./monacoLoader.ts";
@@ -71,6 +72,8 @@ type ServerState = {
   unpushed?: string[] | null;
   /** each of its PRs' branches against the remote's copy */
   pushes?: Record<string, PushState> | null;
+  /** a rebuild under way, and how far it has got */
+  rebuild?: RebuildProgress | null;
 };
 
 const agentSaid = (state: ServerState) =>
@@ -148,6 +151,7 @@ const pollState = async (): Promise<void> => {
   }
 
   await reconcileFiles(state.files);
+  followRebuildProgress(state.rebuild);
   await followBuild(state.build);
   await followScope(state.scope);
   await followStops(state.stops);

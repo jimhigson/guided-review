@@ -1505,6 +1505,26 @@ button.save:focus-visible { outline: 2px solid var(--accent); outline-offset: 2p
 
 .toast-text { margin: 0; }
 
+/* the rebuild under way: there for as long as it lasts */
+.toast-rebuild { border-left-color: var(--accent); }
+.toast-rebuild .rebuild-step { color: var(--ink-soft); font-size: 0.9rem; }
+.toast-rebuild .rebuild-after { color: var(--ink-soft); font-size: 0.8rem; margin-top: 0.25rem; }
+.rebuild-spinner {
+  display: inline-block;
+  width: 0.7em;
+  height: 0.7em;
+  margin-right: 0.4em;
+  border: 2px solid var(--rule);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  vertical-align: -0.05em;
+  animation: rebuild-spin 0.9s linear infinite;
+}
+@keyframes rebuild-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .rebuild-spinner { animation: none; }
+}
+
 .toast-actions {
   display: flex;
   gap: 0.4rem;
@@ -2604,9 +2624,35 @@ ul > li.tree-file.is-ticked.is-changed { opacity: 1; border-color: var(--accent)
 
 /* what is true of a PR's branch, inside its pill, so it is plainly that
    PR's - on paper of its own, to read on the current PR's colour too */
+/* a PR the page is reading from git again, while a rebuild runs */
+.stack-rebuilding {
+  flex: none;
+  align-self: center;
+  font-size: 0.8rem;
+  font-weight: 600;
+  padding: 0 0.4rem;
+  color: var(--accent);
+  border: 1px solid var(--accent);
+  border-radius: 999px;
+  white-space: nowrap;
+  animation: rebuild-pulse 1.2s ease-in-out infinite alternate;
+}
+.stack-all.is-rebuilding {
+  animation: rebuild-pulse 1.2s ease-in-out infinite alternate;
+}
+@keyframes rebuild-pulse {
+  from { opacity: 1; }
+  to { opacity: 0.45; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .stack-rebuilding,
+  .stack-all.is-rebuilding { animation: none; }
+}
+
 .stack-pr-pill .stack-unpushed,
 .stack-pr-pill .stack-not-rebased,
 .stack-pr-pill .stack-unordered,
+.stack-pr-pill .stack-rebuilding,
 .stack-pr-pill .stack-held {
   background: var(--paper);
   font-size: 0.75rem;

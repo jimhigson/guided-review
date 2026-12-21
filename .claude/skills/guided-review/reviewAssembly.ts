@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 
 import { type ConflictRefs, conflictFiles, pathOnSide } from "./conflict.ts";
 import { forkBaseOf } from "./forkPoint.ts";
-import { findMechanical } from "./mechanicalChanges.ts";
+import { findMechanical, type RenameChecks, renameChecksHold } from "./mechanicalChanges.ts";
 import { collectDiffLines, findMoves, type MoveScope, movedRunsByRow } from "./moveDetection.ts";
 import { parseNameStatus, scopeFiles } from "./scopeFiles.ts";
 import { imageMimeOf, isImagePath } from "./src/imagePaths.ts";
@@ -85,8 +85,78 @@ export const git = (repo: string, ...args: string[]): string => {
   }
 };
 
+/**
+ * file versions read ahead of a review's rows, by the `rev:path` git show
+ * would be asked for: one `git cat-file --batch` for every file and side,
+ * where a process each costs a whole stack minutes. Null where the path
+ * isn't there at that rev. Kept only while one review is collected
+ */
+const blobsAhead = new Map<string, Buffer | null>();
+
+const readAhead = (repo: string, specs: string[]): void => {
+  const wanted = [...new Set(specs)].filter((spec) => !blobsAhead.has(spec) && !spec.includes("\n"));
+  if (wanted.length === 0) {
+    return;
+  }
+  let out: Buffer;
+  try {
+    out = execFileSync("git", ["cat-file", "--batch"], {
+      cwd: repo,
+      input: `${wanted.join("\n")}\n`,
+      maxBuffer: 4 * 1_024 * 1_024 * 1_024,
+      stdio: ["pipe", "pipe", "ignore"],
+    });
+  } catch {
+    return;
+  }
+  // each answer is `<oid> <type> <size>` and the object, or `<name> missing`
+  let at = 0;
+  for (const spec of wanted) {
+    const eol = out.indexOf(0x0a, at);
+    if (eol === -1) {
+      return;
+    }
+    const header = out.subarray(at, eol).toString("utf8");
+    at = eol + 1;
+    if (header === `${spec} missing` || header === `${spec} ambiguous`) {
+      blobsAhead.set(spec, null);
+      continue;
+    }
+    const [, type, size] = header.split(" ");
+    const length = Number(size);
+    // an answer this doesn't know how to read: the rest are left for git show
+    if (!Number.isSafeInteger(length) || length < 0) {
+      return;
+    }
+    // a tree, or a submodule's commit, is left for git show to say as it does
+    if (type === "blob") {
+      blobsAhead.set(spec, out.subarray(at, at + length));
+    }
+    at += length + 1;
+  }
+};
+
+/** each file's lines added and removed, by path - for a range or a commit,
+    one git process for every file of it. Renames aren't paired, as a diff
+    of the one path wouldn't pair them */
+const numstatOf = (repo: string, args: string[]): Map<string, [number, number]> => {
+  const counted = new Map<string, [number, number]>();
+  for (const entry of git(repo, ...args, "--numstat", "--no-renames", "-z").split("\0")) {
+    const [added = "", removed = "", ...rest] = entry.replace(/^\n+/, "").split("\t");
+    if (rest.length === 0) {
+      continue;
+    }
+    counted.set(rest.join("\t"), [added === "-" ? 0 : Number(added), removed === "-" ? 0 : Number(removed)]);
+  }
+  return counted;
+};
+
 /** the content of a path at a rev, or empty when it didn't exist there */
 const gitShow = (repo: string, spec: string): string => {
+  const ahead = blobsAhead.get(spec);
+  if (ahead !== undefined) {
+    return ahead === null ? "" : ahead.toString("utf8");
+  }
   try {
     return execFileSync("git", ["show", spec], {
       cwd: repo,
@@ -424,7 +494,43 @@ const sidesFor = (
  * in a monorepo its package.json is the workspace, and naming it on every
  * root file would say nothing
  */
+/** what sidesFor reads for these paths, in the modes it reads from history */
+const sideSpecsOf = (repo: string, options: ReviewOptions, paths: string[]): string[] => {
+  if (options.mode === "pr") {
+    const fork = mergeBaseOf(repo, options.base ?? "", options.head ?? "");
+    return paths.flatMap((path) => [`${fork}:${path}`, `${options.head}:${path}`]);
+  }
+  if (options.mode === "commit") {
+    return paths.flatMap((path) => [`${options.ref}^:${path}`, `${options.ref}:${path}`]);
+  }
+  return [];
+};
+
+/** fn, with every side of these paths read ahead in one git process */
+const withSidesAhead = <T,>(repo: string, options: ReviewOptions, paths: string[], fn: () => T): T => {
+  readAhead(repo, sideSpecsOf(repo, options, paths));
+  try {
+    return fn();
+  } finally {
+    blobsAhead.clear();
+  }
+};
+
 const packagesFor = (
+  repo: string,
+  options: ReviewOptions,
+  paths: string[],
+): Record<string, string> =>
+  // every directory above every file may hold a package.json: all of them
+  // asked at once
+  withSidesAhead(
+    repo,
+    options,
+    [...new Set(paths.flatMap((path) => path.split("/").slice(0, -1).map((_, index, segments) => `${segments.slice(0, index + 1).join("/")}/package.json`)))],
+    () => packagesAt(repo, options, paths),
+  );
+
+const packagesAt = (
   repo: string,
   options: ReviewOptions,
   paths: string[],
@@ -488,6 +594,10 @@ const sharedPackageScope = (repo: string, options: ReviewOptions): string | unde
   const manifests = filesAfter(repo, options).filter(
     (path) => path.endsWith("/package.json") && !path.split("/").includes("node_modules"),
   );
+  return withSidesAhead(repo, options, manifests, () => scopeOf(repo, options, manifests));
+};
+
+const scopeOf = (repo: string, options: ReviewOptions, manifests: string[]): string | undefined => {
   const scopes = new Set(
     manifests.map((path) => {
       try {
@@ -1062,6 +1172,74 @@ export const isUnpushed = (repo: string, branch: string | undefined): boolean | 
   return state === undefined ? undefined : isBehindHere(state);
 };
 
+/**
+ * what a review of a PR is made from, as one hash: its range's diff, as
+ * `git diff --raw` names each file by blob (so not the commits it is in, nor
+ * where the range starts), the package.json files either side (which name
+ * its rows' packages), its reading order and what it leaves out, and the
+ * build's options. Two builds with the same fingerprint make the same review,
+ * but for what names commits - see previousBuild.ts. Undefined for anything
+ * but a PR, which is only ever built afresh
+ */
+export const fingerprintOf = (
+  repo: string,
+  options: ReviewOptions,
+  authored: AuthoredGroups,
+  imageBlockPrefix: string,
+  version: string,
+): string | undefined => {
+  if (options.mode !== "pr" || options.head === undefined) {
+    return undefined;
+  }
+  const fork = mergeBaseOf(repo, options.base ?? "", options.head);
+  const manifests = (rev: string): string[] =>
+    git(repo, "ls-tree", "-r", "-z", rev)
+      .split("\0")
+      .filter((entry) => {
+        const path = entry.split("\t")[1] ?? "";
+        return /(^|\/)package\.json$/.test(path) && !path.split("/").includes("node_modules");
+      });
+  return sha256(
+    JSON.stringify({
+      version,
+      base: options.base,
+      head: options.head,
+      pr: options.pr ?? null,
+      id: options.id ?? null,
+      github: options.github ?? null,
+      leftOut: options.leftOut ?? null,
+      maxSideLines: options.maxSideLines,
+      maxImages: options.maxImages,
+      imageBlockPrefix,
+      repo: resolve(repo),
+      authored,
+      diff: git(repo, "diff", "--raw", "-M", "--no-abbrev", "-z", fork, options.head),
+      manifests: [manifests(fork), manifests(options.head)],
+    }),
+  );
+};
+
+/** a kept review with what names commits worked out again: where its range
+    starts and ends, as its diff editors' headers say */
+export const refreshedPayload = (repo: string, options: ReviewOptions, payload: ReviewPayload): ReviewPayload | undefined => {
+  const checks = payload.renameChecks;
+  const head = git(repo, "rev-parse", `${options.head ?? "HEAD"}^{commit}`).trim();
+  // its renames were checked against the branch as it was: where the branch
+  // moved under them, they are checked against it as it is
+  if (checks !== undefined && !renameChecksHold(repo, checks, checks.at, head)) {
+    return undefined;
+  }
+  const refs = sideRefsOf(repo, options);
+  return {
+    ...payload,
+    ...(refs === undefined ? {} : { refs }),
+    ...(checks === undefined ? {} : { renameChecks: { ...checks, at: head } }),
+  };
+};
+
+/** the commit a review's before side is read at */
+export const baseShaOf = (repo: string, options: ReviewOptions): string => resolveBaseSha(repo, options);
+
 /** what a scope's diffs are between, named. A branch given by name keeps
     that name, where name-rev might pick another ref at the same commit */
 const sideRefsOf = (repo: string, options: ReviewOptions): SideRefs | undefined => {
@@ -1134,9 +1312,14 @@ const movesFor = (
   repo: string,
   options: ReviewOptions,
   groups: ReviewGroup[],
-): { moves: Record<string, MovedRun[]>; mechanical: Record<string, string> } => {
+): {
+  moves: Record<string, MovedRun[]>;
+  mechanical: Record<string, string>;
+  renameChecks?: ReviewPayload["renameChecks"];
+} => {
   const moves: Record<string, MovedRun[]> = {};
   const mechanical: Record<string, string> = {};
+  let renameChecks: ReviewPayload["renameChecks"];
   for (const commit of new Set(groups.map((group) => group.commit))) {
     const scope = moveScopeOf(options, commit);
     if (scope === undefined) {
@@ -1147,7 +1330,13 @@ const movesFor = (
     const byRow = movedRunsByRow(found);
     // the branch as the scope reads it, for whether a renamed name is gone
     const at = scope.mode === "commit" ? scope.ref : scope.mode === "pr" ? scope.head : undefined;
-    const plain = findMechanical(repo, lines, found, at);
+    // a PR's range is read at its head, which a rebase moves under the same
+    // diff: what its renames found is kept, to be checked again then
+    const checks: RenameChecks | undefined = commit === undefined && scope.mode === "pr" ? { used: [], unused: [] } : undefined;
+    const plain = findMechanical(repo, lines, found, at, checks);
+    if (checks !== undefined && at !== undefined && checks.used.length + checks.unused.length > 0) {
+      renameChecks = { at: git(repo, "rev-parse", `${at}^{commit}`).trim(), ...checks };
+    }
     for (const group of groups.filter((candidate) => candidate.commit === commit)) {
       for (const { path } of group.items) {
         const runs = byRow[path];
@@ -1161,7 +1350,7 @@ const movesFor = (
       }
     }
   }
-  return { moves, mechanical };
+  return { moves, mechanical, ...(renameChecks === undefined ? {} : { renameChecks }) };
 };
 
 /** every mechanical part of one review: diffs, sides, stats, links, images */
@@ -1239,6 +1428,39 @@ export const collectReview = (
       )
     : {};
 
+  // every side of every row read in one go, and every row's counts from one
+  // diff of the range (or of each commit) - not a git process per file
+  const fork = options.mode === "pr" ? mergeBaseOf(repo, options.base ?? "", options.head ?? "") : undefined;
+  readAhead(
+    repo,
+    groups.flatMap((group) =>
+      group.items.flatMap(({ path }) => {
+        if (isImagePath(path)) {
+          return [];
+        }
+        const scope = moveScopeOf(options, group.commit);
+        const from = renamesFor(group.commit).get(path);
+        const renamed = from !== undefined && scope !== undefined ? [`${beforeRevOf(repo, scope)}:${from}`] : [];
+        return (
+          group.commit === undefined ?
+            options.mode === "pr" ? [`${fork}:${path}`, `${options.head}:${path}`, ...renamed]
+            : options.mode === "commit" ? [`${options.ref}^:${path}`, `${options.ref}:${path}`, ...renamed]
+            : []
+          : group.commit === uncommittedRef ? [`HEAD:${path}`]
+          : [`${group.commit}^:${path}`, `${group.commit}:${path}`, ...renamed]
+        );
+      }),
+    ),
+  );
+  const rangeCounts = options.mode === "pr" ? numstatOf(repo, ["diff", fork ?? "", options.head ?? ""]) : undefined;
+  const commitCounts = new Map<string, Map<string, [number, number]>>();
+  const countsIn = (commit: string): Map<string, [number, number]> => {
+    const known = commitCounts.get(commit) ?? numstatOf(repo, ["show", "--format=", commit]);
+    commitCounts.set(commit, known);
+    return known;
+  };
+
+  try {
   for (const group of groups) {
     const { commit } = group;
     for (const item of group.items) {
@@ -1277,16 +1499,31 @@ export const collectReview = (
       if (from !== undefined) {
         renamedFrom[key] = from;
       }
-      const body = stripHeader(
-        from !== undefined && scope !== undefined ? renamedDiff(repo, scope, from, path)
-        : commit === undefined ? diffFor(repo, options, path, status)
-        : commit === uncommittedRef ? uncommittedDiff(repo, path)
-        : git(repo, "show", commit, "--", path),
-      );
-      if (body.trim() === "") {
-        empty.push(commit === undefined ? path : `${path} in ${commit.slice(0, 9)}`);
+      // counted from the range's (or the commit's) one diff where there is
+      // one - a file it doesn't list has no diff at all
+      const listedIn =
+        from !== undefined ? undefined
+        : commit === undefined ? rangeCounts
+        : commit === uncommittedRef ? undefined
+        : countsIn(commit);
+      if (listedIn !== undefined) {
+        const counted = listedIn.get(path);
+        if (counted === undefined) {
+          empty.push(commit === undefined ? path : `${path} in ${commit.slice(0, 9)}`);
+        }
+        stats[key] = counted ?? [0, 0];
+      } else {
+        const body = stripHeader(
+          from !== undefined && scope !== undefined ? renamedDiff(repo, scope, from, path)
+          : commit === undefined ? diffFor(repo, options, path, status)
+          : commit === uncommittedRef ? uncommittedDiff(repo, path)
+          : git(repo, "show", commit, "--", path),
+        );
+        if (body.trim() === "") {
+          empty.push(commit === undefined ? path : `${path} in ${commit.slice(0, 9)}`);
+        }
+        stats[key] = counts(body);
       }
-      stats[key] = counts(body);
 
       // whole-file sides feed monaco's diff editor; past the cap the row says
       // to read the file in the tree instead
@@ -1320,6 +1557,9 @@ export const collectReview = (
       }
     }
   }
+  } finally {
+    blobsAhead.clear();
+  }
 
   // what the scope held that the reading order leaves out - only where a
   // served page follows the scope at all (see baseRefOf)
@@ -1344,6 +1584,7 @@ export const collectReview = (
       stats,
       moves: analysed.moves,
       mechanical: analysed.mechanical,
+      ...(analysed.renameChecks === undefined ? {} : { renameChecks: analysed.renameChecks }),
       ...(sideRefs === undefined ? {} : { refs: sideRefs }),
       renamedFrom,
       ...(leftOut.length === 0 ? {} : { leftOut }),
