@@ -268,8 +268,9 @@ One entry → forget it, nothing changes. Two or more → the page can carry the
 stack, in either of two shapes:
 
 - **Reviewing just your PR**: `build.ts --stack stack.json` as normal. The
-  page grows a bar along the top: the whole chain, this PR highlighted,
-  unreviewed siblings greyed with a forge ↗ link. (The diff range needs no
+  page grows a bar along the top: the whole chain, this PR highlighted. The
+  siblings are in the page too, each in path order with no notes, as the
+  build found them (this page follows only its own PR). (The diff range needs no
   special handling — a mid-stack PR's base *is* the stack-parent's head, so
   `resolvePr.sh` already diffs exactly what GitHub shows.)
 - **The whole stack in one page**: make a **stack directory** and build with
@@ -290,10 +291,16 @@ stack, in either of two shapes:
   `buildStack.ts` reads each layer from its branch in the checkout (the
   stack as it is here, pushed or not), fetches from `refs/pull/<n>/head` only
   a PR with no branch here, diffs each layer against the one below it, and writes ONE page:
-  every authored review switchable from the bar, siblings without a groups
-  json shown greyed (marked *awaiting review* when an instructions file
-  exists). A local stack needs no remote at all: with no `origin` the trunk is
-  the local branch and nothing is fetched.
+  every layer switchable from the bar. A layer with no groups json - one
+  nobody has written a reading order for yet, or one that just joined the
+  stack - is in the page anyway: its files in path order, one chapter per
+  directory, no notes, and its pill says **path order** (*awaiting review*
+  when an instructions file exists). It gets its own reading order as soon
+  as someone writes its groups json and rebuilds. The page opens (with no
+  `?review=` in its url) on the trunk-most PR that has a reading order, so
+  a PR in path order is never where a review starts. A local stack needs no
+  remote at all: with no `origin` the trunk is the local branch and nothing
+  is fetched.
   **Contributing is: write your PR's groups json into the directory and
   re-run the build** — the serving process re-reads the html and creates the
   new review's store without restarting, and an open page sees the new
@@ -309,6 +316,13 @@ stack, in either of two shapes:
   its agent, as above. A `stack.json` from before `resolvedWith` isn't
   followed; resolve it again to start.
 
+**Never send the reader to the forge for a PR the page could show.** A PR
+with no review notes is still shown in the page: its files in path order, with
+no annotations. That is less than a guided review, but it is the PR as it is
+here. The forge may have an older copy of it, or none at all. The only PR the
+stack bar links away is one whose commits can't be had in this checkout
+(a fetch that failed).
+
 **Admit what you have not read.** The agent starting a stack review has
 usually only studied its own PR. Say so, and offer the two ways to fill the
 rest in: dispatch reading agents to author a sibling's groups json now, or
@@ -317,10 +331,10 @@ rebuild) for the agent that owns that PR — its author will write better notes
 than a cold reader. Never silently author a shallow review of a PR you
 haven't read.
 
-**Every layer at once.** With two or more authored layers, `buildStack.ts`
+**Every layer at once.** With two or more layers, `buildStack.ts`
 also builds an **all** review, offered as a button at the end of the stack
 bar. It is the stack read as the single change it will land as: measured from
-the trunk to the top authored layer, so each file's diff is its whole
+the trunk to the top layer, so each file's diff is its whole
 cumulative change, not one layer's slice of it. Each file appears **once**,
 under the first PR that touches it, and its row says which PRs changed it -
 the answer to "who did this?" for a file only one of them touched. Where more
@@ -1354,15 +1368,27 @@ diffs stay in `ui-monospace`.
   review in place** — `selectReview` reparses its inert payload block and the
   App remounts keyed by review, reloading that review's own notes and ticks
   and restarting the image sweep; a switch away from unsaved editor changes
-  asks first. A sibling with no review is greyed with a forge ↗ link, plus an
-  *awaiting review* chip when an instructions file was left for its agent.
-  A PR whose branch here has commits its remote doesn't (never pushed, or
-  committed to since) carries an **unpushed** label. The build records it
-  (`unpushed`, and `local` for a PR read from its branch here), and the
-  server says it again on every poll (`unpushed()` in `serve.ts`, which reruns
-  git only when a branch or remote-tracking ref moves). A push clears the
-  label without a rebuild. A lone PR, with no stack bar, shows it beside the
-  header's title. A PR or commit with a comment still waiting on an answer
+  asks first. A sibling nobody has written a reading order for is carried
+  in path order (`unordered` in its shell entry) and its pill says
+  **path order**, or *awaiting review* when an instructions file was left for
+  its agent. Only a sibling whose commits can't be had here at all is greyed
+  with a forge ↗ link.
+  What is true of a PR's branch is said **inside its pill**, so it can't be
+  read as the next PR's: **path order**, **unpushed**, **not rebased**,
+  **review edits**. A PR whose branch here has commits its remote doesn't
+  carries **unpushed**, or **never pushed** when no remote has it at all.
+  "Its remote" is the remote's branch of the same name (`<branch>@{push}`,
+  else `origin/<branch>`), never an upstream like `origin/main` that a
+  branch started from the trunk tracks. Hovering the label says how many
+  commits here aren't pushed, whether the remote has commits the branch no
+  longer does (amended or rebased since the push, so the next push replaces
+  them), and when this clone last pushed it, from the remote-tracking ref's
+  reflog. The build records it (`unpushed`, `push`, and `local` for a PR
+  read from its branch here), and the server says it again on every poll
+  (`unpushed()` and `pushes()` in `serve.ts`, which rerun git only when a
+  branch or remote-tracking ref moves). A push clears the label without a
+  rebuild. A lone PR, with no stack bar, shows it beside the header's
+  title. A PR or commit with a comment still waiting on an answer
   (a note whose last word is the reviewer's, or an unresolved forge thread)
   shows a **speech bubble** on its pill. The other PRs' notes are fetched
   every 15s (`commentCounts.ts`), and a commit's are the notes written while

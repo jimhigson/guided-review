@@ -17,11 +17,14 @@
  * PR pushed for it - its branch name as a slug. resolveStack.ts prints the key
  * of every layer, so read it from stack.json rather than guessing.
  *
- * Every layer with a groups json is collected into the page; layers without
- * one appear in the stack bar as not-yet-reviewed (marked as awaiting
- * contribution when an instructions file exists). Contributing is: write your
- * layer's groups json into the directory and re-run this build - the serving
- * process picks up the overwritten html without restarting.
+ * Every layer is collected into the page. A layer with no groups json yet -
+ * a PR nobody has written a reading order for, such as one just added under
+ * the stack - is still there to read, with its files in path order, one
+ * chapter per directory, and the stack bar says it has no reading order
+ * (or that it is awaiting review, when an instructions file exists).
+ * Contributing is: write your layer's groups json into the directory and
+ * re-run this build - the serving process picks up the overwritten html
+ * without restarting.
  *
  * Every layer is read from its branch in this checkout - the stack as it is
  * here, pushed or not - and only a PR with no branch here (checked out
@@ -52,7 +55,9 @@ import {
   reviewBlockId,
   type StackEntry,
   sizeOf,
-  isUnpushed,
+  pathOrderByCommitOf,
+  pathOrderOf,
+  pushFieldsOf,
   stackHeadRef,
   stackTrunkRef,
 } from "./reviewAssembly.ts";
@@ -75,6 +80,9 @@ const withSize = (repo: string, base: string, head: string): { size?: ChangeSize
 type AuthoredLayer = {
   entry: StackEntry;
   authored: AuthoredGroups;
+  /** a layer nobody wrote a reading order for, read in path order: commit
+      by commit, for an every-PR review read that way */
+  byCommit?: () => AuthoredCommit[];
   /** where it sits in the whole stack, "PR 2/3" - counting every PR, reviewed
       or not, so a PR is called the same everywhere on the page */
   place: string;
@@ -124,8 +132,8 @@ const aggregateKey = (entries: StackEntry[]): string =>
     what the every-PR review is read through when the layers were authored
     commit by commit */
 const mergeCommits = (layers: AuthoredLayer[]): AuthoredCommit[] =>
-  layers.flatMap(({ entry, authored, place }) =>
-    (authored.commits ?? []).map((commit) => ({
+  layers.flatMap(({ entry, authored, byCommit, place }) =>
+    (authored.commits ?? byCommit?.() ?? []).map((commit) => ({
       ...commit,
       pr: `${place} (${entry.label})`,
     })),
@@ -260,23 +268,34 @@ const main = async (): Promise<void> => {
       head: entry.head,
       ...withSize(repo, base, headRefOf(entry)),
       ...(headRefOf(entry) === entry.head ? { local: true } : {}),
-      ...(headRefOf(entry) === entry.head && isUnpushed(repo, entry.head) === true ? { unpushed: true } : {}),
+      ...(headRefOf(entry) === entry.head ? pushFieldsOf(repo, entry.head) : {}),
       ...(notRebased.has(entry.head) ? { notRebased: true } : {}),
     };
 
-    if (!existsSync(groupsPath)) {
-      const instructions = existsSync(join(stackDir, `${entry.key}.instructions.md`));
-      reviews.push(instructions ? { ...bare, awaitingContribution: true } : bare);
-      continue;
-    }
-
-    const authored = JSON.parse(readFileSync(groupsPath, "utf8")) as AuthoredGroups;
-    authoredLayers.push({ entry, authored, place: `PR ${index + 1}/${stack.entries.length}` });
+    // a layer nobody has written a reading order for is read in path order,
+    // and gets its own as soon as someone writes one
+    const ordered = existsSync(groupsPath);
+    const awaiting = !ordered && existsSync(join(stackDir, `${entry.key}.instructions.md`));
+    const authored =
+      ordered ?
+        (JSON.parse(readFileSync(groupsPath, "utf8")) as AuthoredGroups)
+      : pathOrderOf(repo, entry.title, base, headRefOf(entry));
+    authoredLayers.push({
+      entry,
+      authored,
+      place: `PR ${index + 1}/${stack.entries.length}`,
+      ...(ordered ? {} : { byCommit: () => pathOrderByCommitOf(repo, base, headRefOf(entry)) }),
+    });
     // the files the layer's first build left out of its reading order, on
     // purpose - kept, so a file that comes into the PR later (a commit made
-    // since) is shown as new rather than taken as left out too
+    // since) is shown as new rather than taken as left out too. A layer in
+    // path order leaves nothing out, and keeps no record of it: what the
+    // first authored build leaves out is what counts
     const leftOutPath = join(stackDir, `${entry.key}.left-out.json`);
-    const leftOut = existsSync(leftOutPath) ? (JSON.parse(readFileSync(leftOutPath, "utf8")) as string[]) : undefined;
+    const leftOut =
+      !ordered ? []
+      : existsSync(leftOutPath) ? (JSON.parse(readFileSync(leftOutPath, "utf8")) as string[])
+      : undefined;
     const collected = collectReview(
       repo,
       {
@@ -297,6 +316,8 @@ const main = async (): Promise<void> => {
 
     reviews.push({
       ...bare,
+      ...(ordered ? {} : { unordered: true }),
+      ...(awaiting ? { awaitingContribution: true } : {}),
       block: reviewBlockId(entry.key),
       reviewId: collected.payload.id,
       baseSha: collected.baseSha,
@@ -320,11 +341,11 @@ const main = async (): Promise<void> => {
 
   const [firstCarried] = carried;
   if (firstCarried === undefined) {
-    throw new Error(`no <key>.groups.json found in ${stackDir} - nothing to build`);
+    throw new Error(`stack.json in ${stackDir} has no layers - nothing to build`);
   }
 
-  // every authored layer at once: the stack read as the one change it lands
-  // as, measured from the trunk to the topmost layer anyone has reviewed
+  // every layer at once: the stack read as the one change it lands as,
+  // measured from the trunk to the top of the stack
   // layers authored commit by commit stay that way when read together: every
   // commit of every PR in order, rather than each file listed once
   const perCommit = authoredLayers.some(({ authored }) => authored.commits !== undefined);
@@ -441,7 +462,7 @@ const main = async (): Promise<void> => {
   renameSync(partial, outPath);
 
   console.log(
-    `stack   ${reviews.map((review) => (review.key === current ? `[${review.label}]` : review.block === undefined ? `(${review.label})` : review.label)).join(" → ")}   (parens = not yet reviewed)`,
+    `stack   ${reviews.map((review) => (review.key === current ? `[${review.label}]` : review.unordered === true ? `(${review.label})` : review.label)).join(" → ")}   (parens = no reading order written yet, read in path order)`,
   );
   console.log(`wrote ${outPath}  (${Math.round(Buffer.byteLength(html) / 1_024)} KiB)`);
 };

@@ -6,7 +6,7 @@ import faviconUrl from "../favicon.png";
 import { notesAsMarkdown, notesStore } from "../notes.ts";
 import { offlineStore } from "../offline.ts";
 import { activeReview, files, meta, server, shell, tickKeyOf, total } from "../payload.ts";
-import { unpushedStore } from "../pushState.ts";
+import { pushesStore, pushLabel, pushTip, unpushedStore } from "../pushState.ts";
 import { type ReadingState } from "../readingState.ts";
 import { useStore } from "../stores.ts";
 import { setTheme, themeStore } from "../theme.ts";
@@ -24,6 +24,7 @@ export const Header = ({ state }: HeaderProps) => {
   const theme = useStore(themeStore);
   const offline = useStore(offlineStore);
   const unpushed = useStore(unpushedStore);
+  const pushes = useStore(pushesStore);
   const editor = useStore(editorStore);
 
   // the contents and the group headings stick below this header, whatever
@@ -82,11 +83,8 @@ export const Header = ({ state }: HeaderProps) => {
         <p class="top-title">{meta.headerTitle ?? meta.title}</p>
         {/* a PR on its own has no stack bar to say so in */}
         {shell.reviews.length < 2 && activeReview.head !== undefined && unpushed.has(activeReview.head) && (
-          <span
-            class="stack-unpushed"
-            title={`${activeReview.head} has commits not pushed yet - this page reads it as it is here`}
-          >
-            unpushed
+          <span class="stack-unpushed" title={pushTip(activeReview.head, pushes[activeReview.head], activeReview.url !== "")}>
+            {pushLabel(pushes[activeReview.head])}
           </span>
         )}
         {offline && (

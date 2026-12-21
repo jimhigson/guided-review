@@ -8,7 +8,7 @@ import { followStops, loadStopSides } from "./stopSync.ts";
 import { followHolds } from "./heldSync.ts";
 import { followUnpushed } from "./pushState.ts";
 import { type CheckoutNow, followCheckout } from "./checkoutSync.ts";
-import { type HeldEdits, type ReviewStop } from "./ReviewPayload.ts";
+import { type HeldEdits, type PushState, type ReviewStop } from "./ReviewPayload.ts";
 import { imageStatsStore, startImageStatsSweep } from "./imageDiff/imageStats.ts";
 import { liveEditors } from "./liveEditors.ts";
 import { followPageTheme } from "./monacoLoader.ts";
@@ -69,6 +69,8 @@ type ServerState = {
   stack?: string | null;
   /** the branches of its PRs with commits not pushed yet */
   unpushed?: string[] | null;
+  /** each of its PRs' branches against the remote's copy */
+  pushes?: Record<string, PushState> | null;
 };
 
 const agentSaid = (state: ServerState) =>
@@ -145,7 +147,7 @@ const pollState = async (): Promise<void> => {
   await followStops(state.stops);
   await followHolds(state.holds, state.stale);
   followCheckout(state.checkout, state.stack);
-  followUnpushed(state.unpushed);
+  followUnpushed(state.unpushed, state.pushes);
   // with the rows now as the disk has them, every ticked file is checked
   // against what it was ticked of - it may have changed while no page was
   // open on it. Not before: the build's copy of a file with uncommitted

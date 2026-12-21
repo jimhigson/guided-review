@@ -204,15 +204,23 @@ const isCarried = (key: string): boolean =>
   shell.reviews.find((review) => review.key === key)?.block !== undefined;
 
 // a url naming a carried review wins - it's what a reload or a shared link
-// asks for. Otherwise stacks read base-first; shell.current is just the
-// build's anchor
+// asks for. Otherwise stacks read base-first, from the first PR someone wrote
+// a reading order for - a PR in path order is there to be read, but isn't
+// where a review starts (and a PR's own page carries its siblings that way).
+// shell.current is just the build's anchor
 const initialReviewKey = (): string => {
   const requested = reviewKeyFromUrl();
   if (requested !== undefined && isCarried(requested)) {
     return requested;
   }
+  const first = shell.reviews.find(
+    (review) => review.block !== undefined && review.unordered !== true && review.aggregate !== true,
+  );
   const [base] = shell.reviews;
-  return base !== undefined && base.block !== undefined ? base.key : shell.current;
+  return (
+    first?.key ??
+    (base !== undefined && base.block !== undefined ? base.key : shell.current)
+  );
 };
 
 /** the commit the url asked for as the page loaded, or a link has asked for

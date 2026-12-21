@@ -41,9 +41,12 @@ import {
   readResolvedStack,
   reviewBlockId,
   type ReviewOptions,
+  type StackEntry,
   editIndexOf,
   fetchStackRefs,
   isUnpushed,
+  pathOrderOf,
+  pushFieldsOf,
   headBranchOf,
   sizeOf,
   stackHeadRef,
@@ -177,8 +180,11 @@ const recipeFor = (
 const sized = (size: ChangeSize | undefined): { size?: ChangeSize } => (size === undefined ? {} : { size });
 
 /**
- * every review the page should know about: this one (carried), and - when a
- * stack file names 2+ PRs - its siblings, carried or not
+ * every review the page should know about: this one, and - when a stack file
+ * names 2+ PRs - its siblings. A sibling is carried too, in path order with
+ * no notes, so it reads in the page rather than on the forge; its blocks come
+ * back beside the shell. It is as the build found it: this page follows its
+ * own PR, and the stack page (buildStack.ts) is what follows them all
  */
 const shellFor = (
   repo: string,
@@ -186,7 +192,7 @@ const shellFor = (
   collectedId: string,
   title: string,
   baseSha: string,
-): ReviewShell => {
+): ReviewShell & { siblingBlocks?: string[] } => {
   const head =
     options.mode === "pr" && options.head !== undefined ?
       shortRef(headBranchOf(repo, options.head))
@@ -210,7 +216,7 @@ const shellFor = (
     ...(head === undefined ? {} : { head }),
     ...(options.mode === "pr" && headSha !== undefined ? sized(sizeOf(repo, baseSha, headSha)) : {}),
     ...(options.mode === "pr" && head !== undefined && isUnpushed(repo, head) !== undefined ? { local: true } : {}),
-    ...(options.mode === "pr" && isUnpushed(repo, head) === true ? { unpushed: true } : {}),
+    ...(options.mode === "pr" ? pushFieldsOf(repo, head) : {}),
   };
 
   // a PR's own commits, for its rows to say which of them edit each file
@@ -253,6 +259,32 @@ const shellFor = (
   const edits = editIndexOf(repo, layers);
   // the PRs not on top of the PR below as it is now (see stackEdit.ts)
   const notRebased = new Set(staleAbove(repo, stack.entries.map((entry) => (entry.fork === true ? "" : entry.head))));
+  const siblingBlocks: string[] = [];
+  /** a sibling's review, in path order - or nothing, where its head can't be
+      had here at all (a fetch that failed), and only the forge has it */
+  const carrySibling = (entry: StackEntry, layer: { base: string; head: string }): Partial<ShellReview> => {
+    try {
+      const collected = collectReview(
+        repo,
+        {
+          mode: "pr",
+          base: layer.base,
+          head: layer.head,
+          ...(entry.number === undefined ? {} : { pr: String(entry.number) }),
+          leftOut: [],
+          maxSideLines: options.maxSideLines,
+          maxImages: options.maxImages,
+        },
+        pathOrderOf(repo, entry.title, layer.base, layer.head),
+        `img-${entry.key}`,
+      );
+      siblingBlocks.push(jsonBlock(reviewBlockId(entry.key), collected.payload), ...collected.imageBlocks);
+      return { block: reviewBlockId(entry.key), reviewId: collected.payload.id, baseSha: collected.baseSha, unordered: true };
+    } catch (error) {
+      console.error(`warning: ${entry.label} can't be read here (${(error as Error).message.split("\n")[0]}) - it links to the forge`);
+      return {};
+    }
+  };
   return {
     current: mine?.key ?? key,
     edits,
@@ -260,7 +292,7 @@ const shellFor = (
       const layer = layers[index];
       const local = layer !== undefined && (entry.key === mine?.key ? own.local === true : layer.head === entry.head);
       const unpushed = {
-        ...(local ? { local: true, ...(isUnpushed(repo, entry.head) === true ? { unpushed: true } : {}) } : {}),
+        ...(local ? { local: true, ...pushFieldsOf(repo, entry.head) } : {}),
         ...(notRebased.has(entry.head) ? { notRebased: true } : {}),
       };
       return entry.key === mine?.key ?
@@ -273,8 +305,10 @@ const shellFor = (
             head: entry.head,
             ...sized(layer === undefined ? undefined : sizeOf(repo, layer.base, layer.head)),
             ...unpushed,
+            ...(layer === undefined ? {} : carrySibling(entry, layer)),
           };
     }),
+    siblingBlocks,
   };
 };
 
@@ -309,7 +343,7 @@ const main = async (): Promise<void> => {
   );
   const { payload, imageBlocks, forge, empty, imageBytes, imagesOmitted, baseSha } = collected;
 
-  const shell = shellFor(repo, options, payload.id, payload.meta.title, baseSha);
+  const { siblingBlocks = [], ...shell } = shellFor(repo, options, payload.id, payload.meta.title, baseSha);
   const currentReview = shell.reviews.find((review) => review.key === shell.current);
   const { script, css } = await buildPage();
   const recipe = recipeFor(repo, options, payload.id, authored, payload.leftOut ?? []);
@@ -318,6 +352,7 @@ const main = async (): Promise<void> => {
     [
       jsonBlock(currentReview?.block ?? reviewBlockId(shell.current), payload),
       ...imageBlocks,
+      ...siblingBlocks,
       ...(recipe === undefined ? [] : [jsonBlock("recipe", recipe)]),
     ],
     script,

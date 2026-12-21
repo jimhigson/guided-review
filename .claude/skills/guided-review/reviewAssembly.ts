@@ -13,7 +13,7 @@ import { type ConflictRefs, conflictFiles, pathOnSide } from "./conflict.ts";
 import { forkBaseOf } from "./forkPoint.ts";
 import { findMechanical } from "./mechanicalChanges.ts";
 import { collectDiffLines, findMoves, type MoveScope, movedRunsByRow } from "./moveDetection.ts";
-import { scopeFiles } from "./scopeFiles.ts";
+import { parseNameStatus, scopeFiles } from "./scopeFiles.ts";
 import { imageMimeOf, isImagePath } from "./src/imagePaths.ts";
 import {
   type ConflictFileKind,
@@ -24,6 +24,7 @@ import {
   type ReviewCommit,
   type ImageVersion,
   type MovedRun,
+  type PushState,
   type ReviewGroup,
   type SideRef,
   type SideRefs,
@@ -668,6 +669,44 @@ export const authoredGroups = (authored: AuthoredGroups): ReviewGroup[] => {
   );
 };
 
+/**
+ * a reading order for a PR nobody has written one for: every file it
+ * changes, in path order, one chapter per directory, with no notes. Not a
+ * guided review - the stack bar says so - but the PR is read in the page
+ * like any other, never sent off to the forge, which a PR that has never
+ * been pushed doesn't even have
+ */
+export const pathOrderOf = (repo: string, title: string, base: string, head: string): AuthoredGroups => ({
+  meta: {
+    title,
+    lede: "No reading order has been written for this PR yet, so its files are in path order, one chapter per directory.",
+  },
+  groups: byDirectory(scopeFiles(repo, forkBaseOf(repo, base, head), head)),
+});
+
+/** the same, commit by commit: what the every-PR review reads such a PR
+    through when the other PRs were authored commit by commit */
+export const pathOrderByCommitOf = (repo: string, base: string, head: string): AuthoredCommit[] =>
+  git(repo, "rev-list", "--reverse", "--no-merges", `${forkBaseOf(repo, base, head)}..${head}`)
+    .split("\n")
+    .filter((sha) => sha !== "")
+    .map((sha) => ({ ref: sha, groups: byDirectory(parseNameStatus(git(repo, "show", "--format=", "--name-status", "-M", sha))) }))
+    .filter((commit) => commit.groups.length > 0);
+
+/** files in path order, a chapter per directory */
+const byDirectory = (files: { path: string; status: string }[]): ReviewGroup[] => {
+  const chapters = new Map<string, ReviewGroup["items"]>();
+  for (const { path, status } of [...files].sort((a, b) =>
+    a.path < b.path ? -1
+    : a.path > b.path ? 1
+    : 0,
+  )) {
+    const directory = dirname(path);
+    chapters.set(directory, [...(chapters.get(directory) ?? []), { path, status }]);
+  }
+  return [...chapters].map(([directory, items]) => ({ title: directory === "." ? "the top level" : directory, items }));
+};
+
 export type CollectedReview = {
   payload: ReviewPayload;
   /** one inert block per embedded image, ids under `imageBlockPrefix` */
@@ -942,31 +981,85 @@ export const fetchStackRefs = (repo: string, entries: StackEntry[], strict: bool
   }
 };
 
+const quietGit = (repo: string, ...args: string[]): string | undefined => {
+  try {
+    return execFileSync("git", args, { cwd: repo, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+  } catch {
+    return undefined;
+  }
+};
+
+/**
+ * where a branch here was pushed to - the remote's copy of it. That is the
+ * branch `git push` would update, or failing that the remote's branch of the
+ * same name. Not the upstream as such: a branch started from origin/main
+ * tracks origin/main, and is not pushed there
+ */
+const remoteCopyOf = (repo: string, branch: string): string | undefined => {
+  const push = quietGit(repo, "rev-parse", "--symbolic-full-name", `${branch}@{push}`);
+  const upstream = quietGit(repo, "rev-parse", "--symbolic-full-name", `${branch}@{upstream}`);
+  return [
+    push,
+    upstream !== undefined && upstream.startsWith("refs/remotes/") && upstream.endsWith(`/${branch}`) ? upstream : undefined,
+    `refs/remotes/origin/${branch}`,
+  ].find((ref): ref is string => ref !== undefined && ref !== "" && refExists(repo, ref));
+};
+
+/**
+ * a branch here against its remote's copy: what isn't pushed, what the
+ * remote has that the branch no longer does (it was amended or rebased since
+ * the push), and when this clone last pushed it, as the remote-tracking
+ * ref's reflog remembers. Undefined where there is no such branch here to
+ * ask about (a PR read from the forge is, by definition, what was pushed)
+ */
+export const pushStateOf = (repo: string, branch: string | undefined): PushState | undefined => {
+  if (branch === undefined || !refExists(repo, `refs/heads/${branch}`)) {
+    return undefined;
+  }
+  const remote = remoteCopyOf(repo, branch);
+  if (remote === undefined) {
+    return { ahead: Number(git(repo, "rev-list", "--count", `refs/heads/${branch}`, "--not", "--remotes").trim()), behind: 0 };
+  }
+  const [behind = "0", ahead = "0"] = git(repo, "rev-list", "--left-right", "--count", `${remote}...refs/heads/${branch}`)
+    .trim()
+    .split(/\s+/);
+  // newest first: `<ref>@{<epoch seconds>}`, then what moved it
+  const moves = (quietGit(repo, "log", "-g", "--date=unix", "--format=%gd%x00%gs", remote) ?? "")
+    .split("\n")
+    .flatMap((line) => {
+      const [selector = "", subject = ""] = line.split("\0");
+      const seconds = /@\{(\d+)\}$/.exec(selector)?.[1];
+      return seconds === undefined ? [] : [{ at: Number(seconds) * 1_000, push: subject.startsWith("update by push") }];
+    });
+  const pushedAt = moves.find((move) => move.push)?.at;
+  const seenAt = moves[0]?.at;
+  return {
+    remote: remote.replace(/^refs\/remotes\//, ""),
+    ahead: Number(ahead),
+    behind: Number(behind),
+    ...(pushedAt === undefined ? {} : { pushedAt }),
+    ...(seenAt === undefined ? {} : { seenAt }),
+  };
+};
+
+/** a push state that the forge is behind: commits here not on the remote's copy, or no copy at all */
+export const isBehindHere = (state: PushState | undefined): boolean =>
+  state !== undefined && (state.remote === undefined || state.ahead > 0);
+
+/** a shell entry's push fields, for a PR read from its branch here */
+export const pushFieldsOf = (repo: string, branch: string | undefined): { unpushed?: true; push?: PushState } => {
+  const push = pushStateOf(repo, branch);
+  return push === undefined ? {} : { push, ...(isBehindHere(push) ? { unpushed: true as const } : {}) };
+};
+
 /**
  * whether a branch has commits its remote doesn't: never pushed at all, or
  * pushed and then added to - which is a PR the forge shows behind what is
  * reviewed here. Undefined where there is no such branch here to ask about
- * (a PR read from the forge is, by definition, what was pushed)
  */
 export const isUnpushed = (repo: string, branch: string | undefined): boolean | undefined => {
-  if (branch === undefined || !refExists(repo, `refs/heads/${branch}`)) {
-    return undefined;
-  }
-  let upstream = "";
-  try {
-    upstream = execFileSync("git", ["rev-parse", "--abbrev-ref", "--symbolic-full-name", `${branch}@{upstream}`], {
-      cwd: repo,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-    }).trim();
-  } catch {
-    /* no upstream set: the remote's branch of the same name, if any, is it */
-  }
-  const remote = [upstream, `refs/remotes/origin/${branch}`].find((ref) => ref !== "" && refExists(repo, ref));
-  if (remote === undefined) {
-    return true;
-  }
-  return git(repo, "rev-list", "--count", `${remote}..refs/heads/${branch}`).trim() !== "0";
+  const state = pushStateOf(repo, branch);
+  return state === undefined ? undefined : isBehindHere(state);
 };
 
 /** what a scope's diffs are between, named. A branch given by name keeps

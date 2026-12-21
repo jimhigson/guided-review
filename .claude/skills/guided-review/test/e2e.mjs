@@ -544,6 +544,9 @@ const scenarioF = async () => {
     const { page, errors } = await open(server.port);
     const layers = await page.locator(".stack-bar .stack-step").count();
     check(S, "stack bar shows the layers", layers >= 3, `${layers} entries`);
+    const siblings = shellOf(html).filter((review) => review.head !== "api");
+    check(S, "a PR's siblings are carried too, in path order, so none is only on the forge", siblings.length === 2 && siblings.every((review) => review.block !== undefined && review.unordered === true), JSON.stringify(siblings.map(({ key, block, unordered }) => ({ key, block, unordered }))));
+    check(S, "...and the stack bar links none of them away", (await page.locator(".stack-bar a.stack-pr").count()) === 0);
     await page.locator(".row .diff-toggle").first().click();
     await sleep(2500);
     const hint = await page.locator(".editor-bar .hint").first().innerText().catch(() => "");
@@ -1011,7 +1014,7 @@ const scenarioL = async () => {
     sh("git checkout -qb two", repo);
     const two1 = commit({ "b.ts": "const b = 2;\n", "c.ts": "const c = 1;\n" }, "two: change b, add c");
     const two2 = commit({ "c.ts": "const c = 2;\n" }, "two: change c");
-    // a PR nobody has reviewed still counts as one of the stack's
+    // a PR nobody has written a reading order for is in the page all the same
     sh("git checkout -qb three", repo);
     commit({ "b.ts": "const b = 3;\n" }, "three: change b");
     const dir = fresh("stack-l");
@@ -1050,7 +1053,7 @@ const scenarioL = async () => {
     check(S, "a file edited in another PR says which PR and commit", JSON.stringify(await alsoOf(page, "b.ts")) === '["also edited in PR 2/3 commit 1/2; PR 3/3"]', JSON.stringify(await alsoOf(page, "b.ts")));
     check(S, "a file whose every edit is on the page says nothing", JSON.stringify(await alsoOf(page, "a.ts")) === '["",""]', JSON.stringify(await alsoOf(page, "a.ts")));
 
-    check(S, "a PR the page has no review of is named, not linked", (await page.locator('.row[data-path="b.ts"] span.also-place', { hasText: "PR 3/3" }).count()) === 1);
+    check(S, "a PR with no reading order written is linked like any other", (await page.locator('.row[data-path="b.ts"] a.also-place', { hasText: "PR 3/3" }).count()) === 1);
     await follow(page, "b.ts", "PR 2/3");
     check(S, "the PR link reads that whole PR", JSON.stringify(where(page)) === '{"review":"two"}', JSON.stringify(where(page)));
     check(S, "...landed on the same file", await landedOn(page, "b.ts"));
@@ -1074,9 +1077,9 @@ const scenarioL = async () => {
       await sleep(1000);
     }
     const everywhere = await page.locator(".also-edited").count();
-    check(S, "reading every reviewed PR and every commit, only the unreviewed PR is named", where(page).review === "all" && everywhere === 2 && JSON.stringify(await alsoOf(page, "b.ts")) === '["also edited in PR 3/3","also edited in PR 3/3"]', `${where(page).review}, ${everywhere} lines, ${JSON.stringify(await alsoOf(page, "b.ts"))}`);
+    check(S, "reading every PR and every commit, a PR with no reading order among them, nothing is named", where(page).review === "all" && everywhere === 0 && JSON.stringify(await alsoOf(page, "b.ts")) === '["","",""]', `${where(page).review}, ${everywhere} lines, ${JSON.stringify(await alsoOf(page, "b.ts"))}`);
     const bands = await page.locator(".band-pr").allInnerTexts();
-    check(S, "the every-PR review numbers PRs out of the whole stack, reviewed or not", JSON.stringify(bands) === '["PR 1/3 (one)","PR 2/3 (two)"]', JSON.stringify(bands));
+    check(S, "the every-PR review numbers PRs out of the whole stack, and reads the one in path order commit by commit too", JSON.stringify(bands) === '["PR 1/3 (one)","PR 2/3 (two)","PR 3/3 (three)"]', JSON.stringify(bands));
     await page.locator(".commit-bar .commit-step", { hasText: two1.slice(0, 7) }).first().click();
     await sleep(1000);
     check(S, "reading one commit of every PR, the others are named", JSON.stringify(await alsoOf(page, "b.ts")) === '["also edited in PR 1/3 commit 2/3; PR 3/3"]', JSON.stringify(await alsoOf(page, "b.ts")));
@@ -1096,8 +1099,10 @@ const scenarioL = async () => {
     );
     const layerServer = await serve(repo, layer.html);
     const opened = await open(layerServer.port);
+    check(S, "a PR's own page opens on that PR, not on a sibling below it in path order", (await opened.page.locator(".stack-pr.is-current .stack-number").textContent())?.trim() === "two");
     check(S, "a layer built alone names the stack's other PRs and commits", JSON.stringify(await alsoOf(opened.page, "b.ts")) === '["also edited in PR 1/3 commit 2/3; PR 3/3"]', JSON.stringify(await alsoOf(opened.page, "b.ts")));
-    check(S, "...as text, since the page has no review of them", (await opened.page.locator('.row[data-path="b.ts"] a.also-place').count()) === 0);
+    const places = await opened.page.locator('.row[data-path="b.ts"] .also-place').evaluateAll((all) => all.map((place) => `${place.tagName}:${place.textContent.trim()}`));
+    check(S, "...each linked, since the page carries them too", places.length > 0 && places.every((place) => place.startsWith("A:")) && places.some((place) => place.endsWith("PR 3/3")), JSON.stringify(places));
     check(S, "no page errors (a layer alone)", opened.errors.length === 0, opened.errors.slice(0, 3).join(" | "));
     await opened.page.close();
     layerServer.stop();
@@ -2141,6 +2146,8 @@ const scenarioU = async () => {
   const reviews = shellOf(html).filter((review) => review.aggregate !== true);
   check(S, "...each read from its local branch", reviews.every((review) => review.local === true), JSON.stringify(reviews.map((review) => review.local)));
   check(S, "...and none of them pushed", reviews.every((review) => review.unpushed === true));
+  const unwritten = reviews.find((review) => review.key === "3");
+  check(S, "a PR nobody has written a reading order for is in the page anyway, in path order", unwritten?.block !== undefined && unwritten?.unordered === true, JSON.stringify(unwritten));
 
   const server = await serve(repo, html);
   const { page, errors } = await open(server.port);
@@ -2148,6 +2155,21 @@ const scenarioU = async () => {
   const unpushed = async () =>
     Promise.all(["#1", "#2", "#3"].map(async (name) => (await step(name).locator(".stack-unpushed").count()) === 1));
   check(S, "every PR not pushed says so in the stack bar", (await unpushed()).every(Boolean), JSON.stringify(await unpushed()));
+  check(
+    S,
+    "the label is inside the pill of the PR it is about",
+    (await page.locator(".stack-unpushed").count()) === 3 && (await page.locator(".stack-pr-pill .stack-unpushed").count()) === 3,
+  );
+  const tipOf = (name) => step(name).locator(".stack-unpushed").getAttribute("title");
+  check(S, "a branch never pushed is labelled so", (await step("#2").locator(".stack-unpushed").textContent())?.trim() === "never pushed");
+  check(S, "...and hovering says so", /^api has never been pushed/.test((await tipOf("#2")) ?? ""), await tipOf("#2"));
+
+  // the PR without a reading order: read here, not sent to the forge
+  check(S, "...its pill opens it in the page, not on the forge", (await step("#3").locator("a").count()) === 0 && (await step("#3").locator("button.stack-pr").count()) === 1);
+  check(S, "...and says it is in path order", (await step("#3").locator(".stack-pr-pill .stack-unordered").count()) === 1);
+  await step("#3").locator("button.stack-pr").click();
+  const switched = await until(async () => (await page.locator(".stack-pr.is-current .stack-number").textContent())?.trim() === "#3");
+  check(S, "...where its files can be read", switched === true && (await page.locator(".row", { hasText: "src/ui/" }).count()) > 0);
 
   sh("git push -q origin auth", repo);
   const pushed = await until(async () => JSON.stringify(await unpushed()) === "[false,true,true]");
@@ -2155,6 +2177,15 @@ const scenarioU = async () => {
   sh("git checkout -q auth && git commit -q --allow-empty -m 'one more' && git checkout -q api", repo);
   const ahead = await until(async () => JSON.stringify(await unpushed()) === "[true,true,true]", 20_000);
   check(S, "...and a commit on it since brings the label back", ahead === true, JSON.stringify(await unpushed()));
+  check(S, "...which says how much isn't pushed, and when it last was", /1 commit here isn't on origin\/auth yet\.\nLast pushed from here .+\(/.test((await tipOf("#1")) ?? ""), await tipOf("#1"));
+  sh("git push -q origin auth && git checkout -q auth && git commit -q --amend --allow-empty -m 'one more, amended' && git checkout -q api", repo);
+  const amended = await until(async () => /amended or rebased since it was pushed/.test((await tipOf("#1")) ?? ""), 20_000);
+  check(S, "...and an amend since the push says the push will replace what is there", amended === true, await tipOf("#1"));
+
+  // a branch started from the trunk tracks it: that is not where it is pushed
+  sh("git branch -q --set-upstream-to=origin/main api && git push -q origin api", repo);
+  const tracking = await until(async () => (await unpushed())[1] === false, 20_000);
+  check(S, "a branch tracking origin/main, pushed to its own name, isn't unpushed", tracking === true, JSON.stringify(await unpushed()));
 
   // a comment waiting on another PR shows on that PR's pill
   const other = reviews.find((review) => review.key === "1");

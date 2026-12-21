@@ -255,6 +255,25 @@ export type ReviewPayload = {
  * one review the page carries - or, in a PR stack, knows of without carrying:
  * a stack sibling whose review nobody has authored yet has no `block`
  */
+/** a branch here against the remote's copy of it */
+export type PushState = {
+  /** the remote's copy, as "origin/<branch>" - absent when it was never pushed */
+  remote?: string;
+  /** commits here that the remote's copy doesn't have - for a branch never
+      pushed, commits on no remote branch at all */
+  ahead: number;
+  /** commits the remote's copy has that the branch here no longer does: it
+      was amended or rebased since the push, so the next push replaces them */
+  behind: number;
+  /** when this clone last pushed it (ms since the epoch), as the
+      remote-tracking ref's reflog remembers - absent if it never did, or
+      the reflog has expired */
+  pushedAt?: number;
+  /** when this clone last saw the remote's copy move at all, by a push or a
+      fetch */
+  seenAt?: number;
+};
+
 export type ShellReview = {
   /** what identifies this review in the page - its block id, the url it
       records, what the stack bar switches to. A PR's number as a string, or a
@@ -297,6 +316,12 @@ export type ShellReview = {
       added to since - so the forge's PR (if any) is behind what is read
       here. A served page follows this live */
   unpushed?: boolean;
+  /** its branch here against the remote's copy, as built - what the
+      "unpushed" label says when hovered. A served page follows this live */
+  push?: PushState;
+  /** nobody has written a reading order for it yet: its files are in path
+      order, one chapter per directory */
+  unordered?: boolean;
   /** not on top of the PR below as it is now: that PR was amended, rebased
       or committed to, and this one hasn't been rebased onto it - nor has
       anything above it. A served page follows this live */

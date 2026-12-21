@@ -2588,3 +2588,33 @@ ul > li.tree-file.is-ticked.is-changed { opacity: 1; border-color: var(--accent)
   border-radius: 999px;
   white-space: nowrap;
 }
+
+/* a PR read in path order: nobody has written a reading order for it yet */
+.stack-unordered {
+  flex: none;
+  align-self: center;
+  font-size: 0.8rem;
+  font-weight: 600;
+  padding: 0 0.4rem;
+  color: var(--ink-soft);
+  border: 1px dashed var(--rule);
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+/* what is true of a PR's branch, inside its pill, so it is plainly that
+   PR's - on paper of its own, to read on the current PR's colour too */
+.stack-pr-pill .stack-unpushed,
+.stack-pr-pill .stack-not-rebased,
+.stack-pr-pill .stack-unordered,
+.stack-pr-pill .stack-held {
+  background: var(--paper);
+  font-size: 0.75rem;
+  line-height: 1.3;
+}
+.stack-pr-pill .stack-held {
+  padding: 0 0.4rem;
+  border: 1px solid var(--mod);
+  border-radius: 999px;
+  white-space: nowrap;
+}

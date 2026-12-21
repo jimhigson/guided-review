@@ -5,7 +5,7 @@ import { checkoutStore, reloadForOwnChange } from "../checkoutSync.ts";
 import { type CommentCount, noComments, useReviewComments, useSiblingComments } from "../commentCounts.ts";
 import { restack } from "../heldActions.ts";
 import { staleStore } from "../heldSync.ts";
-import { unpushedStore } from "../pushState.ts";
+import { pushesStore, pushLabel, pushTip, unpushedStore } from "../pushState.ts";
 import { liveEditors } from "../liveEditors.ts";
 import { activeReview, files, holds, server, shell, total } from "../payload.ts";
 import { type ReadingState } from "../readingState.ts";
@@ -127,9 +127,10 @@ export type StackBarProps = { state: ReadingState };
  * The PR-stack strip along the top: every PR of the stack in order, trunk end
  * first, with the active review highlighted, and - where the build made one -
  * an "all" switch at the end for reading every layer at once. A sibling whose review the page
- * carries is a button that switches to it in place; one without a review is
- * greyed - marked "awaiting review" when a contribution has been requested -
- * and links to the forge in a new tab. Each carried review gets a checkbox
+ * carries is a button that switches to it in place - every PR, a reading
+ * order written for it or not (one without is in path order, and says so).
+ * Only one whose commits couldn't be had here at all is greyed, and links to
+ * the forge in a new tab. Each carried review gets a checkbox
  * showing whether every one of its files has been ticked - live for the
  * active review, fetched once for the others - and ticking it there ticks
  * every file of that review at once.
@@ -138,6 +139,7 @@ export const StackBar = ({ state }: StackBarProps) => {
   const progress = useStore(stackProgressStore);
   const stale = useStore(staleStore);
   const unpushed = useStore(unpushedStore);
+  const pushes = useStore(pushesStore);
   const bar = useRef<HTMLElement>(null);
   // a PR with comments still waiting on an answer says so on its pill
   const ownComments = useReviewComments();
@@ -195,6 +197,47 @@ export const StackBar = ({ state }: StackBarProps) => {
     );
   };
 
+  /** what is true of a PR's branch right now, inside its pill so there is
+      no doubt which PR each is about */
+  const labelsOf = (review: ShellReview, index: number) => (
+    <>
+      {review.unordered === true && (
+        <span
+          class="stack-unordered"
+          title={`no reading order has been written for ${review.label} yet${
+            review.awaitingContribution === true ? " - one has been asked of its agent" : ""
+          }, so its files are in path order, one chapter per directory`}
+        >
+          {review.awaitingContribution === true ? "awaiting review" : "path order"}
+        </span>
+      )}
+      {review.head !== undefined && unpushed.has(review.head) && (
+        <span class="stack-unpushed" title={pushTip(review.head, pushes[review.head], review.url !== "")}>
+          {pushLabel(pushes[review.head])}
+        </span>
+      )}
+      {review.head !== undefined && stale.includes(review.head) && (
+        <span
+          class="stack-not-rebased"
+          title={(() => {
+            const below = layers[index - 1]?.head;
+            const which = below === undefined ? "the PR below" : below;
+            return `${review.head} isn't on ${which} as it is now - ${
+              stale.includes(below ?? "") ? `${which} isn't rebased either` : `${which} was amended or committed to since`
+            }. This page reads it as it is, on the old ${which}${server === undefined ? "" : `; "Rebase ${stale.length} upstack" replays it`}`;
+          })()}
+        >
+          not rebased
+        </span>
+      )}
+      {holds.some((held) => held.branch === review.head) && (
+        <span class="stack-held" title={`${review.head ?? ""} has review edits, not committed into it yet`}>
+          review edits
+        </span>
+      )}
+    </>
+  );
+
   return (
     <nav class="stack-bar bar-scrolls" aria-label="PR stack" ref={bar}>
       <span class="bar-pinned">
@@ -226,6 +269,7 @@ export const StackBar = ({ state }: StackBarProps) => {
                 <span class="stack-number">{review.label}</span>
                 <span class="stack-title">{review.title}</span>
                 <CommentBubble count={commentsOf(review)} where="this PR" onlyOpen />
+                {labelsOf(review, index)}
               </span>
               <PrMenu branch={review.head} title={review.title} />
             </span>
@@ -241,6 +285,7 @@ export const StackBar = ({ state }: StackBarProps) => {
                 <span class="stack-number">{review.label}</span>
                 <span class="stack-title">{review.title}</span>
                 <CommentBubble count={commentsOf(review)} where="this PR" onlyOpen />
+                {labelsOf(review, index)}
               </button>
               <PrMenu branch={review.head} title={review.title} />
             </span>
@@ -254,6 +299,7 @@ export const StackBar = ({ state }: StackBarProps) => {
                   {review.awaitingContribution === true && (
                     <span class="stack-awaiting">awaiting review</span>
                   )}
+                  {labelsOf(review, index)}
                   {review.url !== "" && <span class="stack-forge">↗</span>}
                 </>
               );
@@ -283,33 +329,6 @@ export const StackBar = ({ state }: StackBarProps) => {
               );
             })()
           }
-          {review.head !== undefined && unpushed.has(review.head) && (
-            <span
-              class="stack-unpushed"
-              title={`${review.head} has commits not pushed yet - this page reads it as it is here, ahead of ${review.url === "" ? "anything on the forge" : "its PR on the forge"}`}
-            >
-              unpushed
-            </span>
-          )}
-          {review.head !== undefined && stale.includes(review.head) && (
-            <span
-              class="stack-not-rebased"
-              title={(() => {
-                const below = layers[index - 1]?.head;
-                const which = below === undefined ? "the PR below" : below;
-                return `${review.head} isn't on ${which} as it is now - ${
-                  stale.includes(below ?? "") ? `${which} isn't rebased either` : `${which} was amended or committed to since`
-                }. This page reads it as it is, on the old ${which}${server === undefined ? "" : `; "Rebase ${stale.length} upstack" replays it`}`;
-              })()}
-            >
-              not rebased
-            </span>
-          )}
-          {holds.some((held) => held.branch === review.head) && (
-            <span class="stack-held" title={`${review.head ?? ""} has review edits, not committed into it yet`}>
-              review edits
-            </span>
-          )}
           <CheckoutPointer branch={review.head} />
         </span>
       ))}

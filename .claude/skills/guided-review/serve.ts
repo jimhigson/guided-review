@@ -86,7 +86,7 @@ const gitOut = (repo: string, ...args: string[]): string | undefined => {
 import { forkBaseOf } from "./forkPoint.ts";
 import { commentOnPr, fetchPrComments, replyToThread } from "./github.ts";
 import { type GithubReview } from "./src/githubTypes.ts";
-import { isUnpushed, nameOfCommit } from "./reviewAssembly.ts";
+import { isBehindHere, nameOfCommit, pushStateOf } from "./reviewAssembly.ts";
 import {
   applyPlan,
   changedBetween,
@@ -108,7 +108,7 @@ import {
   subjectOf,
 } from "./stackEdit.ts";
 import { parseNameStatus, type ScopeFile, scopeFiles, untrackedFiles } from "./scopeFiles.ts";
-import { type EditIndex, type RebuildRecipe, type ReviewStop, stagedRef, uncommittedRef, workingRef } from "./src/ReviewPayload.ts";
+import { type EditIndex, type PushState, type RebuildRecipe, type ReviewStop, stagedRef, uncommittedRef, workingRef } from "./src/ReviewPayload.ts";
 
 const marker = "<!--REVIEW_SERVER-->";
 const shellPattern = /<script type="application\/json" id="shell">(?<json>[\s\S]*?)<\/script>/;
@@ -611,24 +611,34 @@ class ReviewPage {
     };
   }
 
-  #unpushedFor = "";
-  #unpushed: string[] = [];
+  #pushesFor = "";
+  #pushes: Record<string, PushState> = {};
 
-  /** the branches of the page's PRs that have commits their remote doesn't -
-      worked out again only when a branch or a remote-tracking ref moves (a
-      commit, a push, a fetch), which one cheap git call can tell */
-  unpushed(): string[] {
+  /** each of the page's PRs' branches against its remote's copy - worked
+      out again only when a branch or a remote-tracking ref moves (a commit,
+      a push, a fetch), which one cheap git call can tell */
+  pushes(): Record<string, PushState> {
     this.#refreshShell();
     const refs = gitOut(this.repo, "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads", "refs/remotes") ?? "";
-    if (refs === this.#unpushedFor) {
-      return this.#unpushed;
+    if (refs === this.#pushesFor) {
+      return this.#pushes;
     }
-    this.#unpushedFor = refs;
-    this.#unpushed = this.#reviews
-      .filter((review) => review.local === true && review.head !== undefined)
-      .map((review) => review.head ?? "")
-      .filter((branch) => isUnpushed(this.repo, branch) === true);
-    return this.#unpushed;
+    this.#pushesFor = refs;
+    this.#pushes = Object.fromEntries(
+      this.#reviews.flatMap((review) => {
+        if (review.local !== true || review.head === undefined) {
+          return [];
+        }
+        const state = pushStateOf(this.repo, review.head);
+        return state === undefined ? [] : [[review.head, state] as const];
+      }),
+    );
+    return this.#pushes;
+  }
+
+  /** the branches of the page's PRs that have commits their remote doesn't */
+  unpushed(): string[] {
+    return Object.entries(this.pushes()).flatMap(([branch, state]) => (isBehindHere(state) ? [branch] : []));
   }
 
   /** the reviews the page carries, in order - what an open page compares
@@ -1946,8 +1956,10 @@ const handlePost = (
       holds: reviewPage.holds(),
       // which branch is checked out, and so which review edits it
       checkout: reviewPage.checkoutNow(),
-      // which PRs' branches have commits not pushed yet
+      // which PRs' branches have commits not pushed yet, and how each
+      // stands against its remote's copy
       unpushed: reviewPage.unpushed(),
+      pushes: reviewPage.pushes(),
       // the reviews the page carries now - a PR joining the stack adds one
       stack: reviewPage.stackNow(),
       stale: reviewPage.stale(),
