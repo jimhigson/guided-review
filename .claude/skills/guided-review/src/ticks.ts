@@ -261,14 +261,17 @@ export const getLastFromServer = (): string => lastFromServer;
 /** while a write is in flight the page is ahead of the file, so the poll must
     not hand it back what it is in the middle of replacing */
 let ticksInFlight = 0;
-let queuedTicks: Set<string> | undefined;
+/** the writes waiting to go, by the review they are of. Which review is
+    settled as a write is asked for, not as it goes: switching review while
+    one waits must not send one review's ticks to the other */
+const queuedTicks = new Map<string, TickEntry[]>();
 
 export const ticksAreInFlight = (): boolean => ticksInFlight > 0;
 
-const postTicks = async (): Promise<void> => {
-  const ticked = entriesOf(queuedTicks ?? new Set<string>());
-  queuedTicks = undefined;
-  const response = await fetch(ticksUrl(), {
+const postTicks = async (forReview: string): Promise<void> => {
+  const ticked = queuedTicks.get(forReview) ?? [];
+  queuedTicks.delete(forReview);
+  const response = await fetch(`/ticks?review=${encodeURIComponent(forReview)}`, {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-Review-Token": server?.token ?? "" },
     body: JSON.stringify({ ticked }),
@@ -278,10 +281,18 @@ const postTicks = async (): Promise<void> => {
     toast("ticks not saved — the review server isn't answering", "warn");
     return;
   }
-  lastFromServer = ticksSignature(ticked);
+  if (forReview === reviewId) {
+    lastFromServer = ticksSignature(ticked);
+  }
 };
 
-export const saveTicks = (ticked: Set<string>): void => {
+/** writes the ticks of `forReview` - the active review, unless said. A page
+    still showing a review that has just been switched away from (the next
+    one is loading) saves nothing: its ticks are not the new review's */
+export const saveTicks = (ticked: Set<string>, forReview: string = reviewId): void => {
+  if (forReview !== reviewId) {
+    return;
+  }
   current = ticked;
   if (server === undefined) {
     try {
@@ -293,11 +304,11 @@ export const saveTicks = (ticked: Set<string>): void => {
   }
   // ticking a whole group is one state change but many clicks are not, so the
   // writes are coalesced rather than one per checkbox
-  const first = queuedTicks === undefined;
-  queuedTicks = ticked;
+  const first = !queuedTicks.has(forReview);
+  queuedTicks.set(forReview, entriesOf(ticked));
   if (first) {
     ticksInFlight += 1;
-    setTimeout(postTicks, 250);
+    setTimeout(() => void postTicks(forReview), 250);
   }
 };
 

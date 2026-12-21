@@ -10,6 +10,7 @@ import {
   groups,
   images,
   meta,
+  reviewId,
   tickKeyOf,
   tickKeysOf,
 } from "../payload.ts";
@@ -81,13 +82,19 @@ export const App = ({ initialTicks }: AppProps) => {
   const loaded = useRef(false);
   const overlays = useContentsOverlays();
 
+  // the review this page is of: it is remounted for another, and until then
+  // what it holds is this one's, whichever review is loading
+  const ownReview = useRef(reviewId).current;
   useEffect(() => {
+    if (ownReview !== reviewId) {
+      return;
+    }
     // what a file changing on disk checks to know whether it had been read
     setCurrentTicks(ticked);
     // the first run is the state that was just read back, and writing it
     // straight out again would only race the poll with itself
     if (loaded.current) {
-      saveTicks(ticked);
+      saveTicks(ticked, ownReview);
     }
     loaded.current = true;
   }, [ticked]);

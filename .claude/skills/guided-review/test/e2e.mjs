@@ -2206,6 +2206,73 @@ const scenarioU = async () => {
 };
 
 
+/* ---- W: a PR's ticks are its own, across switches and stray ticks -------- */
+const scenarioW = async () => {
+  const S = "W";
+  const repo = join(ROOT, "repo-w");
+  rmSync(repo, { recursive: true, force: true });
+  sh(`${SKILL}/fixtures/localStack.sh ${repo}`, ROOT);
+  sh("git checkout -q api", repo);
+  const dir = fresh("stack-w");
+  writeFileSync(join(dir, "stack.json"), sh(`node ${SKILL}/resolveStack.ts --stack`, repo));
+  const filesOf = (base, head) =>
+    sh(`${SKILL}/changedFiles.sh pr ${base} ${head}`, repo).trim().split("\n").map((line) => line.split("\t"));
+  for (const [base, head] of [["main", "auth"], ["auth", "api"], ["api", "ui"]]) {
+    writeFileSync(join(dir, `${head}.groups.json`), JSON.stringify({ meta: { title: head }, groups: [{ title: head, items: filesOf(base, head).map(([status, path]) => ({ path, status: status.charAt(0) })) }] }));
+  }
+  const html = join(ROOT, "w.html");
+  sh(`node ${SKILL}/buildStack.ts --dir ${dir} --out ${html} --repo .`, repo);
+  const idOf = Object.fromEntries(shellOf(html).map((review) => [review.key, review.reviewId]));
+  const server = await serve(repo, html);
+  const ticksOf = async (key) =>
+    ((await (await fetch(`http://127.0.0.1:${server.port}/ticks?review=${encodeURIComponent(idOf[key])}`)).json()).ticked ?? []).map((entry) => (typeof entry === "string" ? entry : entry.key));
+  const { page, errors } = await open(server.port);
+  const step = (name) => page.locator(".stack-step", { has: page.locator(".stack-number", { hasText: new RegExp(`^${name}$`) }) });
+  const pillTicked = (name) => step(name).locator("input.tick").isChecked();
+
+  // every file of auth read, then a poll for auth still on its way back as
+  // the reader switches to api
+  await step("auth").locator("input.tick").click();
+  const authFiles = filesOf("main", "auth").map(([, path]) => path);
+  const saved = await until(async () => (await ticksOf("auth")).length === authFiles.length);
+  check(S, "(auth's files ticked from its pill)", saved === true, JSON.stringify(await ticksOf("auth")));
+  await page.route(
+    (url) => url.pathname === "/state" && url.searchParams.get("review") === idOf.auth,
+    async (route) => {
+      await sleep(1_500);
+      await route.continue().catch(() => undefined);
+    },
+  );
+  await sleep(2_200);
+  await step("api").locator("button.stack-pr").click();
+  await sleep(4_000);
+  await page.unroute(() => true);
+  const apiTicks = await ticksOf("api");
+  check(S, "a poll for the PR switched away from leaves the new PR's ticks alone", apiTicks.every((key) => !authFiles.includes(key)), JSON.stringify(apiTicks));
+  check(S, "...and its pill unticked", (await pillTicked("api")) === false);
+
+  // a ticks file holding a tick of a file the PR doesn't have (it left the
+  // PR, or a bug put it there) still reads as every file ticked
+  const uiFiles = filesOf("api", "ui").map(([, path]) => path);
+  // the page's token is kept beside the first review's store
+  const token = readFileSync(join(ROOT, idOf.auth, "token"), "utf8").trim();
+  await fetch(`http://127.0.0.1:${server.port}/ticks?review=${encodeURIComponent(idOf.ui)}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Review-Token": token },
+    body: JSON.stringify({ ticked: [...uiFiles, "src/not/in/this/pr.ts"] }),
+  });
+  await page.reload();
+  await page.waitForSelector(".row", { state: "attached" });
+  const siblingRead = await until(() => pillTicked("ui"), 10_000);
+  check(S, "a PR whose every file is ticked shows as read, whatever else its ticks hold", siblingRead === true);
+  await step("ui").locator("button.stack-pr").click();
+  const activeRead = await until(async () => (await page.locator(".stack-pr.is-current .stack-number").textContent())?.trim() === "ui" && (await pillTicked("ui")), 10_000);
+  check(S, "...and so does it when it is the one being read", activeRead === true);
+  check(S, "no page errors", errors.length === 0, errors.slice(0, 3).join(" | "));
+  await page.close();
+  server.stop();
+};
+
 /* ---- V: a PR amended outside the page, the PRs above it not rebased ------
    a stack served from its local branches follows them: an amend made in a
    terminal rebuilds the page, with no push - the amended PR shows what came
@@ -2320,7 +2387,7 @@ const scenarioV = async () => {
   server.stop();
 };
 
-const scenarios = { V: scenarioV, U: scenarioU, T: scenarioT, S: scenarioS, R: scenarioR, Q: scenarioQ, P: scenarioP, O: scenarioO, N: scenarioN, M: scenarioM, L: scenarioL, K: scenarioK, J: scenarioJ, I: scenarioI, H: scenarioH, G: scenarioG, A: scenarioA, B: scenarioB, C: scenarioC, D: scenarioD, E: scenarioE, F: scenarioF };
+const scenarios = { W: scenarioW, V: scenarioV, U: scenarioU, T: scenarioT, S: scenarioS, R: scenarioR, Q: scenarioQ, P: scenarioP, O: scenarioO, N: scenarioN, M: scenarioM, L: scenarioL, K: scenarioK, J: scenarioJ, I: scenarioI, H: scenarioH, G: scenarioG, A: scenarioA, B: scenarioB, C: scenarioC, D: scenarioD, E: scenarioE, F: scenarioF };
 try {
   browser = await chromium.launch();
 } catch (error) {

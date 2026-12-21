@@ -97,6 +97,7 @@ const pollState = async (): Promise<void> => {
   }
   // file-content sync only applies to the review the served checkout can edit
   const paths = activeReviewIsEditable() ? trackedPaths() : [];
+  const polledFor = reviewId;
   const response = await fetch(`/state${reviewQuery()}`, {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-Review-Token": server.token },
@@ -118,6 +119,11 @@ const pollState = async (): Promise<void> => {
   missedPolls = 0;
 
   const state = (await response.json()) as ServerState;
+  // the reader switched review while this was asked: its ticks and notes
+  // are the other review's, and taken here they would be saved as this one's
+  if (reviewId !== polledFor) {
+    return;
+  }
 
   // a tick made in another tab on this review; while this one has a write in
   // flight the file is the stale side, so leave it alone

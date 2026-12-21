@@ -7,7 +7,7 @@ import { restack } from "../heldActions.ts";
 import { staleStore } from "../heldSync.ts";
 import { pushesStore, pushLabel, pushTip, unpushedStore } from "../pushState.ts";
 import { liveEditors } from "../liveEditors.ts";
-import { activeReview, files, holds, server, shell, total } from "../payload.ts";
+import { activeReview, files, holds, server, shell, tickKeyOf, total } from "../payload.ts";
 import { type ReadingState } from "../readingState.ts";
 import { type ShellReview } from "../ReviewPayload.ts";
 import { switchReview } from "../reviewSwitch.ts";
@@ -164,8 +164,10 @@ export const StackBar = ({ state }: StackBarProps) => {
 
   const readCheckbox = (review: ShellReview) => {
     const isActiveReview = review.key === active.key;
+    // the files ticked, not the ticks: a tick of a file the review no longer
+    // has (it left the PR) is no part of reading it
     const [done, reviewTotal] =
-      isActiveReview ? [state.ticked.size, total] : (
+      isActiveReview ? [files.filter((file) => state.ticked.has(tickKeyOf(file))).length, total] : (
         [progress[review.key]?.ticked ?? 0, progress[review.key]?.total ?? 0]
       );
     const onToggle = (on: boolean) => {

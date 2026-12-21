@@ -5,7 +5,8 @@
    would: from the server when served, else localStorage. */
 
 import { server, shell } from "./payload.ts";
-import { type ReviewPayload, type ShellReview } from "./ReviewPayload.ts";
+import { type ReviewPayload, type ShellReview, tickKey } from "./ReviewPayload.ts";
+import { type TickEntry } from "./ticks.ts";
 import { makeStore } from "./stores.ts";
 
 export type StackProgress = { ticked: number; total: number };
@@ -15,23 +16,31 @@ export const stackProgressStore = makeStore<Record<string, StackProgress>>({});
 const hasBlock = (review: ShellReview): review is ShellReview & { block: string } =>
   review.block !== undefined;
 
-const pathsOf = (block: string): string[] => {
+/** what each of a review's rows is ticked as - its file, and for a review
+    read commit by commit, the commit it is read in */
+const tickKeysIn = (block: string): string[] => {
   const element = document.getElementById(block);
   if (element === null) {
     return [];
   }
   const parsed = JSON.parse(element.textContent ?? "{}") as ReviewPayload;
-  return parsed.groups.flatMap((group) => group.items.map((item) => item.path));
+  return parsed.groups.flatMap((group) => group.items.map((item) => tickKey(item.path, group.commit)));
 };
 
-const tickedCountOf = async (review: ShellReview & { block: string }): Promise<number> => {
+/** the keys a ticks file holds, either shape */
+const keysOf = (entries: TickEntry[]): string[] => entries.map((entry) => (typeof entry === "string" ? entry : entry.key));
+
+/** how many of the review's rows are ticked - not how many ticks it holds:
+    a tick of a file no longer in the review is no part of reading it */
+const tickedCountOf = async (review: ShellReview & { block: string }, rows: Set<string>): Promise<number> => {
   if (review.reviewId === undefined) {
     return 0;
   }
+  const count = (entries: TickEntry[]): number => new Set(keysOf(entries).filter((key) => rows.has(key))).size;
   if (server === undefined) {
     try {
       const stored = localStorage.getItem(`guidedReviewTicks:${review.reviewId}`);
-      return stored === null ? 0 : (JSON.parse(stored) as string[]).length;
+      return stored === null ? 0 : count(JSON.parse(stored) as TickEntry[]);
     } catch {
       return 0;
     }
@@ -42,16 +51,16 @@ const tickedCountOf = async (review: ShellReview & { block: string }): Promise<n
   if (response?.ok !== true) {
     return 0;
   }
-  const body = (await response.json()) as { ticked: string[] };
-  return body.ticked.length;
+  const body = (await response.json()) as { ticked: TickEntry[] };
+  return count(body.ticked);
 };
 
 export const loadStackProgress = async (): Promise<void> => {
   const entries = await Promise.all(
     shell.reviews.filter(hasBlock).map(async (review) => {
-      const total = pathsOf(review.block).length;
-      const ticked = await tickedCountOf(review);
-      return [review.key, { ticked, total }] as const;
+      const rows = new Set(tickKeysIn(review.block));
+      const ticked = await tickedCountOf(review, rows);
+      return [review.key, { ticked, total: rows.size }] as const;
     }),
   );
   stackProgressStore.set(Object.fromEntries(entries));
@@ -67,7 +76,7 @@ export const setSiblingTicked = async (
   if (review.reviewId === undefined) {
     return;
   }
-  const paths = pathsOf(review.block);
+  const paths = [...new Set(tickKeysIn(review.block))];
   const ticked = on ? paths : [];
 
   // optimistic: the fetch/write below can take a moment, and the checkbox

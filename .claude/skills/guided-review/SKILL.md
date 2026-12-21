@@ -1438,7 +1438,13 @@ diffs stay in `ui-monospace`.
 - Each row: a checkbox keyed by path — persisted to `<store>/ticks.json` when
   served and to `localStorage` (keyed by review id) when not, loaded before the
   first render either way, coalesced so ticking a group is one write, and
-  re-read from the poll so a second tab agrees — a status chip, the path as a copy-to-clipboard button (plus a "GitHub ↗" link when
+  re-read from the poll so a second tab agrees. Ticks always go to the review
+  they were made in. A write is addressed when it is asked for, not when it
+  is sent. A page still showing the review being switched away from saves
+  nothing, and a poll answered after a switch is dropped, so one PR's ticks
+  never land in another's. A PR reads as read (its pill's checkbox) when
+  every one of its rows is ticked: ticks of files no longer in it don't
+  count — a status chip, the path as a copy-to-clipboard button (plus a "GitHub ↗" link when
   `--github` was passed), its `+N −M`, and a caret. **Ticking a file folds it
   away** (unticking opens it again), so the page collapses towards the bare
   reading order as it is read, and a reload comes back folded exactly where
