@@ -1358,7 +1358,11 @@ diffs stay in `ui-monospace`.
   head. A toggle at the far end of the toolbar was too far from the thing it
   opened - closed, the sidebar leaves nothing else behind to say it exists.
 - **A stack bar above the header row**, only when the shell knows a 2+-entry
-  stack: every PR of the chain in order, the active review highlighted, and -
+  stack: every PR of the chain in order, each named by its number and its
+  **branch** (`src/prName.ts`) - not its title, which is usually one of its
+  commits' messages, and for a layer nobody has pushed is its newest
+  commit's subject; the forge's PR title is on hover. A PR read in path
+  order is titled by its branch too. The active review is highlighted, and -
   when the build made one - an **all** button at the end, which reads every
   PR at once (see "Stacks, on the forge or only local"). It is not a step of
   the chain and sits outside its arrows, and it is a button rather than a

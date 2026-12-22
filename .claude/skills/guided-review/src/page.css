@@ -2507,10 +2507,13 @@ a.also-place:hover { text-decoration: underline; }
 }
 
 .stack-title {
-  max-width: 22ch;
+  max-width: 30ch;
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+/* a PR is named by its branch, as git names it */
+.stack-branch { font-family: var(--mono); font-size: 0.9em; }
 
 .stack-forge { font-size: 1rem; color: var(--ink-faint); }
 

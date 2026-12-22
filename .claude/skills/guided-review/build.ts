@@ -275,7 +275,7 @@ const shellFor = (
           maxSideLines: options.maxSideLines,
           maxImages: options.maxImages,
         },
-        pathOrderOf(repo, entry.title, layer.base, layer.head),
+        pathOrderOf(repo, entry.head, layer.base, layer.head),
         `img-${entry.key}`,
       );
       siblingBlocks.push(jsonBlock(reviewBlockId(entry.key), collected.payload), ...collected.imageBlocks);

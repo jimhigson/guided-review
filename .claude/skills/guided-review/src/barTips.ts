@@ -4,6 +4,7 @@
    index), and for the served bar's own stops from what the server listed */
 
 import { holds, shell, stats, stops } from "./payload.ts";
+import { forgeTitle, prHeading } from "./prName.ts";
 import { type ReviewCommit, type ShellReview, heldKey, isHeldKey, sideKey } from "./ReviewPayload.ts";
 
 const count = (n: number, word: string): string => `${n} ${word}${n === 1 ? "" : "s"}`;
@@ -24,16 +25,17 @@ const filesOf = (at: number): number => {
   return filesPerCommit.get(at) ?? 0;
 };
 
-/** a PR of the stack: its name, its place, and its size */
+/** a PR of the stack: its branch, its title on the forge, its place, and its size */
 export const prTip = (review: ShellReview, place?: string): string => {
   const { size } = review;
+  const title = forgeTitle(review);
   return [
-    review.title === review.label ? review.label : `${review.label}: ${review.title}`,
+    prHeading(review),
+    title === undefined ? undefined : `“${title}”`,
     place,
     size === undefined ? undefined : (
       `${count(size.commits, "commit")} · ${count(size.files, "file")} · ${lines(size.added, size.removed)}`
     ),
-    review.head === undefined || review.head === review.label ? undefined : `branch ${review.head}`,
   ]
     .filter((line) => line !== undefined)
     .join("\n");

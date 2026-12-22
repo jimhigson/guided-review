@@ -1,4 +1,5 @@
 import { alsoEditedIn, goToPlace, placeHref } from "../alsoEditedIn.ts";
+import { prHeading } from "../prName.ts";
 import { type EditCommit, type ShellReview } from "../ReviewPayload.ts";
 
 /** a link to the file in another PR or commit - plain text where the page
@@ -15,7 +16,7 @@ const PlaceLink = ({
   children: string;
 }) => {
   const title =
-    commit === undefined ? `${review.label}: ${review.title}` : `${commit.short} ${commit.subject} — ${review.label}`;
+    commit === undefined ? prHeading(review) : `${commit.short} ${commit.subject} — ${prHeading(review)}`;
   if (review.block === undefined) {
     return (
       <span class="also-place" title={`${title} — not reviewed in this page`}>

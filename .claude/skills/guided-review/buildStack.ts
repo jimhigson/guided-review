@@ -356,7 +356,7 @@ const main = async (): Promise<void> => {
     const authored =
       ordered ?
         (JSON.parse(readFileSync(groupsPath, "utf8")) as AuthoredGroups)
-      : pathOrderOf(repo, entry.title, base, headRefOf(entry));
+      : pathOrderOf(repo, entry.head, base, headRefOf(entry));
     authoredLayers.push({
       entry,
       authored,

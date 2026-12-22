@@ -7,6 +7,7 @@ import { restack } from "../heldActions.ts";
 import { staleStore } from "../heldSync.ts";
 import { pushesStore, pushLabel, pushTip, unpushedStore } from "../pushState.ts";
 import { rebuildProgressStore } from "../rebuildProgress.ts";
+import { prName } from "../prName.ts";
 import { liveEditors } from "../liveEditors.ts";
 import { activeReview, files, holds, server, shell, tickKeyOf, total } from "../payload.ts";
 import { type ReadingState } from "../readingState.ts";
@@ -194,7 +195,7 @@ export const StackBar = ({ state }: StackBarProps) => {
           type="checkbox"
           checked={reviewTotal > 0 && done === reviewTotal}
           indeterminate={done > 0 && done < reviewTotal}
-          aria-label={`Tick every file in ${review.title}`}
+          aria-label={`Tick every file in ${prName(review)}`}
           onChange={(event) => onToggle(event.currentTarget.checked)}
         />
       </label>
@@ -276,11 +277,11 @@ export const StackBar = ({ state }: StackBarProps) => {
               {readCheckbox(review)}
               <span class="stack-pr in-pill is-current" title={prTip(review, `PR ${index + 1}/${layers.length}`)} aria-current="page">
                 <span class="stack-number">{review.label}</span>
-                <span class="stack-title">{review.title}</span>
+                {prName(review) !== review.label && <span class="stack-title stack-branch">{prName(review)}</span>}
                 <CommentBubble count={commentsOf(review)} where="this PR" onlyOpen />
                 {labelsOf(review, index)}
               </span>
-              <PrMenu branch={review.head} title={review.title} />
+              <PrMenu branch={review.head} title={prName(review)} />
             </span>
           : review.block !== undefined ?
             <span class="stack-pr-pill">
@@ -292,11 +293,11 @@ export const StackBar = ({ state }: StackBarProps) => {
                 onClick={() => switchReview(review.key)}
               >
                 <span class="stack-number">{review.label}</span>
-                <span class="stack-title">{review.title}</span>
+                {prName(review) !== review.label && <span class="stack-title stack-branch">{prName(review)}</span>}
                 <CommentBubble count={commentsOf(review)} where="this PR" onlyOpen />
                 {labelsOf(review, index)}
               </button>
-              <PrMenu branch={review.head} title={review.title} />
+              <PrMenu branch={review.head} title={prName(review)} />
             </span>
           : // a layer of a local stack has no forge page to link to, so it
             // stands as plain text rather than a link back to this page
@@ -304,7 +305,7 @@ export const StackBar = ({ state }: StackBarProps) => {
               const inside = (
                 <>
                   <span class="stack-number">{review.label}</span>
-                  <span class="stack-title">{review.title}</span>
+                  {prName(review) !== review.label && <span class="stack-title stack-branch">{prName(review)}</span>}
                   {review.awaitingContribution === true && (
                     <span class="stack-awaiting">awaiting review</span>
                   )}
@@ -333,7 +334,7 @@ export const StackBar = ({ state }: StackBarProps) => {
               return (
                 <>
                   {entry}
-                  <PrMenu branch={review.head} title={review.title} />
+                  <PrMenu branch={review.head} title={prName(review)} />
                 </>
               );
             })()

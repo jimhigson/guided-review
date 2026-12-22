@@ -2531,7 +2531,72 @@ const scenarioX = async () => {
   server.stop();
 };
 
-const scenarios = { X: scenarioX, W: scenarioW, V: scenarioV, U: scenarioU, T: scenarioT, S: scenarioS, R: scenarioR, Q: scenarioQ, P: scenarioP, O: scenarioO, N: scenarioN, M: scenarioM, L: scenarioL, K: scenarioK, J: scenarioJ, I: scenarioI, H: scenarioH, G: scenarioG, A: scenarioA, B: scenarioB, C: scenarioC, D: scenarioD, E: scenarioE, F: scenarioF };
+/* ---- Y: a stack's PRs are named by their branches -----------------------
+   a PR's title is usually one of its commits' messages, and a layer nobody
+   has pushed is given its newest commit's subject for one: the stack bar
+   names each PR by its branch instead, with the forge's title on hover, and
+   a PR read in path order is titled by its branch too */
+const scenarioY = async () => {
+  const S = "Y";
+  const repo = fresh("repo-y");
+  gitInit(repo);
+  const commit = (files, message) => {
+    write(repo, files);
+    sh(`git add -A && git commit -qm '${message}'`, repo);
+  };
+  commit({ "README.md": "y\n" }, "trunk");
+  sh("git checkout -qb sign-in-tokens", repo);
+  commit({ "a.ts": "export const a = 1;\n" }, "feat: tokens are signed");
+  sh("git checkout -qb serve-routes", repo);
+  commit({ "b.ts": "export const b = 1;\n" }, "feat: routes check the token");
+  sh("git checkout -qb login-form", repo);
+  commit({ "c/d.ts": "export const d = 1;\n" }, "feat: a login form");
+  sh("git checkout -q main", repo);
+
+  const dir = fresh("stack-y");
+  // as resolveStack.ts writes them: a PR has its number and forge title; a
+  // layer with no PR is labelled by its branch and titled by its newest commit
+  const entries = [
+    { key: "1", label: "#1", number: 1, title: "feat: tokens are signed", url: "https://example.invalid/pull/1", base: "main", head: "sign-in-tokens" },
+    { key: "serve-routes", label: "serve-routes", title: "feat: routes check the token", url: "", base: "sign-in-tokens", head: "serve-routes" },
+    { key: "3", label: "#3", number: 3, title: "feat: a login form", url: "https://example.invalid/pull/3", base: "serve-routes", head: "login-form" },
+  ];
+  writeFileSync(join(dir, "stack.json"), JSON.stringify({ current: "1", entries }));
+  const groups = (title, path) => JSON.stringify({ meta: { title }, groups: [{ title, items: [{ path, status: "A", note: "here" }] }] });
+  writeFileSync(join(dir, "1.groups.json"), groups("Signing", "a.ts"));
+  writeFileSync(join(dir, "serve-routes.groups.json"), groups("Routes", "b.ts"));
+  const html = join(ROOT, "y.html");
+  sh(`node ${SKILL}/buildStack.ts --dir ${dir} --out ${html} --repo .`, repo);
+  const server = await serve(repo, html);
+  const { page, errors } = await open(server.port);
+
+  const pills = await page.locator(".stack-step .stack-pr").evaluateAll((nodes) =>
+    nodes.map((node) => [node.querySelector(".stack-number")?.textContent.trim(), node.querySelector(".stack-title")?.textContent.trim() ?? null]),
+  );
+  check(
+    S,
+    "a PR of a stack is named by its branch, not its title",
+    JSON.stringify(pills) === JSON.stringify([["#1", "sign-in-tokens"], ["serve-routes", null], ["#3", "login-form"]]),
+    JSON.stringify(pills),
+  );
+  const bar = await page.locator(".stack-bar").innerText();
+  check(S, "...and no commit's message is shown for one", !bar.includes("feat:"), bar.replace(/\s+/g, " "));
+  const tipOf = (label) => page.locator(".stack-step", { has: page.locator(".stack-number", { hasText: new RegExp(`^${label}$`) }) }).locator(".stack-pr").getAttribute("title");
+  const pushedTip = await tipOf("#1");
+  check(S, "...with its title on the forge on hover", pushedTip?.startsWith("#1 sign-in-tokens\n“feat: tokens are signed”") === true, pushedTip);
+  const localTip = await tipOf("serve-routes");
+  check(S, "...and a PR with none says no commit's message in its place", localTip?.startsWith("serve-routes") === true && !localTip.includes("feat:"), localTip);
+
+  await page.goto(`http://127.0.0.1:${server.port}/?review=3`);
+  await page.waitForSelector(".row", { state: "attached" });
+  const heading = (await page.locator("h1").first().textContent())?.trim();
+  check(S, "a PR read in path order is titled by its branch", heading === "login-form", heading);
+  check(S, "no page errors", errors.length === 0, errors.slice(0, 3).join(" | "));
+  await page.close();
+  server.stop();
+};
+
+const scenarios = { Y: scenarioY, X: scenarioX, W: scenarioW, V: scenarioV, U: scenarioU, T: scenarioT, S: scenarioS, R: scenarioR, Q: scenarioQ, P: scenarioP, O: scenarioO, N: scenarioN, M: scenarioM, L: scenarioL, K: scenarioK, J: scenarioJ, I: scenarioI, H: scenarioH, G: scenarioG, A: scenarioA, B: scenarioB, C: scenarioC, D: scenarioD, E: scenarioE, F: scenarioF };
 try {
   browser = await chromium.launch();
 } catch (error) {

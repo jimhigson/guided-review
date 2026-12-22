@@ -786,6 +786,9 @@ export const authoredGroups = (authored: AuthoredGroups): ReviewGroup[] => {
  * like any other, never sent off to the forge, which a PR that has never
  * been pushed doesn't even have
  */
+/** (titled by the caller with the PR's branch: a title would be a commit
+    subject for a layer nobody has pushed, and the branch is what a PR of a
+    stack is called in the page - see src/prName.ts) */
 export const pathOrderOf = (repo: string, title: string, base: string, head: string): AuthoredGroups => ({
   meta: {
     title,
