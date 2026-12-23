@@ -25,9 +25,9 @@ import {
 import { type ImageRow, type ReviewFile } from "../ReviewPayload.ts";
 import { registerRow, unregisterRow } from "../rowNodes.ts";
 import { payloadVersionStore, useStore } from "../stores.ts";
-import { countOfFile } from "../commentCounts.ts";
+import { threadsOfFile } from "../commentCounts.ts";
 import { AlsoEditedIn } from "./AlsoEditedIn.tsx";
-import { CommentBubble } from "./CommentBubble.tsx";
+import { CommentBubbles } from "./CommentBubble.tsx";
 import { GithubThread } from "./GithubThread.tsx";
 import { MonacoDiff } from "./MonacoDiff.tsx";
 import { PathLabel } from "./PathLabel.tsx";
@@ -84,10 +84,8 @@ export const Row = ({
   // survives the file being ticked away and reopened
   const [mounted, setMounted] = useState(false);
   const notes = useStore(notesStore)[file.path] ?? [];
-  const prThreads = (useStore(githubStore)?.threads ?? []).filter(
-    (thread) => thread.path === file.path,
-  );
-  const openThreads = prThreads.filter((thread) => !thread.resolved).length;
+  const github = useStore(githubStore);
+  const prThreads = (github?.threads ?? []).filter((thread) => thread.path === file.path);
   // the diff can hold a thread on a line of the changed side; one about a line
   // the change removed, or left behind by a push, has nowhere to go there
   const strandedThreads = threadsOffLine(prThreads, file.path);
@@ -233,20 +231,9 @@ export const Row = ({
         >
           {editor.label} ↗
         </a>
-        {/* a ticked file folds to its heading: the bubble says its notes are
-            still there, and whether any wait on an answer */}
-        <CommentBubble count={countOfFile(notes, undefined, file.path)} where="this file" />
-        {prThreads.length > 0 && (
-          <span
-            class={`note-count gh-count ${openThreads === 0 ? "all-resolved" : ""}`}
-            title={
-              `${prThreads.length} GitHub thread(s) on this file` +
-              (openThreads === prThreads.length ? "" : `, ${openThreads} unresolved`)
-            }
-          >
-            {openThreads === 0 ? prThreads.length : openThreads}
-          </span>
-        )}
+        {/* a ticked file folds to its heading: its bubbles say its notes and
+            PR threads are still there, and whose turn each is */}
+        <CommentBubbles threads={threadsOfFile(notes, github, file.path)} where="this file" />
         <button
           type="button"
           class="caret"

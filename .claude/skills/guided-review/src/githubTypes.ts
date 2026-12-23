@@ -42,6 +42,9 @@ export type GithubReview = {
   state: string;
   /** when this was last read from the forge */
   fetchedAt: string;
+  /** who read it: the reader, on the forge - whose turn a thread is, by who
+      spoke last in it. Absent from a read made before this was asked */
+  viewer?: string;
   threads: GithubThread[];
   /** the PR's own conversation, tied to no line */
   conversation: GithubComment[];

@@ -5,11 +5,11 @@ import { activeReview, commits, holds, selectedCommit, shell, stops } from "../p
 import { heldKey, isHeldKey, stagedRef, uncommittedRef, workingRef } from "../ReviewPayload.ts";
 import { selectCommitAndRemount } from "../reviewSwitch.ts";
 import { checkoutStore } from "../checkoutSync.ts";
-import { countOfCommit } from "../commentCounts.ts";
+import { threadsOfCommit } from "../commentCounts.ts";
 import { isNotRebased, staleStore } from "../heldSync.ts";
 import { notesStore } from "../notes.ts";
 import { useStore } from "../stores.ts";
-import { CommentBubble } from "./CommentBubble.tsx";
+import { CommentBubbles } from "./CommentBubble.tsx";
 import { keepCurrentInView } from "./barScroll.ts";
 
 /**
@@ -72,8 +72,8 @@ export const CommitBar = () => {
             {commit.short}
           </span>
           {!local(commit.sha) && <span class="commit-subject">{commit.subject}</span>}
-          {/* notes written reading this commit that still wait on an answer */}
-          <CommentBubble count={countOfCommit(notes, commit.sha)} where="this commit" onlyOpen />
+          {/* the notes written reading this commit, by whose turn each is */}
+          <CommentBubbles threads={threadsOfCommit(notes, commit.sha)} where="this commit" />
           {!local(commit.sha) && isNotRebased(stale, branchOf(commit.sha)) && (
             <span
               class="commit-not-rebased"

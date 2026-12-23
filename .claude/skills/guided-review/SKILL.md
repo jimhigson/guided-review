@@ -1395,11 +1395,10 @@ diffs stay in `ui-monospace`.
   (`unpushed()` and `pushes()` in `serve.ts`, which rerun git only when a
   branch or remote-tracking ref moves). A push clears the label without a
   rebuild. A lone PR, with no stack bar, shows it beside the header's
-  title. A PR or commit with a comment still waiting on an answer
-  (a note whose last word is the reviewer's, or an unresolved forge thread)
-  shows a **speech bubble** on its pill. The other PRs' notes are fetched
-  every 15s (`commentCounts.ts`), and a commit's are the notes written while
-  reading it (their first message's `commit`).
+  title. A PR or commit with comments shows **speech bubbles** on its pill,
+  as a file does (see "Comments stay in sight"). The other PRs' notes are
+  fetched every 15s (`commentCounts.ts`), and a commit's are the notes
+  written while reading it (their first message's `commit`).
   The bar lives inside `header.top`, so the measured `--header-height` — and
   everything sticky under it — already accounts for it.
 - **A contents sidebar**, sticky beside the reading order: every group and
@@ -1412,11 +1411,23 @@ diffs stay in `ui-monospace`.
   being read highlighted, suppressed for a second after a click so an explicit
   jump isn't overruled by the rows it travelled past. Under 60rem it becomes
   an overlay that starts closed and closes again once used. **Comments stay in
-  sight**: a file with notes or forge threads carries a speech bubble, hollow
-  while one waits on an answer and filled once all are answered, and it keeps
-  the bubble on its pill once ticked. A folded chapter (or directory) carries
-  the bubble for its files, as does a folded chapter in the reading order
-  (`CommentBubble`). A ticked file marked changed since ticked keeps its pill,
+  sight**: a file with notes or forge threads carries speech bubbles, one
+  for each state any of its threads is in, most pressing first, each with
+  its count:
+  - **red, filled - waiting for you**: the agent wrote to the reader and
+    hasn't been answered (a review finding of its own, or a question,
+    `asking`), or a forge thread someone else spoke last on;
+  - **yellow, filled - you spoke last**: a note whose last word is the
+    reviewer's, or a forge thread the reader spoke last on (the forge read
+    records who the reader is, `viewer`, for this);
+  - **grey, hollow - resolved**: the agent answered what the reader asked,
+    or the forge thread is resolved.
+  Hovering a bubble lists its comments, each as file, line and first line.
+  The file keeps its bubbles on its pill once ticked, and its row in the
+  reading order shows the same (notes and forge threads alike). A folded
+  chapter (or directory) carries them for its files, as does a folded
+  chapter in the reading order, a commit's pill and a PR's. One component
+  draws every one (`CommentBubbles`), from one model (`commentCounts.ts`). A ticked file marked changed since ticked keeps its pill,
   outlined in the accent.
 - **The split between the two is draggable**, from `react-resizable-panels`
   (a react library, reached through `preact/compat` — `resolve.alias` in

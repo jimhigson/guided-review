@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 
 import { prTip } from "../barTips.ts";
 import { checkoutStore, reloadForOwnChange } from "../checkoutSync.ts";
-import { type CommentCount, noComments, useReviewComments, useSiblingComments } from "../commentCounts.ts";
+import { type CommentThread, useReviewComments, useSiblingComments } from "../commentCounts.ts";
 import { restack } from "../heldActions.ts";
 import { staleStore } from "../heldSync.ts";
 import { pushesStore, pushLabel, pushTip, unpushedStore } from "../pushState.ts";
@@ -16,7 +16,7 @@ import { switchReview } from "../reviewSwitch.ts";
 import { loadStackProgress, setSiblingTicked, stackProgressStore } from "../stackProgress.ts";
 import { keepCurrentInView } from "./barScroll.ts";
 import { toast, useStore } from "../stores.ts";
-import { CommentBubble } from "./CommentBubble.tsx";
+import { CommentBubbles } from "./CommentBubble.tsx";
 
 /** checks the PR's branch out in the served checkout (`gh stack checkout`),
     then reloads - which review the checkout can edit is settled as the page
@@ -144,11 +144,11 @@ export const StackBar = ({ state }: StackBarProps) => {
   const pushes = useStore(pushesStore);
   const rebuilding = useStore(rebuildProgressStore);
   const bar = useRef<HTMLElement>(null);
-  // a PR with comments still waiting on an answer says so on its pill
+  // a PR with comments says so on its pill, and whose turn they are
   const ownComments = useReviewComments();
   const siblingComments = useSiblingComments(activeReview.key);
-  const commentsOf = (review: ShellReview): CommentCount =>
-    review.key === activeReview.key ? ownComments : (siblingComments[review.key] ?? noComments);
+  const commentsOf = (review: ShellReview): CommentThread[] =>
+    review.key === activeReview.key ? ownComments : (siblingComments[review.key] ?? []);
 
   useEffect(() => {
     loadStackProgress();
@@ -278,7 +278,7 @@ export const StackBar = ({ state }: StackBarProps) => {
               <span class="stack-pr in-pill is-current" title={prTip(review, `PR ${index + 1}/${layers.length}`)} aria-current="page">
                 <span class="stack-number">{review.label}</span>
                 {prName(review) !== review.label && <span class="stack-title stack-branch">{prName(review)}</span>}
-                <CommentBubble count={commentsOf(review)} where="this PR" onlyOpen />
+                <CommentBubbles threads={commentsOf(review)} where="this PR" />
                 {labelsOf(review, index)}
               </span>
               <PrMenu branch={review.head} title={prName(review)} />
@@ -294,7 +294,7 @@ export const StackBar = ({ state }: StackBarProps) => {
               >
                 <span class="stack-number">{review.label}</span>
                 {prName(review) !== review.label && <span class="stack-title stack-branch">{prName(review)}</span>}
-                <CommentBubble count={commentsOf(review)} where="this PR" onlyOpen />
+                <CommentBubbles threads={commentsOf(review)} where="this PR" />
                 {labelsOf(review, index)}
               </button>
               <PrMenu branch={review.head} title={prName(review)} />

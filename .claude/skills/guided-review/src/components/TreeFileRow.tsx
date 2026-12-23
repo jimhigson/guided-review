@@ -1,5 +1,5 @@
 import { isImagePath } from "../imagePaths.ts";
-import { countOfFile } from "../commentCounts.ts";
+import { threadsOfFile } from "../commentCounts.ts";
 import { githubStore } from "../github.ts";
 import { type Note } from "../notes.ts";
 import { basename, dirname } from "../paths.ts";
@@ -9,7 +9,7 @@ import { type ReadingState } from "../readingState.ts";
 import { type ReviewFile } from "../ReviewPayload.ts";
 import { useStore } from "../stores.ts";
 import { changedSinceRead } from "../ticks.ts";
-import { CommentBubble } from "./CommentBubble.tsx";
+import { CommentBubbles } from "./CommentBubble.tsx";
 import { FileStatusChip } from "./FileStatusChip.tsx";
 import { TruncatedPathLabel } from "./PathLabel.tsx";
 
@@ -93,11 +93,10 @@ export const TreeFileRow = ({ file, state, notes, showDir, item }: TreeFileRowPr
           {label}
         </a>
       }
-      {/* outlined while any thread waits on an answer, filled once all have
-          one - kept on a ticked file's pill too, since a reply landing there
-          is exactly what's worth noticing. The PR's own threads on the file
-          count as well as the page's notes */}
-      <CommentBubble count={countOfFile(notes, github, file.path)} where="this file" />
+      {/* whose turn each thread is - kept on a ticked file's pill too, since
+          a reply landing there is exactly what's worth noticing. The PR's own
+          threads on the file count as well as the page's notes */}
+      <CommentBubbles threads={threadsOfFile(notes, github, file.path)} where="this file" />
     </li>
   );
 };

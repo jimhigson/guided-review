@@ -9,14 +9,14 @@ import { useTree } from "@headless-tree/react";
 import { type ComponentChildren, type VNode } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 
-import { addCounts, countOfFile, noComments } from "../commentCounts.ts";
+import { threadsOfFiles } from "../commentCounts.ts";
 import { githubStore } from "../github.ts";
 import { notesStore } from "../notes.ts";
 import { files as reviewFiles, tickKeyOf } from "../payload.ts";
 import { type ReadingState } from "../readingState.ts";
 import { type ReviewFile } from "../ReviewPayload.ts";
 import { payloadVersionStore, useStore } from "../stores.ts";
-import { CommentBubble } from "./CommentBubble.tsx";
+import { CommentBubbles } from "./CommentBubble.tsx";
 import { TreeFileRow } from "./TreeFileRow.tsx";
 
 /** a folder's heading: its own markup, inside the element the tree item is */
@@ -341,11 +341,8 @@ export const ContentsTree = ({ state, nodes, label, as: Container, rootClass }: 
         )}
         {/* folded, its files' bubbles are out of sight - so it carries them */}
         {!open && (
-          <CommentBubble
-            count={[...new Set(node.files.map((file) => file.path))].reduce(
-              (sum, path) => addCounts(sum, countOfFile(notes[path] ?? [], github, path)),
-              noComments,
-            )}
+          <CommentBubbles
+            threads={threadsOfFiles(notes, github, node.files.map((file) => file.path))}
             where={node.name}
           />
         )}

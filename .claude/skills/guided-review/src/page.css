@@ -772,12 +772,22 @@ ul.fs-dir-children {
   line-height: 1.4;
 }
 
-/* a file's notes in the contents: the bubble is hollow while the agent
-   still owes a reply, and fills once it has answered */
+/* comments out of sight, a bubble for each state any of them is in (see
+   commentCounts.ts): red and filled waiting for the reader, yellow and filled
+   where the reader spoke last, grey and hollow once resolved */
+.note-bubbles {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+
 .note-bubble {
   display: inline-flex;
   align-items: center;
   gap: 0.2rem;
+  border: 1px solid transparent;
+  border-radius: 3px;
 }
 
 .note-bubble::before {
@@ -786,8 +796,18 @@ ul.fs-dir-children {
   font-size: 0.9em;
 }
 
-.note-bubble.is-waiting::before { content: "\f268"; } /* bi-chat */
-.note-bubble.is-answered::before { content: "\f24b"; } /* bi-chat-fill */
+.note-bubble.is-for-you::before,
+.note-bubble.is-from-you::before { content: "\f24b"; } /* bi-chat-fill */
+.note-bubble.is-resolved::before { content: "\f268"; } /* bi-chat */
+
+/* the tints are translucent: laid over the page's own ground, so a bubble
+   reads the same on a highlighted row or inside a PR's coloured pill */
+.note-bubble.is-for-you { color: var(--del); background: linear-gradient(var(--del-bg), var(--del-bg)), var(--paper); border-color: var(--del); }
+.note-bubble.is-from-you { color: var(--mod); background: linear-gradient(var(--mod-bg), var(--mod-bg)), var(--paper); border-color: var(--mod); }
+.note-bubble.is-resolved { color: var(--ink-faint); background: var(--paper); border-color: var(--rule); font-weight: 400; }
+
+/* in a PR's pill, the size of the pill's other labels */
+.stack-pr-pill .note-bubble { font-size: 0.75rem; line-height: 1.3; }
 
 /* native checkboxes paint their own OS chrome that isn't reachable through
    the border/outline properties at all - appearance:none drops it, redrawn
@@ -2289,15 +2309,6 @@ h2.band .commit-sha {
 .gh-stranded { margin-top: 0.4rem; }
 .gh-stranded .gh-thread { margin-left: 0; margin-right: 0; }
 
-.note-count.gh-count { color: var(--pr); background: var(--pr-bg); border: 1px solid var(--pr-edge); }
-
-/* nothing left open on this file - the count is only there to say the
-   conversation happened */
-.note-count.gh-count.all-resolved {
-  color: var(--ink-faint);
-  background: none;
-  border-color: var(--rule);
-}
 
 /* the PR's own conversation, above the reading order it is about */
 .pr-talk { border: 1px solid var(--rule); background: var(--card); }

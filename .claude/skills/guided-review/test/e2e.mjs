@@ -314,13 +314,13 @@ const scenarioA = async () => {
       body: JSON.stringify(body),
     });
   await post("/notes", { "y.ts": [{ line: 1, messages: [{ from: "reviewer", text: "why move it?" }] }] });
-  const waiting = await until(() => page.locator(".tree-file .note-bubble.is-waiting").count());
-  check(S, "a note waiting on the agent: outline bubble", waiting === 1);
+  const waiting = await until(() => page.locator(".tree-file .note-bubble.is-from-you").count());
+  check(S, "a note the reviewer spoke last on: yellow bubble", waiting === 1);
   await post("/notes", {
     "y.ts": [{ line: 1, messages: [{ from: "reviewer", text: "why move it?" }, { from: "agent", text: "to share it" }] }],
   });
-  const answered = await until(() => page.locator(".tree-file .note-bubble.is-answered").count());
-  check(S, "the agent answered: filled bubble", answered === 1);
+  const answered = await until(() => page.locator(".tree-file .note-bubble.is-resolved").count());
+  check(S, "the agent answered: grey, resolved bubble", answered === 1);
   check(S, "the note shows in the diff", (await page.locator('.row[data-path="y.ts"] .note-zone').count()) >= 1);
 
   sh("git stash -q -u -m harness2 && git checkout -q main", repo);
@@ -2077,15 +2077,15 @@ const scenarioT = async () => {
   // on the chapter instead
   await row("b.ts").locator("input.tick").check();
   const sideChapter = page.locator(".tree-group", { hasText: "Edits" }).locator(".tree-group-head");
-  const chapterBubble = await until(() => sideChapter.locator(".note-bubble.is-waiting").count());
+  const chapterBubble = await until(() => sideChapter.locator(".note-bubble.is-from-you").count());
   check(S, "a chapter read to the end folds in the sidebar, showing its files' comments as a bubble", chapterBubble === 1);
   check(S, "...and the chapter without comments shows none", (await page.locator(".tree-group", { hasText: "More" }).locator(".tree-group-head .note-bubble").count()) === 0);
   await sideChapter.locator(".caret").click();
   await sleep(300);
   check(S, "unfolded, the chapter carries no bubble of its own", (await sideChapter.locator(".note-bubble").count()) === 0);
-  check(S, "...and the ticked file's pill shows it", (await page.locator(".tree-file.is-ticked .note-bubble.is-waiting").count()) === 1);
+  check(S, "...and the ticked file's pill shows it", (await page.locator(".tree-file.is-ticked .note-bubble.is-from-you").count()) === 1);
   check(S, "...as does its folded row", (await row("b.ts").locator(".row-head .note-bubble").count()) === 1);
-  const commitBubble = await until(() => page.locator(".commit-bar .commit-step", { hasText: "first: a and b" }).locator(".note-bubble.is-waiting").count());
+  const commitBubble = await until(() => page.locator(".commit-bar .commit-step", { hasText: "first: a and b" }).locator(".note-bubble.is-from-you").count());
   check(S, "the commit the comment was written on shows a bubble on its pill", commitBubble === 1);
   check(S, "...and the other commit doesn't", (await page.locator(".commit-bar .commit-step", { hasText: "second: c and big" }).locator(".note-bubble").count()) === 0);
   const mainChapter = page.locator(".group", { hasText: "Edits" }).first().locator(".group-head");
@@ -2094,9 +2094,10 @@ const scenarioT = async () => {
   check(S, "a folded chapter in the reading order shows a bubble too", (await mainChapter.locator(".note-bubble").count()) === 1);
   // answered: the commit's pill has nothing waiting any more
   await post("/notes", { "b.ts": [{ line: 1, messages: [{ from: "reviewer", text: "why 2?", commit: first }, { from: "agent", text: "it was asked for" }] }] });
-  const cleared = await until(async () => (await page.locator(".commit-bar .commit-step", { hasText: "first: a and b" }).locator(".note-bubble").count()) === 0);
-  check(S, "once answered, the commit's pill drops its bubble", cleared === true);
-  check(S, "...and the pill's bubble fills", (await page.locator(".tree-file.is-ticked .note-bubble.is-answered").count()) === 1);
+  const commitStep = page.locator(".commit-bar .commit-step", { hasText: "first: a and b" });
+  const cleared = await until(async () => (await commitStep.locator(".note-bubble.is-resolved").count()) === 1 && (await commitStep.locator(".note-bubble").count()) === 1);
+  check(S, "once answered, the commit's pill's bubble turns grey, resolved", cleared === true);
+  check(S, "...and so does the file's pill", (await page.locator(".tree-file.is-ticked .note-bubble.is-resolved").count()) === 1);
   check(S, "no page errors", errors.length === 0, errors.slice(0, 3).join(" | "));
   await page.close();
   server.stop();
@@ -2197,8 +2198,8 @@ const scenarioU = async () => {
   });
   await page.reload();
   await page.waitForSelector(".row", { state: "attached" });
-  const bubble = await until(() => step("#1").locator(".note-bubble.is-waiting").count(), 20_000);
-  check(S, "a PR with a comment waiting shows a bubble on its pill", bubble === 1);
+  const bubble = await until(() => step("#1").locator(".note-bubble.is-from-you").count(), 20_000);
+  check(S, "a PR with a comment on it shows a bubble on its pill", bubble === 1);
   check(S, "...and a PR without one doesn't", (await step("#3").locator(".note-bubble").count()) === 0);
   check(S, "no page errors", errors.length === 0, errors.slice(0, 3).join(" | "));
   await page.close();
@@ -2596,7 +2597,120 @@ const scenarioY = async () => {
   server.stop();
 };
 
-const scenarios = { Y: scenarioY, X: scenarioX, W: scenarioW, V: scenarioV, U: scenarioU, T: scenarioT, S: scenarioS, R: scenarioR, Q: scenarioQ, P: scenarioP, O: scenarioO, N: scenarioN, M: scenarioM, L: scenarioL, K: scenarioK, J: scenarioJ, I: scenarioI, H: scenarioH, G: scenarioG, A: scenarioA, B: scenarioB, C: scenarioC, D: scenarioD, E: scenarioE, F: scenarioF };
+/* ---- Z: comment bubbles say whose turn it is ------------------------------
+   every bubble in the page is one component: red and filled where a comment
+   waits for the reader (an agent's finding nobody has answered, a question,
+   a forge thread someone else spoke last on), yellow and filled where the
+   reader spoke last, grey and hollow once resolved - a bubble for each state
+   any of them is in. Hovering one lists its comments, file and first line.
+   The same on a file in the sidebar, its row, and the PRs' pills */
+const scenarioZ = async () => {
+  const S = "Z";
+  const repo = fresh("repo-z");
+  gitInit(repo);
+  const commit = (files, message) => {
+    write(repo, files);
+    sh(`git add -A && git commit -qm '${message}'`, repo);
+  };
+  commit({ "README.md": "z\n" }, "trunk");
+  sh("git checkout -qb one", repo);
+  commit({ "a.ts": "export const a = 1;\n" }, "one: add a");
+  sh("git checkout -qb two", repo);
+  commit({ "b.ts": "export const b = 1;\nexport const bb = 2;\n", "c.ts": "export const c = 1;\n", "d.ts": "export const d = 1;\n" }, "two: add b, c, d");
+  sh("git checkout -q main", repo);
+
+  const dir = fresh("stack-z");
+  const entry = (key, base) => ({ key, label: key, title: key, url: "", base, head: key });
+  writeFileSync(join(dir, "stack.json"), JSON.stringify({ current: "two", entries: [entry("one", "main"), entry("two", "one")] }));
+  const item = (path) => ({ path, status: "A", note: `${path} here` });
+  writeFileSync(join(dir, "one.groups.json"), JSON.stringify({ meta: { title: "one" }, groups: [{ title: "one", items: [item("a.ts")] }] }));
+  writeFileSync(join(dir, "two.groups.json"), JSON.stringify({ meta: { title: "two" }, groups: [{ title: "two", items: ["b.ts", "c.ts", "d.ts"].map(item) }] }));
+  const html = join(ROOT, "z.html");
+  sh(`node ${SKILL}/buildStack.ts --dir ${dir} --out ${html} --repo .`, repo);
+  const server = await serve(repo, html);
+  const idOf = Object.fromEntries(shellOf(html).map((review) => [review.key, review.reviewId]));
+  await until(() => existsSync(join(ROOT, idOf.one, "token")));
+  const token = readFileSync(join(ROOT, idOf.one, "token"), "utf8").trim();
+  const postNotes = (key, notes) =>
+    fetch(`http://127.0.0.1:${server.port}/notes?review=${encodeURIComponent(idOf[key])}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Review-Token": token },
+      body: JSON.stringify(notes),
+    });
+  const agent = (text, more = {}) => ({ from: "agent", text, ...more });
+  const reviewer = (text) => ({ from: "reviewer", text });
+  await postNotes("two", {
+    // an agent's finding nobody has answered, and a question answered
+    "b.ts": [
+      { line: 1, messages: [agent("🔎 **important** (review agent): `b` is the first line\nand this the second")] },
+      { line: 2, messages: [reviewer("why bb?"), agent("it was asked for")] },
+    ],
+    "c.ts": [{ line: 1, messages: [reviewer("rename this?")] }],
+    "d.ts": [{ line: 1, messages: [reviewer("is this right?"), agent("which do you want, 1 or 2?", { asking: true })] }],
+  });
+  await postNotes("one", { "a.ts": [{ line: 1, messages: [agent("a finding on one")] }] });
+  // the PR's threads on the forge, as prComments.ts writes them
+  const thread = (path, resolved, authors) => ({
+    id: `t-${path}`, replyTo: 1, path, line: 1, side: "RIGHT", outdated: false, resolved, url: "https://example.invalid/t",
+    comments: authors.map((author, index) => ({ author, body: `${author} says ${index}`, createdAt: "", url: "" })),
+  });
+  writeFileSync(
+    join(ROOT, idOf.two, "github.json"),
+    JSON.stringify({
+      pr: 2, url: "https://example.invalid/pull/2", title: "two", state: "OPEN", fetchedAt: new Date().toISOString(), viewer: "me",
+      threads: [thread("b.ts", true, ["someone", "me"]), thread("c.ts", false, ["someone", "me"]), thread("d.ts", false, ["me", "someone"])],
+      conversation: [], verdicts: [],
+    }),
+  );
+
+  const { page, errors } = await open(server.port);
+  await page.goto(`http://127.0.0.1:${server.port}/?review=two`);
+  await page.waitForSelector(".row", { state: "attached" });
+  /** a place's bubbles, in order: "for-you:1 resolved:2" */
+  const bubblesIn = (locator) =>
+    locator.locator(".note-bubble").evaluateAll((nodes) =>
+      nodes.map((node) => `${[...node.classList].find((name) => name.startsWith("is-"))?.slice(3)}:${node.textContent.trim()}`).join(" "),
+    );
+  const settled = await until(async () => (await bubblesIn(page.locator(".stack-step", { has: page.locator(".stack-number", { hasText: /^one$/ }) }))) === "for-you:1", 20_000);
+  const sidebar = Object.fromEntries(
+    await Promise.all(["b.ts", "c.ts", "d.ts"].map(async (path) => [path, await bubblesIn(page.locator(`.tree-file:has-text("${path}")`).first())])),
+  );
+  check(S, "a file with comments in more than one state shows a bubble for each, most pressing first", sidebar["b.ts"] === "for-you:1 resolved:2", JSON.stringify(sidebar));
+  check(S, "...an agent's finding nobody has answered waits for you, red", sidebar["b.ts"].startsWith("for-you:1"));
+  check(S, "...where you spoke last is yellow, on the forge too", sidebar["c.ts"] === "from-you:2", JSON.stringify(sidebar));
+  check(S, "...an agent's question, and a forge thread someone else spoke last on, wait for you", sidebar["d.ts"] === "for-you:2", JSON.stringify(sidebar));
+  const rows = Object.fromEntries(
+    await Promise.all(["b.ts", "c.ts", "d.ts"].map(async (path) => [path, await bubblesIn(page.locator(`.row[data-path="${path}"] .row-head`))])),
+  );
+  check(S, "a file's row shows the same bubbles as the sidebar", JSON.stringify(rows) === JSON.stringify(sidebar), JSON.stringify(rows));
+  const pill = (key) => page.locator(".stack-step", { has: page.locator(".stack-number", { hasText: new RegExp(`^${key}$`) }) });
+  check(S, "a PR's pill shows every one of its comments, by whose turn it is", (await bubblesIn(pill("two"))) === "for-you:3 from-you:2 resolved:2", await bubblesIn(pill("two")));
+  check(S, "...and another PR's pill its own", settled === true, await bubblesIn(pill("one")));
+  const tip = (await pill("two").locator(".note-bubble.is-for-you").getAttribute("title")) ?? "";
+  check(
+    S,
+    "hovering a bubble lists each of its comments: file, line and first line",
+    tip.startsWith("3 comments on this PR waiting for you") &&
+      tip.includes("b.ts:1 - 🔎 important (review agent): b is the first line") &&
+      !tip.includes("the second") &&
+      tip.includes("d.ts:1 - which do you want, 1 or 2?") === false &&
+      tip.includes("d.ts:1 - is this right?") &&
+      tip.includes("d.ts:1 - me on GitHub: me says 0"),
+    tip,
+  );
+  const icons = await page.locator(".tree-file:has-text('b.ts') .note-bubble").first().evaluate((node) => getComputedStyle(node, "::before").content);
+  const hollow = await page.locator(".tree-file:has-text('b.ts') .note-bubble.is-resolved").evaluate((node) => getComputedStyle(node, "::before").content);
+  check(S, "a resolved bubble is hollow, the others filled", icons !== hollow && icons !== "none" && hollow !== "none", `${icons} / ${hollow}`);
+  const colours = await Promise.all(
+    ["for-you", "from-you", "resolved"].map((state) => page.locator(`.stack-bar .note-bubble.is-${state}`).first().evaluate((node) => getComputedStyle(node).color)),
+  );
+  check(S, "...and each state is its own colour", new Set(colours).size === 3, JSON.stringify(colours));
+  check(S, "no page errors", errors.length === 0, errors.slice(0, 3).join(" | "));
+  await page.close();
+  server.stop();
+};
+
+const scenarios = { Z: scenarioZ, Y: scenarioY, X: scenarioX, W: scenarioW, V: scenarioV, U: scenarioU, T: scenarioT, S: scenarioS, R: scenarioR, Q: scenarioQ, P: scenarioP, O: scenarioO, N: scenarioN, M: scenarioM, L: scenarioL, K: scenarioK, J: scenarioJ, I: scenarioI, H: scenarioH, G: scenarioG, A: scenarioA, B: scenarioB, C: scenarioC, D: scenarioD, E: scenarioE, F: scenarioF };
 try {
   browser = await chromium.launch();
 } catch (error) {

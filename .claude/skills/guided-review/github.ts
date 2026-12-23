@@ -47,6 +47,7 @@ export const prForBranch = (repo: string, branch: string): number | undefined =>
 
 const query = `
 query($owner: String!, $name: String!, $pr: Int!) {
+  viewer { login }
   repository(owner: $owner, name: $name) {
     pullRequest(number: $pr) {
       number url title state
@@ -115,7 +116,7 @@ export const fetchPrComments = (repo: string, pr: number): GithubReview => {
       "-F",
       `pr=${pr}`,
     ),
-  ) as { data?: { repository?: { pullRequest?: RawPullRequest } } };
+  ) as { data?: { viewer?: { login?: string }; repository?: { pullRequest?: RawPullRequest } } };
 
   const pull = answer.data?.repository?.pullRequest;
   if (pull === undefined) {
@@ -154,6 +155,7 @@ export const fetchPrComments = (repo: string, pr: number): GithubReview => {
     title: pull.title,
     state: pull.state,
     fetchedAt: new Date().toISOString(),
+    ...(answer.data?.viewer?.login === undefined ? {} : { viewer: answer.data.viewer.login }),
     threads,
     conversation: pull.comments.nodes.map(commentOf),
     verdicts,
