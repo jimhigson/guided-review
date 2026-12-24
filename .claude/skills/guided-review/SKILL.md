@@ -314,7 +314,8 @@ stack, in either of two shapes:
   resolves it again the same way - every 10s for a `gh stack`, every minute
   for a stack of PRs, which asks the forge. A PR joining it, leaving it or
   moving in it rewrites `stack.json` and rebuilds the page; open pages reload
-  (or ask, with an edit unsaved), and the server's output names a PR that
+  (or ask, with an edit unsaved) - which PRs a page has is settled as it
+  loads - and the server's output names a PR that
   joined with no review yet - offer to author it, or leave instructions for
   its agent, as above. A `stack.json` from before `resolvedWith` isn't
   followed; resolve it again to start.
@@ -370,13 +371,19 @@ read-only. Notes, replies and ticks work in every review — each has its own
 point at whichever review's store the note belongs to. Beside each PR of a
 served stack the bar says which is **checked out**, and each PR's pill ends
 in a **…** menu (a popover, for actions on the PR itself rather than on
-reading it) whose **Switch working copy to here** runs `gh stack checkout <branch>` in the served checkout and reloads
+reading it) whose **Switch working copy to here** runs `gh stack checkout <branch>` in the served checkout
 (git's refusal, uncommitted changes in the way say, comes back as a toast).
-A switch made anywhere else - a terminal, an agent - is noticed too: each
-poll says which branch is checked out (not while git is mid-rebase or
-merge, whose detached steps are no switch), and the page reloads for it, or,
-while an editor holds an edit not yet saved, says so in a toast with a
-Reload button (`checkoutSync.ts`).
+A switch made anywhere else - a terminal, an agent's detached checkout to
+make an edit - is noticed too: each poll says which branch is checked out
+(not while git is mid-rebase or merge, whose detached steps are no switch).
+**A switch is taken in where the reader is, never by loading the page
+again** (`checkoutSync.ts`): which review saves to disk changes, a review
+that stops saving to disk reads its branch's content again (as its build
+has it) and saves into the PR's held edits, one that starts follows the
+disk from the next poll, and editors take their new save target in place
+(`retarget`). The folds, the scroll, the note being typed all stay. Only
+while an editor holds an edit not yet saved, which the switch would move
+somewhere else, does it wait: a toast says so, with a Reload button.
 
 ## 2. Get the exact file list and status
 
@@ -1276,6 +1283,33 @@ the `artifact-design` skill before doing so. This is a utilitarian reference
 tool, not an editorial page — polished typographic hierarchy and a real (small)
 palette, no hero, no flourish.
 
+### What changes under the page changes only what it changes
+
+The page is polled every two seconds, and rebuilt under the reader whenever
+the branch, its base or the checkout moves. Each change has to land the way
+a reconciling render does: the parts that changed change, and the reader's
+place - the note half typed and its focus, the folds in the sidebar and the
+reading order, the scroll, the open diffs - stays exactly where it was. A
+reload, or anything rebuilt that didn't need to be, is a bug: worst of all
+when a box being typed into loses the focus, and the next Space ticks the
+file being read. So:
+
+- **Keys are what a thing is, never where it sits.** Rows are keyed by file
+  id, chapters by `groupKeys` (`payload.ts`: the commit they read and their
+  title, or that they're the live one) - in the reading order, in the
+  sidebar's folder ids, and in which chapters are folded. A chapter that
+  empties or arrives leaves the others' folds alone.
+- **Note zones are reconciled, not rebuilt** (`drawNotes` in
+  `createDiffEditor.tsx`): each zone is kept by what it is of (`note:<line>`,
+  `thread:<id>`), drawn again into its own dom with preact, and only taken
+  down when it is gone.
+- **Space after typing is typing.** For a moment after a key typed into a
+  field, Space ticks nothing, wherever the focus has gone (`justTyped` in
+  `App.tsx`) - a safety net under the rule above, not a reason to break it.
+- **Nothing reloads the page but a stack whose PRs changed, or edits held
+  committed** - which PRs a page carries is settled as it loads. A checkout
+  switch, a rebuild and a scope change are all taken in place.
+
 ### It is a preact app, built by vite
 
 `src/` is a normal preact + tsx app on preact 11, bundled by `buildPage.ts`
@@ -1561,7 +1595,7 @@ diffs stay in `ui-monospace`.
 - **HEAD is pointed at.** The PR whose branch is checked out wears a HEAD
   chip in the stack bar, and the commit HEAD is at
   wears one in the commit bar. Both follow every poll (`checkoutStore`), so
-  a new commit moves it at once; a switch of branch reloads the page.
+  a new commit moves it at once, and a switch of branch too.
 - **Hovering a PR or a commit says how big it is.** The stack bar's PRs
   (and "all") give their place, commits, files and lines added and removed;
   the commit bar's commits give their place in the PR, files and lines; a

@@ -443,8 +443,9 @@ export type ReviewServer = {
   /** why no review is editable, when none is - eg the checkout is on another
       branch - for the editors to say instead of just refusing input */
   readOnlyReason?: string;
-  /** the branch the served checkout had checked out when the page loaded -
-      the stack bar marks its PR, and offers to switch to the others */
+  /** the branch the served checkout has checked out - the stack bar marks
+      its PR, and offers to switch to the others. This and the two above
+      follow the checkout as it moves (checkoutSync.ts) */
   checkedOut?: string;
 };
 

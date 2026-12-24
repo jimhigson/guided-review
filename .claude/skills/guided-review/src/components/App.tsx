@@ -1,3 +1,4 @@
+import { Fragment } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 
 import { setMovedCodeOpener } from "../movedCode.ts";
@@ -7,6 +8,7 @@ import {
   fileKey,
   files,
   filesInGroup,
+  groupKeys,
   groups,
   images,
   meta,
@@ -37,6 +39,27 @@ import { Toasts } from "./Toasts.tsx";
 
 export type AppProps = { initialTicks: Set<string> };
 
+/** what counts as typing into something, for Space to leave alone */
+const typingInto = "input, textarea, select, [contenteditable=''], [contenteditable='true'], .monaco-editor";
+
+/* a Space just after typing elsewhere is more typing, whatever has the focus
+   now: a box that lost it under the reader (redrawn, or gone) must never turn
+   the next word's space into a tick */
+let typedAt = 0;
+window.addEventListener(
+  "keydown",
+  (event) => {
+    if (event.target instanceof Element && event.target.closest(typingInto) !== null) {
+      typedAt = Date.now();
+    }
+  },
+  true,
+);
+const justTyped = (): boolean => Date.now() - typedAt < 1_500;
+
+/** a chapter in view's key - see payload.ts */
+const groupKeyAt = (index: number): string => groupKeys[index] ?? `#${index}`;
+
 export const App = ({ initialTicks }: AppProps) => {
   // files coming into scope add rows, and the list renders again for them
   const payloadVersion = useStore(payloadVersionStore);
@@ -55,6 +78,8 @@ export const App = ({ initialTicks }: AppProps) => {
           .map((file) => file.id),
       ),
   );
+  // chapters folded away, by key: a chapter that comes or goes - emptied by
+  // the change, or the live one - leaves the others folded as they were
   const [closedGroups, setClosedGroups] = useState(
     () =>
       new Set(
@@ -64,7 +89,8 @@ export const App = ({ initialTicks }: AppProps) => {
             (index) =>
               index !== restoredFile?.groupIndex &&
               filesInGroup(index).every((file) => ticked.has(tickKeyOf(file))),
-          ),
+          )
+          .map(groupKeyAt),
       ),
   );
   // image rows open without a click - seeing the image IS reading the row.
@@ -109,7 +135,7 @@ export const App = ({ initialTicks }: AppProps) => {
         // its chapter too: one read to the end has folded away
         setClosedGroups((closed) =>
           files.reduce(
-            (set, file) => (changed.has(tickKeyOf(file)) ? withMembership(set, file.groupIndex, false) : set),
+            (set, file) => (changed.has(tickKeyOf(file)) ? withMembership(set, groupKeyAt(file.groupIndex), false) : set),
             closed,
           ),
         );
@@ -178,14 +204,14 @@ export const App = ({ initialTicks }: AppProps) => {
     setCollapsed((previous) =>
       groupFiles.reduce((set, file) => withMembership(set, file.id, on), previous),
     );
-    setClosedGroups((previous) => withMembership(previous, index, on));
+    setClosedGroups((previous) => withMembership(previous, groupKeyAt(index), on));
   };
 
   const goTo = (file: ReviewFile | undefined) => {
     if (file === undefined) {
       return;
     }
-    setClosedGroups((previous) => withMembership(previous, file.groupIndex, false));
+    setClosedGroups((previous) => withMembership(previous, groupKeyAt(file.groupIndex), false));
     setCollapsed((previous) => withMembership(previous, file.id, false));
     setOpenDiffs((previous) => withMembership(previous, file.id, true));
     setActiveId(file.id);
@@ -206,7 +232,7 @@ export const App = ({ initialTicks }: AppProps) => {
       }
       const target = event.target instanceof Element ? event.target : null;
       // a tree in the contents has a Space of its own: it ticks what's selected
-      if (target?.closest("input, textarea, select, [contenteditable=''], [contenteditable='true'], .monaco-editor, [role='tree']") != null) {
+      if (target?.closest(`${typingInto}, [role='tree']`) != null || justTyped()) {
         return;
       }
       const file = files.find((candidate) => candidate.id === activeId);
@@ -266,7 +292,7 @@ export const App = ({ initialTicks }: AppProps) => {
     goTo,
     goToNext,
     collapseFile: (id, on) => setCollapsed((previous) => withMembership(previous, id, on)),
-    openGroup: (index, on) => setClosedGroups((previous) => withMembership(previous, index, !on)),
+    openGroup: (index, on) => setClosedGroups((previous) => withMembership(previous, groupKeyAt(index), !on)),
     openDiff: (id, on) => setOpenDiffs((previous) => withMembership(previous, id, on)),
     // one control for the whole page: everything open to read, or everything
     // folded back to the bare reading order
@@ -317,7 +343,9 @@ export const App = ({ initialTicks }: AppProps) => {
           <PrConversation />
           <main>
             {bandedGroups().map(({ group, index, pr, commit }) => (
-              <>
+              // keyed by what the chapter is: one coming or going mustn't hand
+              // its neighbours' rows - editors, notes being typed - to others
+              <Fragment key={groupKeyAt(index)}>
                 {pr !== undefined && <h1 class="band band-pr">{pr}</h1>}
                 {commit !== undefined && (
                   <h2 class="band band-commit">
@@ -328,14 +356,13 @@ export const App = ({ initialTicks }: AppProps) => {
                   </h2>
                 )}
                 <Group
-                  key={index}
                   group={group}
                   index={index}
                   files={filesInGroup(index)}
-                  open={!closedGroups.has(index)}
+                  open={!closedGroups.has(groupKeyAt(index))}
                   state={state}
                 />
-              </>
+              </Fragment>
             ))}
           </main>
           <footer dangerouslySetInnerHTML={{ __html: meta.footer ?? "" }} />

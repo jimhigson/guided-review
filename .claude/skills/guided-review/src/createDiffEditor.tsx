@@ -329,8 +329,9 @@ export const createDiffEditor = (
   const language = languageFor(path);
   // the served checkout's own rows save to disk; any other PR's rows save into
   // that PR's held edits on the server - see editTarget.ts
-  const target = saveTargetOf(commit);
-  const editable = target !== undefined;
+  // where it is saved can change under it - the checkout moving - see retarget
+  let target = saveTargetOf(commit);
+  let editable = target !== undefined;
 
   // the model's uri decides the typescript worker's script kind, so it has to
   // carry the real extension - an extensionless uri parses .tsx as .ts
@@ -530,16 +531,19 @@ export const createDiffEditor = (
       them down again when it is swapped for another */
   const wireNotes = (surface: EditorHandle): (() => void) => {
     const { modifiedEditor } = surface;
-    let zoneIds: string[] = [];
-    let zones: MonacoViewZone[] = [];
-    let zoneObservers: ResizeObserver[] = [];
+    /** each zone drawn, by what it is of - a note's line, a forge thread - so
+        a redraw keeps the ones still wanted, dom and all: the note being typed
+        in keeps its box, its caret and its focus through a poll that brings
+        someone else's reply */
+    type DrawnZone = { id: string; zone: MonacoViewZone; observer?: ResizeObserver };
+    const drawn = new Map<string, DrawnZone>();
     const listeners: MonacoDisposable[] = [];
     const decorations = modifiedEditor.createDecorationsCollection([]);
     let editing: number | undefined;
 
     const reportZones = () =>
       surface.noteZonesChanged?.(
-        zones.map(({ afterLineNumber, heightInPx }) => ({ afterLineNumber, heightInPx })),
+        [...drawn.values()].map(({ zone: { afterLineNumber, heightInPx } }) => ({ afterLineNumber, heightInPx })),
       );
 
     // a zone's real height can change after it's added - the dom isn't laid
@@ -590,19 +594,45 @@ export const createDiffEditor = (
       // folded to a line by the thread itself
       const prThreads = threadsOnLine(githubStore.get()?.threads ?? [], path);
 
+      const wanted = new Map<string, { line: number; content: preact.VNode }>();
+      for (const line of lines) {
+        wanted.set(`note:${line}`, {
+          line,
+          content: (
+            <NoteZone
+              path={path}
+              line={line}
+              commit={commit}
+              done={() => {
+                editing = undefined;
+                drawNotes();
+              }}
+            />
+          ),
+        });
+      }
+      for (const thread of prThreads) {
+        wanted.set(`thread:${thread.id}`, { line: thread.line, content: <GithubThread thread={thread} /> });
+      }
+
       modifiedEditor.changeViewZones((accessor) => {
-        for (const id of zoneIds) {
-          accessor.removeZone(id);
+        // gone, or moved to another line: taken down, its tree unmounted
+        for (const [key, zone] of drawn) {
+          if (wanted.get(key)?.line === zone.zone.afterLineNumber) {
+            continue;
+          }
+          accessor.removeZone(zone.id);
+          zone.observer?.disconnect();
+          render(null, zone.zone.domNode);
+          drawn.delete(key);
         }
-        for (const zoneObserver of zoneObservers) {
-          zoneObserver.disconnect();
-        }
-        zoneObservers = [];
-        zones = [];
-        const zoneFor = (
-          line: number,
-          content: preact.VNode,
-        ): string => {
+        for (const [key, { line, content }] of wanted) {
+          const kept = drawn.get(key);
+          if (kept !== undefined) {
+            // the same zone, drawn again in place: preact keeps its dom
+            render(content, kept.zone.domNode);
+            continue;
+          }
           const domNode = document.createElement("div");
           render(content, domNode);
           const zone: MonacoViewZone = {
@@ -615,33 +645,16 @@ export const createDiffEditor = (
             domNode,
           };
           const id = accessor.addZone(zone);
-          zones.push(zone);
           const rendered = domNode.firstElementChild;
-          if (rendered instanceof HTMLElement) {
-            zoneObservers.push(watchZoneHeight(id, zone, rendered));
-          } else if (import.meta.env.DEV) {
+          if (!(rendered instanceof HTMLElement) && import.meta.env.DEV) {
             throw new Error("a zone was required here but rendered no root element");
           }
-          return id;
-        };
-
-        zoneIds = [
-          ...[...lines].map((line) =>
-            zoneFor(
-              line,
-              <NoteZone
-                path={path}
-                line={line}
-                commit={commit}
-                done={() => {
-                  editing = undefined;
-                  drawNotes();
-                }}
-              />,
-            ),
-          ),
-          ...prThreads.map((thread) => zoneFor(thread.line, <GithubThread thread={thread} />)),
-        ];
+          drawn.set(key, {
+            id,
+            zone,
+            ...(rendered instanceof HTMLElement ? { observer: watchZoneHeight(id, zone, rendered) } : {}),
+          });
+        }
       });
       reportZones();
 
@@ -721,9 +734,12 @@ export const createDiffEditor = (
     return () => {
       drawNotes = () => {};
       stopFollowingGithub();
-      for (const zoneObserver of zoneObservers) {
-        zoneObserver.disconnect();
+      // the surface goes with its zones; their trees are let go of here
+      for (const zone of drawn.values()) {
+        zone.observer?.disconnect();
+        render(null, zone.zone.domNode);
       }
+      drawn.clear();
       for (const listener of listeners) {
         listener.dispose();
       }
@@ -949,10 +965,14 @@ export const createDiffEditor = (
   let unwireSinceTicked = wireSinceTicked(handle);
 
   if (server !== undefined) {
-    if (editable) {
+    {
       // synced almost as soon as it's typed, rather than sitting unsaved until
-      // a deliberate Save that's easy to forget
+      // a deliberate Save that's easy to forget. A read-only row's content
+      // only ever changes from outside, which is no edit
       modified.onDidChangeContent(() => {
+        if (target === undefined) {
+          return;
+        }
         dirty = true;
         setDirty(true);
         setStatus({ kind: "state-dirty", text: "unsaved" });
@@ -973,6 +993,28 @@ export const createDiffEditor = (
         unwireMoves();
         unwireMoves = wireMoves(handle);
       },
+      retarget(committed) {
+        target = saveTargetOf(commit);
+        if (committed !== undefined && target?.kind !== "disk" && !dirty) {
+          if (modified.getValue() !== committed.after) {
+            modified.setValue(committed.after);
+            // setValue arms the autosave like an edit would: this is no edit
+            clearTimeout(saveTimer);
+            setStatus({ kind: "", text: "" });
+          }
+          dirty = false;
+          setDirty(false);
+          ({ sha } = committed);
+          setCounts(committed.counts);
+        }
+        // read-only and editable are different surfaces: built again over the
+        // same models, notes and all
+        if ((target !== undefined) !== editable) {
+          editable = target !== undefined;
+          rebuildSurface();
+        }
+        redrawSinceTicked();
+      },
     });
   }
 
@@ -984,6 +1026,10 @@ export const createDiffEditor = (
       return;
     }
     kind = next;
+    rebuildSurface();
+  });
+
+  function rebuildSurface(): void {
     unwireNotes();
     unwireMoves();
     unwireSinceTicked();
@@ -996,7 +1042,7 @@ export const createDiffEditor = (
     unwireMoves = wireMoves(handle);
     unwireSinceTicked = wireSinceTicked(handle);
     fitToContent();
-  });
+  }
 
   return {
     dispose() {

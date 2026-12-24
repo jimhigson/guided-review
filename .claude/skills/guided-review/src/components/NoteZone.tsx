@@ -65,7 +65,7 @@ export const NoteZone = ({ path, line, done, commit }: NoteZoneProps) => {
   const send = () => {
     sayOnNote(path, line, draft, commit);
     drafts.delete(draftKey);
-    focusLine = line;
+    // the zone is the same one after the send - it keeps the caret itself
     done();
   };
 

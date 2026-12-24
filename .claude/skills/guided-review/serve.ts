@@ -606,14 +606,17 @@ class ReviewPage {
   /** what the checkout is now, for an open page to notice a switch made
       outside it - none while git is part-way through a rebase or merge, as
       the detached steps of one are no switch */
-  checkoutNow(): { branch: string | null; head: string | null; editableReviewId: string | null } | null {
+  checkoutNow(): { branch: string | null; head: string | null; editableReviewId: string | null; readOnlyReason?: string } | null {
     if (this.#midOperation()) {
       return null;
     }
+    const { reviewId, reason } = this.editable();
     return {
       branch: this.checkedOutBranch() ?? null,
       head: gitOut(this.repo, "rev-parse", "HEAD") ?? null,
-      editableReviewId: this.editableReviewId() ?? null,
+      editableReviewId: reviewId ?? null,
+      // an open page takes a switch in where it is, and says why it can't save
+      ...(reason === undefined ? {} : { readOnlyReason: reason }),
     };
   }
 
@@ -1896,7 +1899,8 @@ const handlePost = (
     try {
       reviewPage.switchTo(String(body.branch ?? ""));
       console.log(`  checked out ${String(body.branch)}`);
-      respondJson(response, 200, { checkedOut: reviewPage.checkedOutBranch() ?? null });
+      // the page takes the switch in where the reader is, from this
+      respondJson(response, 200, { checkedOut: reviewPage.checkedOutBranch() ?? null, checkout: reviewPage.checkoutNow() });
     } catch (error) {
       respondJson(response, 409, { error: (error as Error).message });
     }

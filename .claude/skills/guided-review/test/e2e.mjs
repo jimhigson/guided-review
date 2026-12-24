@@ -1350,14 +1350,14 @@ const scenarioN = async () => {
   const moved = await until(() => branch() === "auth");
   check(S, "on a page of a whole stack, switch to checks the PR out too", moved !== undefined, `${branch()} | ${JSON.stringify(await toasts(stacked.page))}`);
 
-  // a switch made outside the page - in a terminal - reloads it
+  // a switch made outside the page - in a terminal - is taken in where the
+  // reader is: the page isn't loaded again
   await stacked.page.waitForSelector(".stack-checked-out");
   await stacked.page.evaluate(() => (window.__beforeSwitch = true));
   sh("git checkout -q api", repo);
-  const reloaded = await until(() => stacked.page.evaluate(() => window.__beforeSwitch !== true).catch(() => false));
-  check(S, "a switch made in a terminal reloads the page", reloaded === true);
-  await stacked.page.waitForSelector(".stack-checked-out");
-  check(S, "...which then marks that PR checked out", (await stackStep("api").locator(".stack-checked-out").count()) === 1);
+  const marked = await until(async () => ((await stackStep("api").locator(".stack-checked-out").count()) === 1 ? true : undefined), 10_000);
+  check(S, "a switch made in a terminal marks that PR checked out", marked === true);
+  check(S, "...in place, without loading the page again", await stacked.page.evaluate(() => window.__beforeSwitch === true));
   check(S, "the checked-out PR wears a HEAD pointer", (await stackStep("api").locator(".head-pointer").innerText().catch(() => "")) === "HEAD");
 
   // a PR joining the stack under the open page joins its bar
@@ -1555,7 +1555,8 @@ const scenarioO = async () => {
   const said = await until(async () => ((await lastToast()).includes("conflict") ? await lastToast() : undefined));
   check(S, "a conflicting restack says so", said !== undefined, JSON.stringify(await toasts(page)));
   check(S, "...and moves nothing", git("rev-parse two") === twoBefore);
-  const notes = JSON.parse(readFileSync(join(ROOT, sh(`ls ${ROOT} | grep -- '-pr-one-two-' | head -1`, ROOT).trim(), "notes.json"), "utf8"));
+  // this scenario's own store: other scenarios have PRs named one and two too
+  const notes = JSON.parse(readFileSync(join(ROOT, sh(`ls ${ROOT} | grep -- '^repo-o-pr-one-two-' | head -1`, ROOT).trim(), "notes.json"), "utf8"));
   check(S, "...and asks the agent, in a note on the file", (notes["b.ts"] ?? []).some((note) => (note.messages ?? []).some((message) => message.text.includes("Could you resolve it"))), JSON.stringify(notes).slice(0, 200));
   const resolveDir = join(ROOT, "o-resolve");
   sh(`node ${SKILL}/restack.ts resolve --html ${html} --repo ${repo} --dir ${resolveDir}`, repo);
@@ -1660,15 +1661,22 @@ const scenarioP = async () => {
   check(S, "...with the checkout moved onto those review edits, the edit in its files", readFileSync(join(repo, "x.ts"), "utf8").includes("x4 held") && git("rev-parse HEAD") === held());
 
   // an editor with an edit not saved - here, refused, as held elsewhere -
-  // isn't thrown away by a switch made outside the page: it is asked
+  // isn't thrown away by a switch made outside the page. Where it would be
+  // saved hasn't moved (this review saved to disk neither before nor after),
+  // so the switch is taken in place, the edit kept as it is
   const second = git("rev-parse feature");
   await page.locator(".commit-bar .commit-step", { hasText: second.slice(0, 7) }).click();
   await sleep(2000);
   await typeInto(`${second}:x.ts`, " unsaved", 6);
   await page.evaluate(() => (window.__beforeSwitch = true));
   sh("git checkout -q main", repo);
-  const asked = await until(async () => (await toasts(page)).find((text) => text.includes("checkout switched to main")));
-  check(S, "a switch outside the page, with an edit unsaved, asks before reloading", asked !== undefined && (await page.evaluate(() => window.__beforeSwitch === true)), JSON.stringify(await toasts(page)));
+  await sleep(4500);
+  check(
+    S,
+    "a switch outside the page that doesn't move where an unsaved edit goes is taken in place, the edit kept",
+    (await page.evaluate(() => window.__beforeSwitch === true)) && (await model(page, "modified", `${second}:x.ts`))?.includes(" unsaved") === true,
+    JSON.stringify(await toasts(page)),
+  );
   sh("git checkout -q feature", repo);
   await page.reload();
   await page.waitForSelector(".row", { state: "attached" });
@@ -2815,7 +2823,129 @@ const scenarioAA = async () => {
   server.stop();
 };
 
-const scenarios = { AA: scenarioAA, Z: scenarioZ, Y: scenarioY, X: scenarioX, W: scenarioW, V: scenarioV, U: scenarioU, T: scenarioT, S: scenarioS, R: scenarioR, Q: scenarioQ, P: scenarioP, O: scenarioO, N: scenarioN, M: scenarioM, L: scenarioL, K: scenarioK, J: scenarioJ, I: scenarioI, H: scenarioH, G: scenarioG, A: scenarioA, B: scenarioB, C: scenarioC, D: scenarioD, E: scenarioE, F: scenarioF };
+/* ── AB: what changes under the page leaves the reader where they are ────
+   A poll bringing a reply elsewhere, a chapter emptied by the change, the
+   checkout switching branch: each changes only what it changes. The note
+   being typed keeps its box and its focus, a Space typed as focus goes is
+   never a tick, folded chapters stay folded, and the scroll stays put. */
+const scenarioAB = async () => {
+  const S = "AB";
+  const repo = fresh("repo-ab");
+  gitInit(repo);
+  const lines = (name, n) => Array.from({ length: n }, (_, i) => `export const ${name}${i} = ${i};`).join("\n") + "\n";
+  write(repo, { "a.ts": lines("a", 40), "b.ts": lines("b", 40), "c.ts": lines("c", 40), "d.ts": lines("d", 40) });
+  sh("git add . && git commit -qm base && git checkout -qb feature", repo);
+  for (const name of ["a", "b", "c", "d"]) swap(repo, `${name}.ts`, `${name}5 = 5;`, `${name}5 = 500;`);
+  sh("git commit -qam change", repo);
+  const id = `ab-${Date.now()}`;
+  const item = (path) => ({ path, status: "M" });
+  const { html } = build(
+    repo,
+    "ab",
+    { meta: { title: "AB" }, groups: [{ title: "First", items: [item("a.ts")] }, { title: "Second", items: [item("b.ts"), item("c.ts")] }, { title: "Third", items: [item("d.ts")] }] },
+    `--mode pr --base main --head feature --id ${id}`,
+  );
+  const server = await serve(repo, html);
+  const { page, errors } = await open(server.port);
+  await page.evaluate(() => (window.__samePage = true));
+  const token = readFileSync(join(ROOT, id, "token"), "utf8").trim();
+  const postNotes = (notes) =>
+    fetch(`http://127.0.0.1:${server.port}/notes?review=${encodeURIComponent(id)}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Review-Token": token },
+      body: JSON.stringify(notes),
+    });
+  const ticked = () => page.locator(".row input.tick:checked").count();
+  const inNoteBox = () => page.evaluate(() => (document.activeElement?.closest(".note-zone") != null && document.activeElement.tagName === "TEXTAREA" ? document.activeElement.value : undefined));
+
+  // 1. a note half typed, and a reply lands on another file
+  await openDiff(page, "a.ts");
+  await page.evaluate(() => {
+    const editor = window.monaco.editor.getEditors().find((each) => decodeURIComponent(each.getModel()?.uri.toString() ?? "") === "inmemory://review/modified/a.ts");
+    editor.setPosition({ lineNumber: 3, column: 1 });
+    editor.focus();
+  });
+  await page.keyboard.press("Alt+KeyN");
+  await until(() => inNoteBox());
+  await page.keyboard.type("half typed");
+  await postNotes({ "b.ts": [{ line: 2, messages: [{ from: "reviewer", text: "why?" }, { from: "agent", text: "because" }] }] });
+  await until(async () => (await page.locator('.tree-file:has-text("b.ts") .note-bubble').count()) > 0, 8000);
+  await sleep(2500);
+  check(S, "a note being typed keeps its box and the focus through a poll that brings a reply elsewhere", (await inNoteBox()) === "half typed", String(await inNoteBox()));
+  await page.keyboard.type(" and more");
+  check(S, "...so the next words, spaces and all, go on into it", (await inNoteBox()) === "half typed and more" && (await ticked()) === 0, `${await inNoteBox()} / ${await ticked()} ticked`);
+
+  // 2. the focus going from under the typing: the next Space is still typing
+  await page.keyboard.type("x");
+  await page.evaluate(() => document.activeElement.blur());
+  await page.keyboard.press("Space");
+  check(S, "a Space typed just as a note's box loses the focus ticks nothing", (await ticked()) === 0, `${await ticked()} ticked`);
+  await sleep(1700);
+  await page.keyboard.press("Space");
+  const spaceTicks = await until(async () => ((await ticked()) === 1 ? true : undefined), 3000);
+  check(S, "...while a Space a moment after typing still ticks the file being read", spaceTicks === true);
+  await untickAll(page);
+
+  // 3. a chapter emptied by the change: the others stay folded as they were
+  const readingChapter = (title) => page.locator(".group", { has: page.locator(".group-title", { hasText: title }) });
+  await readingChapter("Third").locator(".group-head .caret").click();
+  const sideChapter = (title) => page.locator(".tree-group-head", { hasText: title }).first();
+  await sideChapter("Second").locator(".caret").click();
+  await sleep(500);
+  const sideOpen = (title) => sideChapter(title).evaluate((node) => node.closest("[aria-expanded]")?.getAttribute("aria-expanded"));
+  const before = [await readingChapter("Third").evaluate((node) => node.classList.contains("is-open")), await sideOpen("Second")];
+  write(repo, { "a.ts": lines("a", 40) });
+  sh("git commit -qam 'a is back as it was'", repo);
+  const emptied = await until(async () => ((await page.locator('.row[data-path="a.ts"]').count()) === 0 ? true : undefined), 30_000);
+  check(S, "a chapter whose files all leave the change goes", emptied === true);
+  await sleep(1500);
+  const after = [await readingChapter("Third").evaluate((node) => node.classList.contains("is-open")), await sideOpen("Second")];
+  check(S, "...and the chapters after it stay folded as they were, in the reading order and the sidebar", JSON.stringify(after) === JSON.stringify(before) && after[0] === false && after[1] === "false", `${JSON.stringify(before)} → ${JSON.stringify(after)}`);
+  check(S, "...and the chapter between stays open", await readingChapter("Second").evaluate((node) => node.classList.contains("is-open")));
+
+  // 4. the checkout switching branch, under the page
+  await openDiff(page, "b.ts");
+  await page.evaluate(() => window.scrollTo(0, 300));
+  await sleep(800);
+  const scrolled = await page.evaluate(() => window.scrollY);
+  const hint = async () => (await rowInfo(page, "b.ts"))?.hint ?? "";
+  check(S, "checked out, the PR's rows save to disk", (await hint()).startsWith("editable — hover a line"), await hint());
+  sh("git checkout -q main", repo);
+  const away = await until(async () => ((await hint()).includes("review edits") ? true : undefined), 10_000);
+  check(S, "the checkout switching away is taken in where the reader is: the rows now save into held edits", away === true, await hint());
+  check(S, "...without the page loading again", await page.evaluate(() => window.__samePage === true));
+  check(S, "...the scroll where it was", Math.abs((await page.evaluate(() => window.scrollY)) - scrolled) < 5, `${scrolled} → ${await page.evaluate(() => window.scrollY)}`);
+  check(S, "...the folds as they were", JSON.stringify([await readingChapter("Third").evaluate((node) => node.classList.contains("is-open")), await sideOpen("Second")]) === JSON.stringify(after));
+  check(S, "...and the row reading the branch's content", (await model(page, "modified", "b.ts"))?.includes("b5 = 500;") === true);
+  sh("git checkout -q feature", repo);
+  const back = await until(async () => ((await hint()).startsWith("editable — hover a line") ? true : undefined), 10_000);
+  check(S, "...and switching back saves to disk again, still in place", back === true && (await page.evaluate(() => window.__samePage === true)), await hint());
+
+  // 5. an edit not saved yet, which the switch would send somewhere else:
+  // asked first, not taken
+  const refuse = (route) => route.abort();
+  await page.route("**/save?*", refuse);
+  await page.evaluate(() => {
+    const editor = window.monaco.editor.getEditors().find((each) => decodeURIComponent(each.getModel()?.uri.toString() ?? "") === "inmemory://review/modified/b.ts");
+    editor.setPosition({ lineNumber: 1, column: 1 });
+    editor.focus();
+  });
+  await page.keyboard.type("// unsaved\n");
+  await sleep(1500);
+  sh("git checkout -q main", repo);
+  const asked = await until(async () => (await toasts(page)).find((text) => text.includes("checkout switched to main")), 10_000);
+  check(S, "a switch that would move where an unsaved edit goes asks first", asked !== undefined && (await page.evaluate(() => window.__samePage === true)), JSON.stringify(await toasts(page)));
+  check(S, "...keeping the edit, and where it goes, until then", (await model(page, "modified", "b.ts"))?.startsWith("// unsaved") === true && (await hint()).startsWith("editable — hover a line"), await hint());
+  await page.unroute("**/save?*", refuse);
+  sh("git checkout -q -f feature", repo);
+  // the saves refused above are the browser logging what it was told
+  const unexpected = errors.filter((error) => !error.includes("net::ERR_FAILED"));
+  check(S, "no page errors", unexpected.length === 0, unexpected.slice(0, 3).join(" | "));
+  await page.close();
+  server.stop();
+};
+
+const scenarios = { AB: scenarioAB, AA: scenarioAA, Z: scenarioZ, Y: scenarioY, X: scenarioX, W: scenarioW, V: scenarioV, U: scenarioU, T: scenarioT, S: scenarioS, R: scenarioR, Q: scenarioQ, P: scenarioP, O: scenarioO, N: scenarioN, M: scenarioM, L: scenarioL, K: scenarioK, J: scenarioJ, I: scenarioI, H: scenarioH, G: scenarioG, A: scenarioA, B: scenarioB, C: scenarioC, D: scenarioD, E: scenarioE, F: scenarioF };
 try {
   browser = await chromium.launch();
 } catch (error) {

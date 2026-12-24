@@ -21,6 +21,7 @@ import {
   sides,
   stats,
 } from "./payload.ts";
+import { liveEditors } from "./liveEditors.ts";
 import { bumpPayloadVersion, toast } from "./stores.ts";
 
 export type ScopeFile = { path: string; status: string; from?: string };
@@ -39,6 +40,30 @@ let inFlight = false;
 export const resetLiveFiles = (): void => {
   liveSignature = "[]";
   scopeSignature = "";
+};
+
+/** the live chapter's files read again - the checkout moved, so their right
+    side is the disk's or the branch's where it was the other - in place */
+export const rereadLiveFiles = async (): Promise<void> => {
+  const live = files.filter((file) => groups[file.groupIndex]?.live === true);
+  if (server === undefined || live.length === 0) {
+    return;
+  }
+  const response = await fetch(`/before?review=${encodeURIComponent(reviewId)}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Review-Token": server.token },
+    body: JSON.stringify({ files: live.map((file) => ({ path: file.path })) }),
+  }).catch(() => undefined);
+  if (response?.ok !== true) {
+    return;
+  }
+  const fresh = (await response.json()) as { files: Record<string, BeforeFile> };
+  for (const [path, file] of Object.entries(fresh.files)) {
+    sides[path] = { before: file.before, after: file.after, sha: file.sha };
+    stats[path] = [file.added, file.removed];
+    liveEditors.get(path)?.retarget({ after: file.after, sha: file.sha, counts: [file.added, file.removed] });
+  }
+  bumpPayloadVersion();
 };
 
 export const followScope = async (scope: ScopeFile[] | null | undefined): Promise<void> => {

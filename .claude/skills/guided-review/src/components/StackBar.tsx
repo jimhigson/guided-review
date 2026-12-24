@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 
 import { prTip } from "../barTips.ts";
-import { checkoutStore, reloadForOwnChange } from "../checkoutSync.ts";
+import { adoptCheckout, checkoutStore, type CheckoutNow } from "../checkoutSync.ts";
 import { type CommentThread, useReviewComments, useSiblingComments } from "../commentCounts.ts";
 import { restack } from "../heldActions.ts";
 import { staleStore } from "../heldSync.ts";
@@ -19,8 +19,7 @@ import { toast, useStore } from "../stores.ts";
 import { CommentBubbles } from "./CommentBubble.tsx";
 
 /** checks the PR's branch out in the served checkout (`gh stack checkout`),
-    then reloads - which review the checkout can edit is settled as the page
-    loads, and that is what just changed */
+    taken in where the reader is - see checkoutSync.ts */
 const switchCheckoutTo = async (branch: string): Promise<void> => {
   if (server === undefined) {
     return;
@@ -35,7 +34,9 @@ const switchCheckoutTo = async (branch: string): Promise<void> => {
     body: JSON.stringify({ branch }),
   }).catch(() => undefined);
   if (response?.ok === true) {
-    reloadForOwnChange();
+    // taken in where the reader is: the folds, the scroll, the notes stay
+    adoptCheckout(((await response.json()) as { checkout?: CheckoutNow | null }).checkout);
+    toast(`checked out ${branch}`, "done");
     return;
   }
   const said = response === undefined ? "the review server didn't answer" : ((await response.json()) as { error?: string }).error;

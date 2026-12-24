@@ -60,6 +60,9 @@ export let conflict: ReviewPayload["conflict"];
 export let packages: ReviewPayload["packages"];
 export let packageScope: ReviewPayload["packageScope"];
 export let files: ReviewFile[];
+/** each chapter in view's key, by index - the same chapter keeps it as
+    others come and go, so what was folded or open stays with it */
+export let groupKeys: string[] = [];
 export let total: number;
 /** every commit of this review, oldest first - empty unless it was authored
     commit by commit */
@@ -170,8 +173,17 @@ export const selectCommit = (sha: string | undefined): void => {
     sha === undefined ?
       allGroups.filter((group) => group.stop !== true)
     : allGroups.filter((group) => group.commit === sha);
-  const inView = chosen
-    .map((group) =>
+  // each chapter's key: what it is, not where it sits - the commit it reads,
+  // and its title (or that it is the live one), a repeat told apart by count
+  const seen = new Map<string, number>();
+  const keyed = chosen.map((group) => {
+    const name = `${group.commit ?? ""}|${group.live === true ? "\u0000live" : group.title}`;
+    const count = seen.get(name) ?? 0;
+    seen.set(name, count + 1);
+    return { group, key: count === 0 ? name : `${name}#${count}` };
+  });
+  const inViewKeyed = keyed
+    .map(({ group, key }) => ({ key, group:
       group.commit !== undefined ? group : (
         {
           ...group,
@@ -183,8 +195,10 @@ export const selectCommit = (sha: string | undefined): void => {
             }),
         }
       ),
-    )
-    .filter((group) => group.items.length > 0);
+    }))
+    .filter(({ group }) => group.items.length > 0);
+  const inView = inViewKeyed.map(({ group }) => group);
+  groupKeys = inViewKeyed.map(({ key }) => key);
   groups = inView;
   files = inView.flatMap((group, groupIndex) =>
     group.items.map((item) => ({
@@ -357,6 +371,15 @@ export const setLiveFiles = (live: { path: string; status: string; from?: string
     ];
   }
   selectCommit(selectedCommit);
+};
+
+/** the active review's rows as its build read them - the branch's own
+    content, not the disk's - for a row that stops being saved to disk */
+export const committedSides = (): Record<string, { after: string; sha: string; counts: [number, number] }> => {
+  const built = parseBlock<ReviewPayload>(carriedReview(activeReview.key).block);
+  return Object.fromEntries(
+    Object.entries(built.sides).map(([key, side]) => [key, { after: side.after, sha: side.sha, counts: built.stats[key] ?? [0, 0] }]),
+  );
 };
 
 /** whether the active review's editors may write to the served checkout */

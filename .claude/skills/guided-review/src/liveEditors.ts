@@ -28,6 +28,11 @@ export type LiveEditor = {
   applyBefore: (before: string, counts: [number, number], after?: string, rebuiltSha?: string) => void;
   /** re-draw the moved-code boxes from whatever the payload now says */
   refreshMoves: () => void;
+  /** the checkout moved, so where this row's edits go may have: taken in
+      where it is. A row no longer saved to disk reads `committed` - the
+      branch's own content - in place of the disk's; one now saved to disk
+      keeps what it has, until the poll says what the disk holds */
+  retarget: (committed: { after: string; sha: string; counts: [number, number] } | undefined) => void;
 };
 
 export const liveEditors = new Map<string, LiveEditor>();

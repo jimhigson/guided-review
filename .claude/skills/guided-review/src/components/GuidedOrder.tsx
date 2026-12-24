@@ -1,6 +1,6 @@
 import { fileHref } from "../fileHref.ts";
 import { runsByPath } from "../pathRuns.ts";
-import { filesInGroup, groups, tickKeyOf } from "../payload.ts";
+import { filesInGroup, groupKeys, groups, tickKeyOf } from "../payload.ts";
 import { type ReadingState } from "../readingState.ts";
 import { type ContentsNode, ContentsTree } from "./ContentsTree.tsx";
 import { TruncatedPathLabel } from "./PathLabel.tsx";
@@ -33,7 +33,7 @@ export const GuidedOrder = ({ state }: GuidedOrderProps) => {
         : [
             {
               kind: "folder",
-              id: `r:${index}:${runIndex}`,
+              id: `r:${groupKeys[index] ?? index}:${runIndex}`,
               name: run.path,
               files: run.files,
               children: unread.map(fileNode),
@@ -51,7 +51,8 @@ export const GuidedOrder = ({ state }: GuidedOrderProps) => {
     });
     return {
       kind: "folder",
-      id: `g:${index}`,
+      // by what the chapter is, so what was folded stays with it
+      id: `g:${groupKeys[index] ?? index}`,
       name: group.title,
       files,
       children: [...files.filter(isTicked).map(fileNode), ...runs],
