@@ -2705,6 +2705,37 @@ const scenarioZ = async () => {
     ["for-you", "from-you", "resolved"].map((state) => page.locator(`.stack-bar .note-bubble.is-${state}`).first().evaluate((node) => getComputedStyle(node).color)),
   );
   check(S, "...and each state is its own colour", new Set(colours).size === 3, JSON.stringify(colours));
+
+  // closing a conversation: nothing more is wanted on it, wherever it's counted
+  const dRow = page.locator('.row[data-path="d.ts"]');
+  await openDiff(page, "d.ts");
+  const close = dRow.locator(".note-zone button", { hasText: "Close conversation" });
+  await close.waitFor({ timeout: 15_000 }).catch(() => {});
+  await close.click();
+  const closedBubbles = await until(async () => {
+    const now = await bubblesIn(page.locator('.tree-file:has-text("d.ts")').first());
+    return now === "for-you:1 resolved:1" ? now : undefined;
+  }, 8000);
+  check(S, "a closed conversation counts as resolved, though the agent asked last", closedBubbles !== undefined, await bubblesIn(page.locator('.tree-file:has-text("d.ts")').first()));
+  check(S, "...on the PR's pill too", (await bubblesIn(pill("two"))) === "for-you:2 from-you:2 resolved:3", await bubblesIn(pill("two")));
+  const stored = await until(() => {
+    const notes = JSON.parse(readFileSync(join(ROOT, idOf.two, "notes.json"), "utf8"));
+    return notes["d.ts"]?.[0]?.closedThrough === 2 ? notes : undefined;
+  }, 5000);
+  check(S, "...kept with the note", stored !== undefined);
+  check(S, "...and notes.md tells the agent it's closed", readFileSync(join(ROOT, idOf.two, "notes.md"), "utf8").includes("- L1 (closed by the reviewer): is this right?"));
+  await page.reload();
+  await page.waitForSelector(".row", { state: "attached" });
+  await openDiff(page, "d.ts");
+  const reopen = await until(() => dRow.locator(".note-reopen").count(), 15_000);
+  check(S, "...and stays closed through a reload", reopen === 1 && (await bubblesIn(page.locator('.tree-file:has-text("d.ts")').first())) === "for-you:1 resolved:1");
+  // something said after the close is news: it opens again
+  const answered = JSON.parse(readFileSync(join(ROOT, idOf.two, "notes.json"), "utf8"));
+  answered["d.ts"][0].messages.push(agent("one more thing?", { asking: true }));
+  await postNotes("two", answered);
+  const reopened = await until(async () => (await bubblesIn(page.locator('.tree-file:has-text("d.ts")').first())) === "for-you:2", 8000);
+  check(S, "a closed conversation the agent writes on again opens, waiting for you", reopened === true, await bubblesIn(page.locator('.tree-file:has-text("d.ts")').first()));
+  check(S, "...its thread unfolded in the diff", (await until(() => dRow.locator(".note-zone button", { hasText: "Close conversation" }).count(), 5000)) === 1);
   check(S, "no page errors", errors.length === 0, errors.slice(0, 3).join(" | "));
   await page.close();
   server.stop();

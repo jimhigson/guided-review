@@ -18,7 +18,7 @@ import { useEffect } from "preact/hooks";
 
 import { githubStore } from "./github.ts";
 import { type GithubReview, type GithubThread } from "./githubTypes.ts";
-import { messagesOf, type Note, type NoteMessage, type Notes, notesStore } from "./notes.ts";
+import { isClosed, messagesOf, type Note, type Notes, notesStore } from "./notes.ts";
 import { server, shell } from "./payload.ts";
 import { makeStore, useStore } from "./stores.ts";
 
@@ -39,8 +39,13 @@ export type CommentThread = {
 
 /** whose turn a note is: the reviewer spoke last, so the agent owes them; the
     agent spoke last, asking, or with the thread its own all along - a
-    finding nobody has answered - so the reader owes it; else answered */
-export const stateOfNote = (messages: NoteMessage[]): ThreadState => {
+    finding nobody has answered - so the reader owes it; else answered. A
+    thread the reviewer closed is resolved, whoever spoke last */
+export const stateOfNote = (note: Note): ThreadState => {
+  if (isClosed(note)) {
+    return "resolved";
+  }
+  const messages = messagesOf(note);
   const last = messages.at(-1);
   if (last === undefined || last.from !== "agent") {
     return "from-you";
@@ -69,7 +74,7 @@ const ofNotes = (notes: Note[], path: string): CommentThread[] =>
   notes.flatMap((note) => {
     const messages = messagesOf(note);
     const [first] = messages;
-    return first === undefined ? [] : [{ state: stateOfNote(messages), path, line: note.line, first: firstLineOf(first.text) }];
+    return first === undefined ? [] : [{ state: stateOfNote(note), path, line: note.line, first: firstLineOf(first.text) }];
   });
 
 const ofForge = (threads: GithubThread[], viewer: string | undefined): CommentThread[] =>

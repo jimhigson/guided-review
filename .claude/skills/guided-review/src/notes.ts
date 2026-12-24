@@ -29,6 +29,10 @@ export type Note = {
       thread - behind messages.length again the moment a new one arrives, so
       an old ack can never be mistaken for having seen a later message */
   ackedThrough?: number;
+  /** how many messages the thread had when the reviewer closed it: closed -
+      resolved, whoever spoke last - until a message comes after that, which
+      opens it again, being news */
+  closedThrough?: number;
 };
 
 export type Notes = Record<string, Note[]>;
@@ -44,6 +48,23 @@ export const noteAt = (path: string, line: number): Note | undefined =>
 export const messagesOf = (note: Note | undefined): NoteMessage[] =>
   note === undefined ? []
   : note.messages ?? (note.text === undefined ? [] : [{ from: "reviewer", text: note.text }]);
+
+/** the reviewer closed the thread, and nothing has been said on it since */
+export const isClosed = (note: Note | undefined): boolean =>
+  note?.closedThrough !== undefined && note.closedThrough >= messagesOf(note).length;
+
+/** closes a thread, or opens it again - kept with the note, so every bubble,
+    a reload and the agent all see it */
+export const setClosed = (path: string, line: number, closed: boolean): void => {
+  const note = noteAt(path, line);
+  if (note === undefined) {
+    return;
+  }
+  const { closedThrough: _was, ...rest } = note;
+  const updated: Note = closed ? { ...rest, closedThrough: messagesOf(note).length } : rest;
+  notesStore.set({ ...notesStore.get(), [path]: notesFor(path).map((each) => (each.line === line ? updated : each)) });
+  saveNotes();
+};
 
 export const loadNotes = async (): Promise<void> => {
   if (server === undefined) {
@@ -84,7 +105,7 @@ export const sayOnNote = (path: string, line: number, text: string, commit?: str
     noteAt(path, line) === undefined ?
       [...forPath, { line, messages: [said] }].sort((a, b) => a.line - b.line)
     : forPath.map((note) =>
-        note.line === line ? { line, messages: [...messagesOf(note), said] } : note,
+        note.line === line ? { ...note, line, messages: [...messagesOf(note), said] } : note,
       );
   notesStore.set({ ...notesStore.get(), [path]: updated });
   saveNotes();

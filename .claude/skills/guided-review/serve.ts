@@ -45,6 +45,8 @@ type Note = {
   messages?: NoteMessage[];
   /** how many messages an agent has confirmed seeing - see ackNote.ts */
   ackedThrough?: number;
+  /** how many messages it had when the reviewer closed it - see src/notes.ts */
+  closedThrough?: number;
 };
 
 type Notes = Record<string, Note[]>;
@@ -206,7 +208,9 @@ const asMarkdown = (notes: Notes): string => {
     if (first === undefined) {
       return "";
     }
-    const head = `- L${note.line}: ${first.text ?? ""}`;
+    // closed, nothing more is wanted on it - until something is said after
+    const closed = note.closedThrough !== undefined && note.closedThrough >= messages.length;
+    const head = `- L${note.line}${closed ? " (closed by the reviewer)" : ""}: ${first.text ?? ""}`;
     const replies = rest.map((message) => `  - ${message.from ?? "?"}: ${message.text ?? ""}`);
     return replies.length > 0 ? `${head}\n${replies.join("\n")}` : head;
   };

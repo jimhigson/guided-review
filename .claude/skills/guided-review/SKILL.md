@@ -881,7 +881,11 @@ Serving buys three things a file (or a published page) can't have:
 - **Notes that persist.** `alt-N` (or the editor's context menu) opens a note
   on the current line; served, notes go to `<store>/notes.json` and a markdown
   twin `<store>/notes.md`, so they survive a rebuild. "Copy notes" lifts them
-  out for a PR comment.
+  out for a PR comment. "Close conversation" on a thread is kept with the
+  note too (`closedThrough`, the count of messages it had when closed): the
+  thread folds to a "reopen" line, counts as resolved, and says "(closed by
+  the reviewer)" in `notes.md` - nothing more is wanted on it. A message
+  after the close opens it again, being news.
 - **Ticks that are a file, not a browser.** What has been read goes to
   `<store>/ticks.json` — so it survives a rebuild into a different scratchpad
   or onto a different port, two tabs on one review agree, and **you can read
@@ -1421,7 +1425,8 @@ diffs stay in `ui-monospace`.
     reviewer's, or a forge thread the reader spoke last on (the forge read
     records who the reader is, `viewer`, for this);
   - **grey, hollow - resolved**: the agent answered what the reader asked,
-    or the forge thread is resolved.
+    the reader closed the thread ("Close conversation"), or the forge thread
+    is resolved.
   Hovering a bubble lists its comments, each as file, line and first line.
   The file keeps its bubbles on its pill once ticked, and its row in the
   reading order shows the same (notes and forge threads alike). A folded

@@ -1,16 +1,12 @@
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
 
-import { awaitingReply, isAcked, messagesOf, noteAt, notesStore, sayOnNote } from "../notes.ts";
+import { awaitingReply, isAcked, isClosed, messagesOf, noteAt, notesStore, sayOnNote, setClosed } from "../notes.ts";
 import { offlineStore } from "../offline.ts";
 import { useStore } from "../stores.ts";
 import { Markdown } from "./Markdown.tsx";
 
 /** what has been typed but not sent, so a redraw mid-sentence loses nothing */
 const drafts = new Map<string, string>();
-
-/** threads collapsed down after being closed - a poll's redraw remounts every
-    zone, and must not reopen one the reviewer put away */
-const closedThreads = new Set<string>();
 
 /** the one line whose box should take the caret on this draw */
 let focusLine: number | undefined;
@@ -40,7 +36,6 @@ export const NoteZone = ({ path, line, done, commit }: NoteZoneProps) => {
   const messages = messagesOf(note);
   const draftKey = `${path}:${line}`;
   const [draft, setDraft] = useState(drafts.get(draftKey) ?? "");
-  const [isClosed, setIsClosed] = useState(() => closedThreads.has(draftKey));
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   // only the box just opened takes the caret - a poll redrawing every zone must
@@ -79,23 +74,18 @@ export const NoteZone = ({ path, line, done, commit }: NoteZoneProps) => {
     setDraft(value);
   };
 
-  const closeConversation = () => {
-    closedThreads.add(draftKey);
-    setIsClosed(true);
-  };
-
-  const reopen = () => {
-    closedThreads.delete(draftKey);
-    setIsClosed(false);
-  };
+  // closing is kept with the note, not in this zone: a poll's redraw remounts
+  // every zone, and every bubble counts a closed thread as resolved
+  const closeConversation = () => setClosed(path, line, true);
+  const reopen = () => setClosed(path, line, false);
 
   // the zone's own dom node belongs to monaco, which writes an inline display
   // onto it - so the layout lives on a wrapper of ours inside it
-  if (isClosed) {
+  if (isClosed(note)) {
     return (
       <div class="note-zone note-zone-closed">
         <button type="button" class="note-reopen" onClick={reopen}>
-          {messages.length} note{messages.length === 1 ? "" : "s"} · reopen
+          {messages.length} note{messages.length === 1 ? "" : "s"} · closed · reopen
         </button>
       </div>
     );
