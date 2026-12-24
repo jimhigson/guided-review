@@ -2253,7 +2253,9 @@ const readActionOutputs = async (stores: ReviewStore[]): Promise<void> => {
     }
     try {
       const headSha = gitOut(reviewPage.repo, "rev-parse", "--verify", "-q", `${store.head}^{commit}`);
-      const read = await actionReader.read(store.head, headSha);
+      // the checked-out PR's config is the working tree's, edits and all;
+      // any other's is its own branch's, wherever the checkout is
+      const read = await actionReader.read(store.head, headSha, store.id === reviewPage.editableReviewId());
       if (read === undefined) {
         actionOutputs.delete(store.id);
       } else {

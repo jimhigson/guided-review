@@ -965,9 +965,15 @@ the PR, where the rest of the team will see it.
 
 A repo can ask for outputs of its GitHub Actions runs - a size report, a
 coverage summary, a benchmark - to sit at the top of each PR's review, in
-**`.guidedReview/config.json`** at the top of the repo being reviewed (the
-served checkout's working tree, read every round, so an edit to it shows
-within a minute):
+**`.guidedReview/config.json`** at the top of the repo being reviewed. It
+lives in the repo, so **each PR's config is its own branch's**: committed
+into a PR, it applies to that PR wherever the served checkout is. For the
+PR checked out, the working tree's copy comes first, so an edit to it shows
+within a minute; for any other, its branch's committed copy, then the
+working tree's. Failing all of those, the default branch's (`origin/HEAD`,
+`origin/main`, `main`). An untracked config in the checkout of a PR comes
+into that PR's view as a new file - commit it, or list `.guidedReview/` in
+`.git/info/exclude`.
 
 ```json
 {

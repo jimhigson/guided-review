@@ -3260,7 +3260,8 @@ process.stdout.write(typeof value === "string" ? value : JSON.stringify(value));
   await page.close();
   server.stop();
 
-  // a stack, for the PRs' "…" - in a repo with no config, which shows no CI
+  // a stack, for the PRs' "…" - and a config committed in one PR's branch
+  // alone, with the checkout on a branch that has none
   const stackRepo = fresh("repo-ad-stack");
   gitInit(stackRepo);
   write(stackRepo, { "README.md": "ad\n" });
@@ -3268,7 +3269,9 @@ process.stdout.write(typeof value === "string" ? value : JSON.stringify(value));
   write(stackRepo, { "a.ts": "export const a = 1;\n" });
   sh("git add -A && git commit -qm 'one: add a' && git checkout -qb two", stackRepo);
   write(stackRepo, { "b.ts": "export const b = 1;\n" });
-  sh("git add -A && git commit -qm 'two: add b' && git checkout -q main", stackRepo);
+  sh("git add -A && git commit -qm 'two: add b'", stackRepo);
+  write(stackRepo, { ".guidedReview/config.json": JSON.stringify({ actionOutputs: [config.actionOutputs[0]] }) });
+  sh("git add -A && git commit -qm 'two: show the size report' && git checkout -q main", stackRepo);
   sh("git remote add origin https://github.invalid/acme/widgets.git", stackRepo);
   sh("git update-ref refs/remotes/origin/one one && git update-ref refs/remotes/origin/two two", stackRepo);
   const dir = fresh("stack-ad");
@@ -3286,7 +3289,7 @@ process.stdout.write(typeof value === "string" ? value : JSON.stringify(value));
   writeFileSync(join(dir, "2.groups.json"), JSON.stringify({ meta: { title: "two" }, groups: [{ title: "two", items: [{ path: "b.ts", status: "A" }] }] }));
   const stackHtml = join(ROOT, "ad-stack.html");
   sh(`node ${SKILL}/buildStack.ts --dir ${dir} --out ${stackHtml} --repo .`, stackRepo);
-  const stackServer = await serve(stackRepo, stackHtml);
+  const stackServer = await serve(stackRepo, stackHtml, { env: { PATH: `${fake}:${process.env.PATH}` }, args: ["--actions-every", "1"] });
   const stacked = await open(stackServer.port);
   const step = (label) => stacked.page.locator(".stack-step", { has: stacked.page.locator(".stack-number", { hasText: new RegExp(`^${label}$`) }) });
   const prLink = async (label) => {
@@ -3298,8 +3301,14 @@ process.stdout.write(typeof value === "string" ? value : JSON.stringify(value));
   };
   check(S, "a PR's … menu has View on GitHub, linking to the PR", (await prLink("#2")) === "https://github.invalid/acme/widgets/pull/2");
   check(S, "...and for a branch with no PR, to the branch", (await prLink("one")) === "https://github.invalid/acme/widgets/tree/one");
+  await stacked.page.goto(`http://127.0.0.1:${stackServer.port}/?review=2`);
+  await stacked.page.waitForSelector(".row", { state: "attached" });
+  const fromBranch = await until(async () => (await stacked.page.locator(".ci-output .ci-title", { hasText: /^site size$/ }).count()) === 1, 20_000);
+  check(S, "a config committed in a PR's branch shows that PR's CI, though the checkout's branch has none", fromBranch === true);
+  await step("one").locator("button.stack-pr").click();
+  await until(async () => (await stacked.page.locator(".stack-pr.is-current .stack-number").textContent())?.trim() === "one");
   await sleep(2500);
-  check(S, "a repo with no config shows no CI outputs at all", (await stacked.page.locator(".ci-outputs").count()) === 0);
+  check(S, "...and a PR whose branch, checkout and default branch have none shows no CI at all", (await stacked.page.locator(".ci-outputs").count()) === 0);
   check(S, "no page errors on the stack", stacked.errors.length === 0, stacked.errors.slice(0, 3).join(" | "));
   await stacked.page.close();
   stackServer.stop();

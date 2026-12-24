@@ -41,7 +41,8 @@ export type ActionOutput = {
 
 export type ActionOutputs = {
   fetchedAt: string;
-  /** the config file, relative to the repo */
+  /** where the config was read: the working tree's .guidedReview/config.json,
+      or a branch's committed copy (tss-webgl:.guidedReview/config.json) */
   configFile: string;
   /** the PR's head branch, whose runs these are */
   branch: string;

@@ -36,6 +36,11 @@
  * `open: false` starts an output folded; the reader's own folding is
  * remembered by the page either way.
  *
+ * The config lives in the repo, so each PR's comes from its own branch:
+ * committed there, it applies to that PR wherever the served checkout is
+ * (readConfig has the order - the working tree first for the PR checked
+ * out, so an edit shows within a round).
+ *
  * serve.ts reads these itself, every minute, for every PR the page carries
  * that has a head branch - nothing to run beside it. Run this file directly
  * to see what a config finds for a branch, without a page:
@@ -46,7 +51,7 @@
  * already do. A finished job's output never changes, so each is read once.
  */
 
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, relative, resolve } from "node:path";
@@ -57,7 +62,10 @@ import { type ActionOutput, type ActionOutputs, type ActionRun } from "./src/act
 
 const execFileAsync = promisify(execFile);
 
-export const configFileOf = (repo: string): string => join(repo, ".guidedReview", "config.json");
+/** where in a repo its config is */
+export const configPath = ".guidedReview/config.json";
+
+export const configFileOf = (repo: string): string => join(repo, configPath);
 
 export type ActionOutputConfig = {
   title?: string;
@@ -90,24 +98,69 @@ const faultOf = (entry: ActionOutputConfig): string | undefined => {
   return undefined;
 };
 
-/** the repo's config, where it has one - undefined when it hasn't, which is
-    every repo that never asked for any of this */
-export const readConfig = (repo: string): { entries: ActionOutputConfig[]; error?: string } | undefined => {
-  const file = configFileOf(repo);
-  if (!existsSync(file)) {
+/** the config as a commit has it - undefined where that commit hasn't one,
+    or the ref doesn't exist here */
+const committedConfig = (repo: string, ref: string): string | undefined => {
+  try {
+    return execFileSync("git", ["show", `${ref}:${configPath}`], {
+      cwd: repo,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+  } catch {
+    return undefined;
+  }
+};
+
+/**
+ * the config for a PR, where there is one - undefined when there is none
+ * anywhere, which is every repo that never asked for any of this. It lives
+ * in the repo, so a PR's own branch is where its config is: committed
+ * there, it applies to that PR wherever the served checkout is. In order:
+ *
+ *   - the working tree, first for the PR checked out there (its branch, as
+ *     edited - so an edit to the config shows within a round)
+ *   - the PR's head branch, as committed
+ *   - the working tree, for any other PR - whatever the checkout has
+ *   - the repo's default branch (origin/HEAD, else origin/main, else main)
+ */
+export const readConfig = (
+  repo: string,
+  branch?: string,
+  checkedOut = false,
+): { entries: ActionOutputConfig[]; from: string; error?: string } | undefined => {
+  const onDisk = (): { text: string; from: string } | undefined => {
+    const file = configFileOf(repo);
+    return existsSync(file) ? { text: readFileSync(file, "utf8"), from: configPath } : undefined;
+  };
+  const inCommit = (ref: string | undefined): { text: string; from: string } | undefined => {
+    if (ref === undefined) {
+      return undefined;
+    }
+    const text = committedConfig(repo, ref);
+    return text === undefined ? undefined : { text, from: `${ref}:${configPath}` };
+  };
+  const found =
+    (checkedOut ? onDisk() : undefined) ??
+    inCommit(branch) ??
+    (checkedOut ? undefined : onDisk()) ??
+    inCommit("origin/HEAD") ??
+    inCommit("origin/main") ??
+    inCommit("main");
+  if (found === undefined) {
     return undefined;
   }
   try {
-    const config = JSON.parse(readFileSync(file, "utf8")) as { actionOutputs?: unknown };
+    const config = JSON.parse(found.text) as { actionOutputs?: unknown };
     if (config.actionOutputs === undefined) {
-      return { entries: [] };
+      return { entries: [], from: found.from };
     }
     if (!Array.isArray(config.actionOutputs)) {
-      return { entries: [], error: `${relative(repo, file)}: "actionOutputs" should be a list` };
+      return { entries: [], from: found.from, error: `${found.from}: "actionOutputs" should be a list` };
     }
-    return { entries: config.actionOutputs as ActionOutputConfig[] };
+    return { entries: config.actionOutputs as ActionOutputConfig[], from: found.from };
   } catch (error) {
-    return { entries: [], error: `${relative(repo, file)} can't be read: ${(error as Error).message}` };
+    return { entries: [], from: found.from, error: `${found.from} can't be read: ${(error as Error).message}` };
   }
 };
 
@@ -306,9 +359,10 @@ export class ActionOutputReader {
   }
 
   /** every output the config asks for, on one branch - undefined where the
-      repo has no config at all */
-  async read(branch: string, headSha?: string): Promise<ActionOutputs | undefined> {
-    const config = readConfig(this.repo);
+      repo has no config at all. `checkedOut`: the branch is the one the
+      served checkout has, whose working tree is its config first */
+  async read(branch: string, headSha?: string, checkedOut = false): Promise<ActionOutputs | undefined> {
+    const config = readConfig(this.repo, branch, checkedOut);
     if (config === undefined) {
       return undefined;
     }
@@ -332,7 +386,7 @@ export class ActionOutputReader {
       outputs.push(output);
       const fault = faultOf(entry);
       if (fault !== undefined) {
-        output.error = `${relative(this.repo, configFileOf(this.repo))}: this output ${fault}`;
+        output.error = `${config.from}: this output ${fault}`;
         continue;
       }
       try {
@@ -403,7 +457,7 @@ export class ActionOutputReader {
 
     return {
       fetchedAt: new Date().toISOString(),
-      configFile: relative(this.repo, configFileOf(this.repo)),
+      configFile: config.from,
       branch,
       ...(headSha === undefined ? {} : { headSha }),
       outputs,
@@ -421,7 +475,7 @@ if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(resolve(p
   const repo = resolve(values.repo ?? process.cwd());
   const read = await new ActionOutputReader(repo).read(values.branch);
   if (read === undefined) {
-    console.log(`${configFileOf(repo)} doesn't exist - nothing is asked for`);
+    console.log(`no ${configPath} in ${repo}, on ${values.branch} or the default branch - nothing is asked for`);
     process.exit(1);
   }
   if (read.error !== undefined) {
