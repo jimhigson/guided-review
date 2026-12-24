@@ -13,6 +13,8 @@
     "@headless-tree/core": "1.7.0",
     "@headless-tree/react": "1.7.0",
     "chokidar": "^5.0.0",
+    "dompurify": "3.5.2",
+    "marked": "18.0.4",
     "preact": "11.0.0-beta.1",
     "react-resizable-panels": "^3.0.6",
     "snarkdown-in-react": "2.1.0"
@@ -20,6 +22,7 @@
   "devDependencies": {
     "@types/node": "^24.0.0",
     "bootstrap-icons": "1.13.1",
+    "mermaid": "13.0.0",
     "monaco-editor": "0.52.2",
     "playwright": "1.61.1",
     "typescript": "^5.9.2",

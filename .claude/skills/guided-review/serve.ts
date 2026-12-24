@@ -86,7 +86,9 @@ const gitOut = (repo: string, ...args: string[]): string | undefined => {
 };
 
 import { forkBaseOf } from "./forkPoint.ts";
+import { ActionOutputReader } from "./actionOutputs.ts";
 import { commentOnPr, fetchPrComments, replyToThread } from "./github.ts";
+import { type ActionOutputs } from "./src/actionTypes.ts";
 import { type GithubReview } from "./src/githubTypes.ts";
 import { changeIdOf } from "./src/sinceTicked.ts";
 import { isBehindHere, nameOfCommit, pushStateOf } from "./reviewAssembly.ts";
@@ -150,9 +152,30 @@ const serveMonaco = (path: string, response: ServerResponse): void => {
   response.end(body);
 };
 
+/* mermaid draws the charts a CI output can carry (ActionOutputs.tsx). It is
+   only ever loaded by a page showing one, so it is served the way monaco is,
+   from this install, but its absence costs nothing more than the charts */
+const mermaidDir = join(skillDir, "node_modules", "mermaid", "dist");
+
+const serveMermaid = (path: string, response: ServerResponse): void => {
+  const target = join(mermaidDir, path.slice("/mermaid/".length));
+  const inside = relative(mermaidDir, target);
+  if (inside.startsWith("..") || !existsSync(target) || !statSync(target).isFile()) {
+    respondJson(response, 404, { error: `no such mermaid file: ${path}` });
+    return;
+  }
+  const body = readFileSync(target);
+  response.writeHead(200, {
+    "Content-Type": target.endsWith(".mjs") || target.endsWith(".js") ? "text/javascript" : "application/octet-stream",
+    "Content-Length": body.length,
+    "Cache-Control": "max-age=86400",
+  });
+  response.end(body);
+};
+
 const sha256 = (text: string): string => createHash("sha256").update(text, "utf8").digest("hex");
 
-type Options = { html: string; repo: string; port: number; open: boolean };
+type Options = { html: string; repo: string; port: number; open: boolean; actionsEvery: number };
 
 const parseOptions = (): Options => {
   const { values } = parseArgs({
@@ -161,11 +184,13 @@ const parseOptions = (): Options => {
       repo: { type: "string", default: process.cwd() },
       port: { type: "string", default: "0" },
       open: { type: "boolean", default: false },
+      // how often to read the CI outputs .guidedReview/config.json asks for
+      "actions-every": { type: "string", default: "60" },
       help: { type: "boolean", default: false },
     },
   });
   if (values.help === true || values.html === undefined) {
-    console.log("serve.ts --html <review.html> [--repo .] [--port 0] [--open]");
+    console.log("serve.ts --html <review.html> [--repo .] [--port 0] [--open] [--actions-every 60]");
     process.exit(values.html === undefined ? 1 : 0);
   }
   return {
@@ -173,6 +198,7 @@ const parseOptions = (): Options => {
     repo: resolve(values.repo),
     port: Number(values.port),
     open: values.open,
+    actionsEvery: Math.max(1, Number(values["actions-every"]) || 60),
   };
 };
 
@@ -1883,6 +1909,10 @@ const handleGet = (
     serveMonaco(path, response);
     return;
   }
+  if (path.startsWith("/mermaid/")) {
+    serveMermaid(path, response);
+    return;
+  }
   if (path === "/" || path === "/index.html") {
     const body = Buffer.from(reviewPage.page(), "utf8");
     response.writeHead(200, {
@@ -1906,6 +1936,14 @@ const handleGet = (
       return;
     }
     respondJson(response, 200, store.readGithub() ?? null);
+    return;
+  }
+  if (path === "/actions") {
+    if (store === undefined) {
+      respondJson(response, 404, { error: "unknown review" });
+      return;
+    }
+    respondJson(response, 200, actionOutputs.get(store.id) ?? null);
     return;
   }
   if (path === "/payload") {
@@ -2069,6 +2107,8 @@ const handlePost = (
       notes: store.readNotes(),
       ticked: store.readTicks(),
       github: store.readGithub() ?? null,
+      // what the PR's CI said, where the repo's config asks for any
+      actions: actionOutputs.get(store.id) ?? null,
       files: editable ? reviewPage.fileState((body.paths as string[]) ?? []) : {},
       // what the page now being served was built at - a page built at
       // something else takes the new build in
@@ -2098,6 +2138,11 @@ const handlePost = (
       stack: reviewPage.stackNow(),
       stale: reviewPage.stale(),
     });
+    return;
+  }
+  /* the reader asking for the CI outputs again now, not at the next round */
+  if (path === "/actions-refresh") {
+    void readActionOutputs([store]).then(() => respondJson(response, 200, actionOutputs.get(store.id) ?? null));
     return;
   }
   /* answering a PR comment from the page: the reply is posted to the forge as
@@ -2193,6 +2238,40 @@ const handlePost = (
 const options = parseOptions();
 const reviewPage = new ReviewPage(options.html, options.repo);
 
+/* what each PR's CI said, as .guidedReview/config.json in the checkout asks
+   (actionOutputs.ts) - by review store id. Read every --actions-every
+   seconds, for every carried PR with a head branch; a repo with no config
+   costs one existsSync a round */
+const actionReader = new ActionOutputReader(reviewPage.repo);
+const actionOutputs = new Map<string, ActionOutputs>();
+let actionRound: Promise<void> | undefined;
+
+const readActionOutputs = async (stores: ReviewStore[]): Promise<void> => {
+  for (const store of stores) {
+    if (store.head === undefined) {
+      continue;
+    }
+    try {
+      const headSha = gitOut(reviewPage.repo, "rev-parse", "--verify", "-q", `${store.head}^{commit}`);
+      const read = await actionReader.read(store.head, headSha);
+      if (read === undefined) {
+        actionOutputs.delete(store.id);
+      } else {
+        actionOutputs.set(store.id, read);
+      }
+    } catch (error) {
+      console.error(`  CI outputs for ${store.label}: ${(error as Error).message.split("\n")[0]}`);
+    }
+  }
+};
+
+const actionsRound = (): void => {
+  // one round at a time: a slow GitHub mustn't pile them up
+  actionRound ??= readActionOutputs(reviewPage.stores()).finally(() => {
+    actionRound = undefined;
+  });
+};
+
 const server = createServer((request, response) => {
   const url = new URL(request.url ?? "/", "http://localhost");
   const path = url.pathname;
@@ -2200,7 +2279,7 @@ const server = createServer((request, response) => {
 
   // /state is polled every couple of seconds, and monaco is dozens of asset
   // requests; logging them buries everything else
-  if (!["/notes", "/ticks", "/state", "/favicon.ico"].includes(path) && !path.startsWith("/vs/")) {
+  if (!["/notes", "/ticks", "/state", "/favicon.ico"].includes(path) && !path.startsWith("/vs/") && !path.startsWith("/mermaid/")) {
     console.log(`  ${request.method ?? "?"} ${path}`);
   }
 
@@ -2237,6 +2316,9 @@ const server = createServer((request, response) => {
 // edits made in the checkout while it is on a PR's review edits are folded
 // into them as they settle
 setInterval(() => reviewPage.foldCheckout(), 1_000).unref();
+
+actionsRound();
+setInterval(actionsRound, options.actionsEvery * 1_000).unref();
 
 // the stack is followed as PRs join it or leave
 const followEvery = reviewPage.followEveryMs();

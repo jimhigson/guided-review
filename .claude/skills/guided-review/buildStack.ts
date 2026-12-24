@@ -73,6 +73,7 @@ import {
   type ReviewOptions,
   stackHeadRef,
   stackTrunkRef,
+  githubRepoUrl,
 } from "./reviewAssembly.ts";
 import {
   type ChangeSize,
@@ -511,7 +512,9 @@ const main = async (): Promise<void> => {
     repo,
     stack.entries.map((entry, index) => ({ key: entry.key, base: baseOf(index), head: headRefOf(entry) })),
   );
-  const shell: ReviewShell = { reviews, current, edits };
+  // where "View on GitHub" goes, for each PR and each of their commits
+  const onGithub = githubRepoUrl(repo);
+  const shell: ReviewShell = { reviews, current, edits, ...(onGithub === undefined ? {} : { forge: onGithub }) };
   progress({ state: "page" });
   const { script, css } = await buildPage();
   // how to build this page again - for the server, once the page itself has

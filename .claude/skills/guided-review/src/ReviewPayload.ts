@@ -414,6 +414,10 @@ export type ReviewShell = {
       where the review isn't of a PR (a working tree, a commit), and from a
       page built before this */
   edits?: EditIndex;
+  /** the repo's own page on GitHub (https://github.com/owner/name), from its
+      origin remote - where "View on GitHub" sends a commit, or a branch with
+      no PR. Absent for a repo on any other forge, or a page built before it */
+  forge?: string;
 };
 
 /** a file in reading order, carrying where it sits in the document */

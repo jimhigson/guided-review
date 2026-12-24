@@ -670,6 +670,23 @@ export const reviewId = (repo: string, options: ReviewOptions): string => {
   return `${slug(name)}-${slug(scope)}-${sha256(`${home}|${scope}`).slice(0, 8)}`;
 };
 
+/** the repo's own page on GitHub (https://github.com/owner/name), from its
+    origin remote - undefined for a repo with no origin, or one on any other
+    forge: every other forge lays its pages out differently, and no link is
+    better than a wrong one */
+export const githubRepoUrl = (repo: string): string | undefined => {
+  if (!git(repo, "remote").split("\n").includes("origin")) {
+    return undefined;
+  }
+  const remote = git(repo, "remote", "get-url", "origin").trim();
+  // git@host:owner/name.git, https://host/owner/name.git, ssh://git@host/owner/name
+  const match = /(?:@|\/\/)(?<host>[^/:]+)[/:](?<owner>[^/]+)\/(?<name>.+?)(?:\.git)?$/.exec(remote);
+  if (match?.groups === undefined || !match.groups.host?.includes("github")) {
+    return undefined;
+  }
+  return `https://${match.groups.host}/${match.groups.owner}/${match.groups.name}`;
+};
+
 /** where this change can be read on the forge, from the origin remote */
 export const webUrl = (repo: string, options: ReviewOptions): string | undefined => {
   if (options.github === "none" || options.mode === "worktree") {
@@ -687,20 +704,10 @@ export const webUrl = (repo: string, options: ReviewOptions): string | undefined
     return options.github;
   }
 
-  // a repo with no origin has nowhere to link to - no links, not a failed build
-  if (!git(repo, "remote").split("\n").includes("origin")) {
+  const base = githubRepoUrl(repo);
+  if (base === undefined) {
     return undefined;
   }
-  const remote = git(repo, "remote", "get-url", "origin").trim();
-  // git@host:owner/name.git, https://host/owner/name.git, ssh://git@host/owner/name
-  const match = /(?:@|\/\/)(?<host>[^/:]+)[/:](?<owner>[^/]+)\/(?<name>.+?)(?:\.git)?$/.exec(remote);
-  if (match?.groups === undefined || !match.groups.host?.includes("github")) {
-    // every other forge anchors its diffs differently; the page carries the
-    // diffs anyway, so no link is better than a wrong one
-    return undefined;
-  }
-
-  const base = `https://${match.groups.host}/${match.groups.owner}/${match.groups.name}`;
   if (options.pr !== undefined) {
     return `${base}/pull/${options.pr}/files`;
   }

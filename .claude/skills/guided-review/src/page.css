@@ -2154,6 +2154,36 @@ button.stack-restack {
 }
 
 .commit-step:hover { border-color: var(--pr); }
+
+/* a commit and its "…", one pill: the pill draws the box */
+.commit-pill {
+  display: inline-flex;
+  align-items: stretch;
+  flex: none;
+  border: 1px solid var(--rule);
+  background: var(--control-bg);
+}
+
+.commit-pill > .commit-step { border: 0; background: none; }
+.commit-pill:hover { border-color: var(--pr); }
+.commit-pill:has(.commit-step.is-current) { background: var(--pr); border-color: var(--pr); }
+
+.commit-more {
+  flex: none;
+  font-family: var(--body);
+  font-size: 0.9rem;
+  line-height: 1;
+  color: var(--ink-soft);
+  background: none;
+  border: 0;
+  border-left: 1px solid var(--rule);
+  padding: 0 0.35rem;
+  cursor: pointer;
+}
+
+.commit-more:hover,
+.commit-more[aria-expanded="true"] { color: var(--pr); background: var(--accent-soft); }
+.commit-pill:has(.commit-step.is-current) .commit-more { color: var(--pr-ink); border-left-color: var(--pr-edge); }
 .commit-step:focus-visible { outline: 2px solid var(--pr); outline-offset: 2px; }
 
 .commit-step.is-current {
@@ -2345,6 +2375,88 @@ h2.band .commit-sha {
 .pr-talk-when { margin-left: auto; color: var(--ink-faint); }
 .pr-talk-body { padding: 0.2rem 0.7rem 0.6rem; }
 
+/* ---- what the PR's CI said ----------------------------------------------
+   one fold per output the repo's .guidedReview/config.json asks for, above
+   the PR's conversation. The body is GitHub markdown - tables, <details>,
+   <sub> - drawn close to the way GitHub draws it, in the page's colours */
+
+.ci-outputs { display: flex; flex-direction: column; gap: 0.5rem; margin-bottom: 0.5rem; }
+
+.ci-output { border: 1px solid var(--rule); background: var(--card); }
+.ci-output.is-failure { border-left: 3px solid var(--del); }
+
+.ci-head {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.4rem 0.7rem;
+  font-family: var(--body);
+  font-size: 1rem;
+  color: var(--ink-soft);
+  cursor: pointer;
+  list-style: none;
+}
+
+.ci-head::-webkit-details-marker { display: none; }
+.ci-head::before { content: "▸"; color: var(--ink-faint); flex: none; }
+.ci-output[open] > .ci-head::before { content: "▾"; }
+
+.ci-title { color: var(--ink); font-weight: 600; }
+.ci-conclusion { font-weight: 700; }
+.ci-output.is-success .ci-conclusion { color: var(--new); }
+.ci-output.is-failure .ci-conclusion { color: var(--del); }
+.ci-run { color: var(--pr); font-family: var(--mono); }
+.ci-sha { font-family: var(--mono); color: var(--ink-soft); }
+.ci-sha.is-behind { color: var(--mod); }
+.ci-newer { color: var(--mod); }
+.ci-when { margin-left: auto; color: var(--ink-faint); }
+
+.ci-refresh {
+  flex: none;
+  font-size: 1rem;
+  line-height: 1;
+  color: var(--ink-soft);
+  background: none;
+  border: 0;
+  border-radius: 3px;
+  padding: 0.1rem 0.3rem;
+  cursor: pointer;
+}
+
+.ci-refresh:hover:not(:disabled) { color: var(--pr); background: var(--accent-soft); }
+.ci-refresh:disabled { color: var(--ink-faint); cursor: progress; }
+
+.ci-error { margin: 0 0.7rem 0.6rem; color: var(--mod); font-size: 0.9rem; }
+.ci-outputs > .ci-error { margin: 0; }
+
+.ci-body {
+  padding: 0 0.9rem 0.7rem;
+  font-size: 0.9rem;
+  line-height: 1.45;
+  color: var(--ink);
+  overflow-x: auto;
+}
+
+.ci-body:empty { display: none; }
+.ci-body h1, .ci-body h2, .ci-body h3, .ci-body h4 { margin: 0.8em 0 0.4em; font-size: 1em; }
+.ci-body h1, .ci-body h2, .ci-body h3 { font-size: 1.1em; }
+.ci-body p { margin: 0.4em 0; }
+.ci-body a { color: var(--accent); }
+.ci-body code { font-family: var(--mono); font-size: 0.92em; background: var(--accent-soft); padding: 0 0.25em; border-radius: 3px; }
+.ci-body pre { overflow-x: auto; padding: 0.5rem; background: var(--paper); border: 1px solid var(--rule); }
+.ci-body pre code { background: none; padding: 0; }
+.ci-body sub { font-size: 0.85em; color: var(--ink-soft); vertical-align: baseline; display: inline-block; }
+.ci-body details { margin: 0.3em 0; }
+.ci-body details details { margin-left: 1em; }
+.ci-body summary { cursor: pointer; color: var(--ink-soft); }
+.ci-body table { border-collapse: collapse; margin: 0.5em 0; font-variant-numeric: tabular-nums; }
+.ci-body th, .ci-body td { border: 1px solid color-mix(in srgb, var(--ink) 16%, transparent); padding: 0.25em 0.6em; vertical-align: top; text-align: left; }
+.ci-body th { background: var(--accent-soft); font-weight: 600; }
+.ci-body tr:nth-child(2n) td { background: color-mix(in srgb, var(--accent-soft) 40%, transparent); }
+.ci-body img { max-width: 100%; }
+.ci-body .ci-chart { margin: 0.5em 0; overflow-x: auto; }
+.ci-body .ci-chart svg { max-width: 100%; height: auto; }
+
 /* the whole-stack review leads with what each PR of the stack does, in its
    own author's words - one block apiece inside the lede */
 .pr-summary { display: block; }
@@ -2452,7 +2564,8 @@ a.also-place:hover { text-decoration: underline; }
 .stack-pr-pill.is-current .stack-pr-more { color: var(--pr-ink); border-left-color: var(--pr-edge); }
 .stack-pr.is-unreviewed + .stack-pr-more { border-left: 0; }
 
-.stack-pr-menu {
+/* a "…" menu, of a PR or a commit */
+.more-menu {
   position: fixed;
   inset: auto;
   margin: 0;
@@ -2465,8 +2578,10 @@ a.also-place:hover { text-decoration: underline; }
   box-shadow: 0 6px 20px rgb(0 0 0 / 0.18);
 }
 
-.stack-pr-menu [role="menuitem"] {
+.more-menu [role="menuitem"] {
   display: block;
+  box-sizing: border-box;
+  text-decoration: none;
   width: 100%;
   text-align: left;
   font-family: var(--body);
@@ -2480,9 +2595,9 @@ a.also-place:hover { text-decoration: underline; }
   white-space: nowrap;
 }
 
-.stack-pr-menu [role="menuitem"]:hover:not(:disabled),
-.stack-pr-menu [role="menuitem"]:focus-visible { background: var(--accent-soft); outline: none; }
-.stack-pr-menu [role="menuitem"]:disabled { color: var(--ink-faint); cursor: default; }
+.more-menu [role="menuitem"]:hover:not(:disabled),
+.more-menu [role="menuitem"]:focus-visible { background: var(--accent-soft); outline: none; }
+.more-menu [role="menuitem"]:disabled { color: var(--ink-faint); cursor: default; }
 
 
 .stack-pr-pill {

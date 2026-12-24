@@ -71,10 +71,11 @@ const build = (repo, name, groups, args) => {
 };
 
 const servers = [];
-const serve = async (repo, html) => {
-  const proc = spawn(process.execPath, [`${SKILL}/serve.ts`, "--html", html, "--repo", ".", "--port", "0"], {
+const serve = async (repo, html, { env = {}, args = [] } = {}) => {
+  const proc = spawn(process.execPath, [`${SKILL}/serve.ts`, "--html", html, "--repo", ".", "--port", "0", ...args], {
     cwd: repo,
     stdio: ["ignore", "pipe", "pipe"],
+    env: { ...process.env, ...env },
   });
   let log = "";
   proc.stdout.on("data", (chunk) => (log += chunk));
@@ -2182,11 +2183,13 @@ const scenarioU = async () => {
   check(S, "...and hovering says so", /^api has never been pushed/.test((await tipOf("#2")) ?? ""), await tipOf("#2"));
 
   // the PR without a reading order: read here, not sent to the forge
-  check(S, "...its pill opens it in the page, not on the forge", (await step("#3").locator("a").count()) === 0 && (await step("#3").locator("button.stack-pr").count()) === 1);
+  check(S, "...its pill opens it in the page, not on the forge", (await step("#3").locator("a.stack-pr").count()) === 0 && (await step("#3").locator("button.stack-pr").count()) === 1);
   check(S, "...and says it is in path order", (await step("#3").locator(".stack-pr-pill .stack-unordered").count()) === 1);
   await step("#3").locator("button.stack-pr").click();
   const switched = await until(async () => (await page.locator(".stack-pr.is-current .stack-number").textContent())?.trim() === "#3");
-  check(S, "...where its files can be read", switched === true && (await page.locator(".row", { hasText: "src/ui/" }).count()) > 0);
+  // the pill can show the switch a moment before the rows do
+  const readable = await until(async () => (await page.locator(".row", { hasText: "src/ui/" }).count()) > 0, 10_000);
+  check(S, "...where its files can be read", switched === true && readable === true, `${switched} ${JSON.stringify(await rowsOf(page))}`);
 
   sh("git push -q origin auth", repo);
   const pushed = await until(async () => JSON.stringify(await unpushed()) === "[false,true,true]");
@@ -3048,7 +3051,261 @@ const scenarioAC = async () => {
   server.stop();
 };
 
-const scenarios = { AC: scenarioAC, AB: scenarioAB, AA: scenarioAA, Z: scenarioZ, Y: scenarioY, X: scenarioX, W: scenarioW, V: scenarioV, U: scenarioU, T: scenarioT, S: scenarioS, R: scenarioR, Q: scenarioQ, P: scenarioP, O: scenarioO, N: scenarioN, M: scenarioM, L: scenarioL, K: scenarioK, J: scenarioJ, I: scenarioI, H: scenarioH, G: scenarioG, A: scenarioA, B: scenarioB, C: scenarioC, D: scenarioD, E: scenarioE, F: scenarioF };
+/* ── AD: what the PR's CI said, at the top of it; and its pages on GitHub ──
+   The repo's .guidedReview/config.json asks for outputs of its workflows'
+   runs; the server reads them through gh - here a stand-in on its PATH that
+   answers from a routes file - and the page shows each in a fold above the
+   reading order. The "…" of a PR and of a commit link to it on GitHub. The
+   repos' origin is on a host that never resolves: a GitHub url to the page,
+   and nothing anyone could fetch */
+const scenarioAD = async () => {
+  const S = "AD";
+  const repo = fresh("repo-ad");
+  gitInit(repo);
+  const config = {
+    actionOutputs: [
+      { title: "site size", workflow: "size check", job: "size", start: "<!-- size -->", end: "[size]" },
+      { title: "tests", workflow: ".github/workflows/size.yml", job: "size", from: "check" },
+      { title: "lint", workflow: "nope", start: "<!-- lint -->" },
+      { title: "coverage", workflow: "size check" },
+    ],
+  };
+  write(repo, { "README.md": "ad\n", ".guidedReview/config.json": JSON.stringify(config, null, 2) });
+  sh("git add -A && git commit -qm trunk && git checkout -qb feature", repo);
+  write(repo, { "a.ts": "export const a = 1;\n" });
+  sh("git add -A && git commit -qm 'feature: add a'", repo);
+  write(repo, { "b.ts": "export const b = 1;\n" });
+  sh("git add -A && git commit -qm 'feature: add b'", repo);
+  sh("git remote add origin https://github.invalid/acme/widgets.git", repo);
+  const [first, head] = sh("git rev-list --reverse main..feature", repo).trim().split("\n");
+  // the first commit pushed, the second not yet
+  sh(`git update-ref refs/remotes/origin/feature ${first}`, repo);
+
+  // gh, as far as the server asks it: the api calls a round makes
+  const fake = fresh("fake-gh-ad");
+  writeFileSync(
+    join(fake, "gh"),
+    `#!/usr/bin/env node
+const fs = require("node:fs");
+const path = require("node:path");
+const dir = ${JSON.stringify(fake)};
+const args = process.argv.slice(2).filter((arg) => arg !== "--allow-escape-sequences");
+fs.appendFileSync(path.join(dir, "calls.log"), args.join(" ") + "\\n");
+if (args[0] !== "api") { process.stderr.write("fake gh: only api\\n"); process.exit(1); }
+const wanted = args[1].replace("repos/{owner}/{repo}/", "").split("?")[0];
+const routes = JSON.parse(fs.readFileSync(path.join(dir, "routes.json"), "utf8"));
+if (!(wanted in routes)) { process.stderr.write("gh: Not Found (HTTP 404) " + wanted + "\\n"); process.exit(1); }
+const value = routes[wanted];
+process.stdout.write(typeof value === "string" ? value : JSON.stringify(value));
+`,
+    { mode: 0o755 },
+  );
+  const at = "2026-12-23T22:19:25.9163449Z ";
+  const logOf = (size) =>
+    [
+      "##[group]Run size",
+      "\u001b[36mmeasuring...\u001b[0m",
+      "<!-- size -->",
+      "\u001b[1m### 📡 real network cost\u001b[0m",
+      "",
+      "| | PR | vs main |",
+      "| --- | --- | --- |",
+      `| 🎮 to game | ${size} | 🤷 ±0 B<br>*was 762.5 kB* |`,
+      "",
+      "<details><summary>changed files</summary>",
+      "",
+      "| file | delta |",
+      "| --- | --- |",
+      "| game.js | +1 B |",
+      "",
+      "</details>",
+      "",
+      '<script>window.__ciRan = true</script><img src="x" onerror="window.__ciRan = true">',
+      "<sub>measured by [size](https://example.invalid/size)</sub>",
+      "",
+      "```mermaid",
+      "xychart-beta",
+      '  title "to game"',
+      '  x-axis ["a", "b", "c"]',
+      '  y-axis "kB" 0 --> 10',
+      "  line [1, 5, 3]",
+      "```",
+      "[size] comment posted",
+      "##[endgroup]",
+    ]
+      .map((line) => `${at}${line}`)
+      .join("\n");
+  const runOf = (id, number, status, conclusion, sha) => ({
+    id, run_number: number, status, conclusion, head_sha: sha, event: "pull_request",
+    html_url: `https://github.invalid/acme/widgets/actions/runs/${id}`, created_at: "2026-12-23T22:00:00Z", updated_at: "2026-12-23T22:20:00Z",
+  });
+  const jobOf = (id, run) => ({ id, name: "size", status: "completed", conclusion: "success", html_url: `https://github.invalid/acme/widgets/actions/runs/${run}/job/${id}` });
+  const routes = {
+    "actions/workflows": { workflows: [{ id: 11, name: "size check", path: ".github/workflows/size.yml" }] },
+    // a run of the head still going; the newest finished one is of the commit before
+    "actions/workflows/11/runs": { workflow_runs: [runOf(902, 8, "in_progress", null, head), runOf(901, 7, "completed", "success", first)] },
+    "actions/runs/901/jobs": { jobs: [jobOf(5001, 901)] },
+    "actions/jobs/5001/logs": logOf("762.4 kB"),
+    "check-runs/5001": { output: { title: "4 passed", summary: "**4** tests passed", text: null } },
+  };
+  writeFileSync(join(fake, "routes.json"), JSON.stringify(routes));
+
+  const groups = join(ROOT, "ad.json");
+  writeFileSync(groups, JSON.stringify({ meta: { title: "feature" }, groups: [{ title: "x", items: [{ path: "a.ts", status: "A" }, { path: "b.ts", status: "A" }] }] }));
+  const html = join(ROOT, "ad.html");
+  sh(`node ${SKILL}/build.ts --groups ${groups} --out ${html} --repo . --mode pr --base main --head feature --id ad-${Date.now()}`, repo);
+  const server = await serve(repo, html, { env: { PATH: `${fake}:${process.env.PATH}` }, args: ["--actions-every", "1"] });
+  const { page, errors } = await open(server.port);
+
+  const output = (title) => page.locator(".ci-output", { has: page.locator(".ci-title", { hasText: new RegExp(`^${title}$`) }) });
+  const size = output("site size");
+  const shown = await until(async () => (await size.locator(".ci-body table").count()) > 0, 20_000);
+  const placed = await page.evaluate(() => {
+    const outputs = document.querySelector(".ci-outputs");
+    const order = document.querySelector("main");
+    return outputs !== null && order !== null && (outputs.compareDocumentPosition(order) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+  });
+  check(S, "a CI output the repo's config asks for shows at the top of the PR, above the reading order", shown === true && placed, `shown ${shown} placed ${placed}`);
+  check(S, "...open, at first", await size.evaluate((node) => node.open));
+  const body = await size.locator(".ci-body").innerText();
+  check(S, "...its table is a table, and its html fold a fold", (await size.locator(".ci-body table td", { hasText: "762.4 kB" }).count()) === 1 && (await size.locator(".ci-body details > summary", { hasText: "changed files" }).count()) === 1);
+  check(
+    S,
+    "...cut from its start line to its end, the log's timestamps and colours gone",
+    (await size.locator(".ci-body h3").innerText()) === "📡 real network cost" && !/measuring|comment posted|2026-12-23T|\u001b/.test(body),
+    body.slice(0, 160),
+  );
+  const unsafe = await page.evaluate(() => ({
+    ran: window.__ciRan === true,
+    scripts: document.querySelectorAll(".ci-body script").length,
+    handlers: [...document.querySelectorAll(".ci-body *")].filter((node) => [...node.attributes].some((attribute) => attribute.name.startsWith("on"))).length,
+  }));
+  check(S, "...a script in it is not run, nor kept", !unsafe.ran && unsafe.scripts === 0 && unsafe.handlers === 0, JSON.stringify(unsafe));
+  check(S, "...its links open in a tab of their own", await size.locator(".ci-body a").evaluateAll((links) => links.length > 0 && links.every((link) => link.target === "_blank" && link.rel === "noreferrer")));
+  const charted = await until(async () => (await size.locator(".ci-chart svg").count()) === 1, 20_000);
+  check(S, "...its mermaid chart is drawn", charted === true, `${await size.locator(".ci-chart svg").count()} charts, ${await size.locator("pre[data-chart]").count()} not drawn`);
+  check(
+    S,
+    "...it says which run, linking to its job, and that the run was of an earlier commit",
+    (await size.locator(".ci-run").innerText()).includes("run #7") &&
+      (await size.locator(".ci-run").getAttribute("href")) === "https://github.invalid/acme/widgets/actions/runs/901/job/5001" &&
+      (await size.locator(".ci-sha.is-behind").count()) === 1,
+    await size.locator(".ci-head").innerText(),
+  );
+  check(S, "...and that a newer run is going", (await size.locator(".ci-newer").innerText().catch(() => "")) === "a newer run is running");
+  check(S, "an output from a job's check run shows too, the workflow named by its file", (await output("tests").locator(".ci-body strong", { hasText: "4" }).count()) === 1 && (await output("tests").locator(".ci-body").innerText()).includes("tests passed"));
+  check(S, "a config naming a workflow the repo hasn't says so, in that output's fold", (await output("lint").locator(".ci-error").innerText().catch(() => "")).includes('no workflow named "nope"'));
+  check(S, "...and one reading a log from no start line says what it's missing", (await output("coverage").locator(".ci-error").innerText().catch(() => "")).includes('says no "start"'), await output("coverage").locator(".ci-error").innerText().catch(() => "none"));
+
+  // the reader opens a fold inside the output, and marks the chart; rounds
+  // and polls that bring the same output again must leave both alone
+  await size.locator(".ci-body details > summary", { hasText: "changed files" }).click();
+  await size.locator(".ci-chart svg").evaluate((node) => (node.dataset.mark = "kept"));
+  await page.evaluate(() => (window.__sameDocument = true));
+  await sleep(4500);
+  check(
+    S,
+    "rounds that bring the same output again leave it alone: its chart, and a fold the reader opened in it",
+    (await size.locator('.ci-chart svg[data-mark="kept"]').count()) === 1 && (await size.locator(".ci-body details").evaluate((node) => node.open)),
+  );
+
+  // the run of the head finishes, with a new size
+  routes["actions/workflows/11/runs"] = { workflow_runs: [runOf(902, 8, "completed", "success", head), runOf(901, 7, "completed", "success", first)] };
+  routes["actions/runs/902/jobs"] = { jobs: [jobOf(5002, 902)] };
+  routes["actions/jobs/5002/logs"] = logOf("770.0 kB");
+  routes["check-runs/5002"] = routes["check-runs/5001"];
+  writeFileSync(join(fake, "routes.json"), JSON.stringify(routes));
+  const updated = await until(async () => (await size.locator(".ci-body td", { hasText: "770.0 kB" }).count()) === 1, 20_000);
+  check(
+    S,
+    "a newer run finishing shows, in place, without loading the page again",
+    updated === true && (await page.evaluate(() => window.__sameDocument === true)) && (await size.locator(".ci-newer").count()) === 0 && (await size.locator(".ci-sha.is-behind").count()) === 0,
+    await size.locator(".ci-head").innerText(),
+  );
+
+  // folding it is the reader's to keep
+  await size.locator(".ci-head").click({ position: { x: 5, y: 5 } });
+  await sleep(300);
+  await page.reload();
+  await page.waitForSelector(".ci-output", { state: "attached", timeout: 20_000 });
+  await sleep(500);
+  check(
+    S,
+    "an output the reader folds stays folded across a reload, the others open",
+    !(await size.evaluate((node) => node.open)) && (await output("tests").evaluate((node) => node.open)),
+  );
+
+  // the commits' "…"
+  const pill = (sha) => page.locator(".commit-pill", { has: page.locator(".commit-sha", { hasText: sha.slice(0, 7) }) });
+  await pill(first).locator(".commit-more").click();
+  const commitLink = pill(first).locator(".more-menu a[role=menuitem]", { hasText: "View on GitHub" });
+  check(
+    S,
+    "a commit's … menu has View on GitHub, linking to the commit there",
+    (await commitLink.isVisible()) && (await commitLink.getAttribute("href")) === `https://github.invalid/acme/widgets/commit/${first}` && (await commitLink.getAttribute("target")) === "_blank",
+    String(await commitLink.getAttribute("href").catch(() => "none")),
+  );
+  check(S, "...opening it reads no other commit", (await page.locator(".commit-bar .commit-step.is-current").innerText()).trim() === "all");
+  await page.keyboard.press("Escape");
+  await pill(head).locator(".commit-more").click();
+  const notYet = pill(head).locator(".more-menu [role=menuitem]", { hasText: "View on GitHub" });
+  check(
+    S,
+    "...but a commit not pushed yet has it greyed, saying why",
+    (await notYet.isDisabled()) && ((await notYet.getAttribute("title")) ?? "").includes("isn't pushed yet"),
+    String(await notYet.getAttribute("title")),
+  );
+  await page.keyboard.press("Escape");
+  check(S, "no page errors", errors.length === 0, errors.slice(0, 3).join(" | "));
+  await page.close();
+  server.stop();
+
+  // a stack, for the PRs' "…" - in a repo with no config, which shows no CI
+  const stackRepo = fresh("repo-ad-stack");
+  gitInit(stackRepo);
+  write(stackRepo, { "README.md": "ad\n" });
+  sh("git add -A && git commit -qm trunk && git checkout -qb one", stackRepo);
+  write(stackRepo, { "a.ts": "export const a = 1;\n" });
+  sh("git add -A && git commit -qm 'one: add a' && git checkout -qb two", stackRepo);
+  write(stackRepo, { "b.ts": "export const b = 1;\n" });
+  sh("git add -A && git commit -qm 'two: add b' && git checkout -q main", stackRepo);
+  sh("git remote add origin https://github.invalid/acme/widgets.git", stackRepo);
+  sh("git update-ref refs/remotes/origin/one one && git update-ref refs/remotes/origin/two two", stackRepo);
+  const dir = fresh("stack-ad");
+  writeFileSync(
+    join(dir, "stack.json"),
+    JSON.stringify({
+      current: "2",
+      entries: [
+        { key: "one", label: "one", title: "one", url: "", base: "main", head: "one" },
+        { key: "2", label: "#2", number: 2, title: "two", url: "https://github.invalid/acme/widgets/pull/2", base: "one", head: "two" },
+      ],
+    }),
+  );
+  writeFileSync(join(dir, "one.groups.json"), JSON.stringify({ meta: { title: "one" }, groups: [{ title: "one", items: [{ path: "a.ts", status: "A" }] }] }));
+  writeFileSync(join(dir, "2.groups.json"), JSON.stringify({ meta: { title: "two" }, groups: [{ title: "two", items: [{ path: "b.ts", status: "A" }] }] }));
+  const stackHtml = join(ROOT, "ad-stack.html");
+  sh(`node ${SKILL}/buildStack.ts --dir ${dir} --out ${stackHtml} --repo .`, stackRepo);
+  const stackServer = await serve(stackRepo, stackHtml);
+  const stacked = await open(stackServer.port);
+  const step = (label) => stacked.page.locator(".stack-step", { has: stacked.page.locator(".stack-number", { hasText: new RegExp(`^${label}$`) }) });
+  const prLink = async (label) => {
+    await step(label).locator(".stack-pr-more").click();
+    const link = step(label).locator(".more-menu a[role=menuitem]", { hasText: "View on GitHub" });
+    const href = (await link.isVisible()) ? await link.getAttribute("href") : null;
+    await stacked.page.keyboard.press("Escape");
+    return href;
+  };
+  check(S, "a PR's … menu has View on GitHub, linking to the PR", (await prLink("#2")) === "https://github.invalid/acme/widgets/pull/2");
+  check(S, "...and for a branch with no PR, to the branch", (await prLink("one")) === "https://github.invalid/acme/widgets/tree/one");
+  await sleep(2500);
+  check(S, "a repo with no config shows no CI outputs at all", (await stacked.page.locator(".ci-outputs").count()) === 0);
+  check(S, "no page errors on the stack", stacked.errors.length === 0, stacked.errors.slice(0, 3).join(" | "));
+  await stacked.page.close();
+  stackServer.stop();
+};
+
+const scenarios = { AD: scenarioAD, AC: scenarioAC, AB: scenarioAB, AA: scenarioAA, Z: scenarioZ, Y: scenarioY, X: scenarioX, W: scenarioW, V: scenarioV, U: scenarioU, T: scenarioT, S: scenarioS, R: scenarioR, Q: scenarioQ, P: scenarioP, O: scenarioO, N: scenarioN, M: scenarioM, L: scenarioL, K: scenarioK, J: scenarioJ, I: scenarioI, H: scenarioH, G: scenarioG, A: scenarioA, B: scenarioB, C: scenarioC, D: scenarioD, E: scenarioE, F: scenarioF };
 try {
   browser = await chromium.launch();
 } catch (error) {

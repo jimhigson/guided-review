@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useRef } from "preact/hooks";
 
 import { prTip } from "../barTips.ts";
 import { adoptCheckout, checkoutStore, type CheckoutNow } from "../checkoutSync.ts";
@@ -19,6 +19,8 @@ import { toast, useStore } from "../stores.ts";
 import { changedSinceRead } from "../ticks.ts";
 import { CommentBubbles } from "./CommentBubble.tsx";
 import { TickBox, type TickState, tickStateOf } from "./TickBox.tsx";
+import { githubItem, type MenuItem, MoreMenu } from "./MoreMenu.tsx";
+import { reviewOnGithub } from "../onGithub.ts";
 
 /** checks the PR's branch out in the served checkout (`gh stack checkout`),
     taken in where the reader is - see checkoutSync.ts */
@@ -60,70 +62,24 @@ const CheckoutPointer = ({ branch }: { branch: string | undefined }) => {
 };
 
 /** the "…" at the right of a PR's pill: what can be done to the PR itself,
-    as against reading it. A popover, so it sits in the top layer - the bar
-    scrolls sideways, and would clip anything positioned inside it - and
-    closes itself on Escape or a click elsewhere */
-const PrMenu = ({ branch, title }: { branch: string | undefined; title: string }) => {
+    as against reading it - switching the working copy to it (served), and
+    seeing it on GitHub */
+const PrMenu = ({ review }: { review: ShellReview }) => {
   const checkedOut = useStore(checkoutStore).branch;
-  const button = useRef<HTMLButtonElement>(null);
-  const menu = useRef<HTMLDivElement>(null);
-  const [open, setOpen] = useState(false);
-  if (server === undefined || branch === undefined) {
-    return null;
+  const pushes = useStore(pushesStore);
+  const branch = review.head;
+  const items: MenuItem[] = [];
+  if (server !== undefined && branch !== undefined) {
+    const isCheckedOut = checkedOut === branch;
+    items.push({
+      label: "Switch working copy to here",
+      disabled: isCheckedOut,
+      title: isCheckedOut ? `${branch} is already checked out` : `gh stack checkout ${branch}`,
+      onSelect: () => void switchCheckoutTo(branch),
+    });
   }
-  const isCheckedOut = checkedOut === branch;
-  const show = () => {
-    const at = button.current?.getBoundingClientRect();
-    const popover = menu.current;
-    if (at === undefined || popover === null) {
-      return;
-    }
-    popover.style.top = `${at.bottom + 4}px`;
-    popover.style.left = `${at.left}px`;
-    popover.showPopover();
-    // kept on screen at the bar's right-hand end
-    const overflow = popover.getBoundingClientRect().right - (window.innerWidth - 8);
-    if (overflow > 0) {
-      popover.style.left = `${Math.max(8, at.left - overflow)}px`;
-    }
-    popover.querySelector<HTMLButtonElement>("[role=menuitem]:not(:disabled)")?.focus();
-  };
-  return (
-    <>
-      <button
-        type="button"
-        class="stack-pr-more"
-        ref={button}
-        aria-haspopup="menu"
-        aria-expanded={open}
-        aria-label={`More for ${title}`}
-        title="more"
-        onClick={() => (open ? menu.current?.hidePopover() : show())}
-      >
-        …
-      </button>
-      <div
-        class="stack-pr-menu"
-        role="menu"
-        popover="auto"
-        ref={menu}
-        onToggle={(event) => setOpen((event as ToggleEvent).newState === "open")}
-      >
-        <button
-          type="button"
-          role="menuitem"
-          disabled={isCheckedOut}
-          title={isCheckedOut ? `${branch} is already checked out` : `gh stack checkout ${branch}`}
-          onClick={() => {
-            menu.current?.hidePopover();
-            void switchCheckoutTo(branch);
-          }}
-        >
-          Switch working copy to here
-        </button>
-      </div>
-    </>
-  );
+  items.push(...githubItem(reviewOnGithub(review, pushes)));
+  return <MoreMenu label={`More for ${prName(review)}`} items={items} buttonClass="stack-pr-more" menuClass="stack-pr-menu" />;
 };
 
 export type StackBarProps = { state: ReadingState };
@@ -281,7 +237,7 @@ export const StackBar = ({ state }: StackBarProps) => {
                 <CommentBubbles threads={commentsOf(review)} where="this PR" />
                 {labelsOf(review, index)}
               </span>
-              <PrMenu branch={review.head} title={prName(review)} />
+              <PrMenu review={review} />
             </span>
           : review.block !== undefined ?
             <span class="stack-pr-pill">
@@ -297,7 +253,7 @@ export const StackBar = ({ state }: StackBarProps) => {
                 <CommentBubbles threads={commentsOf(review)} where="this PR" />
                 {labelsOf(review, index)}
               </button>
-              <PrMenu branch={review.head} title={prName(review)} />
+              <PrMenu review={review} />
             </span>
           : // a layer of a local stack has no forge page to link to, so it
             // stands as plain text rather than a link back to this page
@@ -334,7 +290,7 @@ export const StackBar = ({ state }: StackBarProps) => {
               return (
                 <>
                   {entry}
-                  <PrMenu branch={review.head} title={prName(review)} />
+                  <PrMenu review={review} />
                 </>
               );
             })()

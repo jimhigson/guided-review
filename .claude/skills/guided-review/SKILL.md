@@ -46,6 +46,7 @@ in the middle:
 | `test/e2e.mjs` | end-to-end checks of a served review in headless Chromium, against throwaway repos (`pnpm test:e2e`). Run it before committing any change to the skill |
 | `fixtures/commitStack.sh` | a throwaway stack of 2 PRs × 5 commits, for trying a per-commit review |
 | `prComments.ts` | a served page → its PRs' comments from GitHub, written beside each review for the page to show |
+| `actionOutputs.ts` | what each PR's CI said - the GitHub Actions outputs the reviewed repo's `.guidedReview/config.json` asks for. `serve.ts` reads them itself; run it directly to try a config (`--branch <b>`) |
 | `awaitNotes.ts` | tells you each reviewer note as it's written - streaming, or `--once` per note, however your host can best be woken (see "Keeping the notes channel open") - so you act on it while they are still reading |
 | `ackNote.ts` | confirms you've seen a note, before you have an answer for it - turns "sent, waiting for an agent" into "the agent is on it" honestly |
 | `reply.ts` | answers a note in its own thread — what you did, or the one question you need answered |
@@ -372,7 +373,14 @@ point at whichever review's store the note belongs to. Beside each PR of a
 served stack the bar says which is **checked out**, and each PR's pill ends
 in a **…** menu (a popover, for actions on the PR itself rather than on
 reading it) whose **Switch working copy to here** runs `gh stack checkout <branch>` in the served checkout
-(git's refusal, uncommitted changes in the way say, comes back as a toast).
+(git's refusal, uncommitted changes in the way say, comes back as a toast),
+and whose **View on GitHub** opens the PR there - or, for a layer with no
+PR, its branch; greyed, saying why, for a branch never pushed. Each commit
+of the commit bar has a **…** too, with **View on GitHub** for the commit -
+greyed for one this checkout hasn't pushed yet. Both follow from the
+repo's own GitHub page, which the build reads off the origin remote
+(`ReviewShell.forge`) - nothing is asked of GitHub, and a repo on any other
+forge has no such item.
 A switch made anywhere else - a terminal, an agent's detached checkout to
 make an edit - is noticed too: each poll says which branch is checked out
 (not while git is mid-rebase or merge, whose detached steps are no switch).
@@ -953,6 +961,74 @@ Tell the reviewer the difference between the two kinds of comment in the page:
 a **note** is for you, the agent, and stays local; a **GitHub reply** goes to
 the PR, where the rest of the team will see it.
 
+### What the PR's CI said, at the top of it
+
+A repo can ask for outputs of its GitHub Actions runs - a size report, a
+coverage summary, a benchmark - to sit at the top of each PR's review, in
+**`.guidedReview/config.json`** at the top of the repo being reviewed (the
+served checkout's working tree, read every round, so an edit to it shows
+within a minute):
+
+```json
+{
+  "actionOutputs": [
+    {
+      "title": "true site size",
+      "workflow": "true site size",
+      "job": "size",
+      "from": "log",
+      "start": "<!-- true-site-size -->",
+      "end": "[true-site-size]"
+    }
+  ]
+}
+```
+
+- `workflow` - a workflow's `name:`, or its file (`true-site-size.yml`).
+- `job` - one of its jobs, by name; a matrix job's name up to its ` (`
+  does. Without one, the first job that has the output.
+- `from` - where the output is:
+  - `log` (the default): the job's log, from the **last** line starting with
+    `start` up to the first after it starting with `end` (or, without one, to
+    the end of the step). GitHub's timestamps and an action's colours are
+    taken off first. This is the one to use for an action that prints its
+    report, as true-site-size does.
+  - `check`: the job's check run's output (title, summary, text), for an
+    action that reports through the checks api.
+  - `artifact`: a `file` in an `artifact` the run uploaded.
+- `title` - what the fold is headed; `open: false` starts it folded.
+
+**A job's step summary - what an action writes to `$GITHUB_STEP_SUMMARY`,
+shown on the run's Summary page - can't be read.** GitHub keeps it where no
+api reaches (only a signed-in browser session does). An action that writes
+its report there and nowhere else needs a step that prints it into the log
+(`cat "$GITHUB_STEP_SUMMARY"` won't do, it is per step - print the report
+itself) or uploads it as an artifact. Say so when someone asks for "the
+summary" of a run.
+
+`serve.ts` does the reading, through `gh`, as whoever it is signed in as:
+every `--actions-every` seconds (60), for every carried PR with a head
+branch, from **the newest finished run** of that workflow on the branch. A
+finished job's output never changes, so each is fetched once; a round
+otherwise costs one api call per workflow per PR. A repo with no config
+costs nothing. To see what a config finds without a page, run
+`node actionOutputs.ts --branch <branch> --repo <checkout>`.
+
+In the page, each output is a fold above the PR's conversation strip (the
+`ActionOutputs` component), open until the reader folds it. A fold, open or
+closed, is remembered across reloads and across the PRs of a stack.
+Its head says which run and whether it passed, links to the job on GitHub,
+says when the run was of an **earlier commit** than the branch's head here,
+and when **a newer run is still going**. A ↻ reads it again now. A
+config mistake, or a workflow with no finished run yet, is said in that
+output's fold rather than leaving it out. The body is GitHub markdown -
+tables, `<details>`, `<sub>`, and **mermaid** charts, which mermaid draws in
+place (`/mermaid/` is served from this install, loaded only by a page that
+has one). It is **sanitised** (DOMPurify) before it touches the page: what a
+workflow printed is not the reader's own words. Every link opens in a tab of
+its own. A poll that brings the same output again leaves it alone - its
+drawn charts, and any `<details>` the reader opened inside it.
+
 ### Review feedback: offer to put it on the PR
 
 When you review the code - your own findings, or what the reading agents
@@ -1395,6 +1471,11 @@ diffs stay in `ui-monospace`.
   the contents is closed. Closing it is a chevron inside the sidebar's own
   head. A toggle at the far end of the toolbar was too far from the thing it
   opened - closed, the sidebar leaves nothing else behind to say it exists.
+- **What the PR's CI said, at the top of it** (`ActionOutputs.tsx`,
+  `richMarkdown.ts`): one fold per output the repo's config asks for, its
+  markdown sanitised, its mermaid charts drawn once the fold is open, the
+  body set by hand only when the output itself changes - a poll must not
+  wipe the charts or a fold the reader opened inside it.
 - **A stack bar above the header row**, only when the shell knows a 2+-entry
   stack: every PR of the chain in order, each named by its number and its
   **branch** (`src/prName.ts`) - not its title, which is usually one of its

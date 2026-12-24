@@ -15,6 +15,8 @@ import { liveEditors } from "./liveEditors.ts";
 import { followPageTheme } from "./monacoLoader.ts";
 import { loadNotes, messagesOf, type Note, noteAt, type Notes, notesStore } from "./notes.ts";
 import { githubStore, loadGithub } from "./github.ts";
+import { loadActions, takeActions } from "./actionsStore.ts";
+import { type ActionOutputs } from "./actionTypes.ts";
 import { type GithubReview } from "./githubTypes.ts";
 import {
   activeReviewIsEditable,
@@ -53,6 +55,8 @@ type ServerState = {
   ticked: TickEntry[];
   /** the PR's comments, when this review has a PR and prComments.ts has read it */
   github?: GithubReview | null;
+  /** what the PR's CI said, where the repo's .guidedReview/config.json asks */
+  actions?: ActionOutputs | null;
   /** path -> the sha its content currently hashes to on disk */
   files: Record<string, string>;
   /** what the page the server now serves was built at */
@@ -149,6 +153,7 @@ const pollState = async (): Promise<void> => {
   if (JSON.stringify(state.github ?? null) !== JSON.stringify(githubStore.get() ?? null)) {
     githubStore.set(state.github ?? undefined);
   }
+  takeActions(state.actions);
 
   await reconcileFiles(state.files);
   followRebuildProgress(state.rebuild);
@@ -197,6 +202,7 @@ const main = async (): Promise<void> => {
     imageStatsStore.set({});
     await loadNotes();
     await loadGithub();
+    await loadActions();
     const ticks = await loadTicks();
     setCurrentTicks(ticks);
     setLastFromServer(ticksSignature(ticks));
@@ -220,6 +226,7 @@ const main = async (): Promise<void> => {
 
   await loadNotes();
   await loadGithub();
+  await loadActions();
   const initialTicks = await loadTicks();
   setCurrentTicks(initialTicks);
   setLastFromServer(ticksSignature(initialTicks));

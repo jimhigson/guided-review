@@ -52,6 +52,7 @@ import {
   stackHeadRef,
   stackTrunkRef,
   shortRef,
+  githubRepoUrl,
 } from "./reviewAssembly.ts";
 import { type ChangeSize, type RebuildRecipe, type ReviewShell, type ShellReview } from "./src/ReviewPayload.ts";
 
@@ -343,7 +344,10 @@ const main = async (): Promise<void> => {
   );
   const { payload, imageBlocks, forge, empty, imageBytes, imagesOmitted, baseSha } = collected;
 
-  const { siblingBlocks = [], ...shell } = shellFor(repo, options, payload.id, payload.meta.title, baseSha);
+  const { siblingBlocks = [], ...built } = shellFor(repo, options, payload.id, payload.meta.title, baseSha);
+  // where "View on GitHub" goes, for a PR and for each of its commits
+  const onGithub = options.github === "none" ? undefined : githubRepoUrl(repo);
+  const shell: ReviewShell = onGithub === undefined ? built : { ...built, forge: onGithub };
   const currentReview = shell.reviews.find((review) => review.key === shell.current);
   const { script, css } = await buildPage();
   const recipe = recipeFor(repo, options, payload.id, authored, payload.leftOut ?? []);

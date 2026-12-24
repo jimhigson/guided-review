@@ -35,6 +35,7 @@ import { Header } from "./Header.tsx";
 import { Intro } from "./Intro.tsx";
 import { ContentsTab } from "./ContentsTab.tsx";
 import { PrConversation } from "./PrConversation.tsx";
+import { ActionOutputs } from "./ActionOutputs.tsx";
 import { contentsWouldOverlay, Layout, useContentsOverlays } from "./Layout.tsx";
 import { Toasts } from "./Toasts.tsx";
 
@@ -358,6 +359,7 @@ export const App = ({ initialTicks }: AppProps) => {
       <Layout state={state} overlays={overlays}>
         <div class="shell">
           <Intro />
+          <ActionOutputs />
           <PrConversation />
           <main>
             {bandedGroups().map(({ group, index, pr, commit }) => (
