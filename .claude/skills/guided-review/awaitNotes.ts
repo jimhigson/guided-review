@@ -23,13 +23,13 @@
  * terminal tool that kills long commands; the answer to that is to re-run.
  */
 
-import chokidar from "chokidar";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
 import { readShell, reviewOfNotes } from "./editPlace.ts";
+import { requireInstalled } from "./installed.ts";
 
 type NoteMessage = { from?: string; text?: string; commit?: string };
 type Note = { line?: number; text?: string; messages?: NoteMessage[] };
@@ -201,6 +201,9 @@ const printFresh = (): void => {
 
 // anything written since the last run is news straight away
 printFresh();
+// chokidar only once the install is known to be whole (installed.ts)
+requireInstalled(dirname(fileURLToPath(import.meta.url)));
+const { default: chokidar } = await import("chokidar");
 // a write is often a truncate and then the content: waiting for the file to
 // settle means one event for the finished write, not one for the empty file
 chokidar

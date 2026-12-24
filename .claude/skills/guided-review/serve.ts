@@ -87,6 +87,7 @@ const gitOut = (repo: string, ...args: string[]): string | undefined => {
 
 import { forkBaseOf } from "./forkPoint.ts";
 import { ActionOutputReader } from "./actionOutputs.ts";
+import { requireInstalled } from "./installed.ts";
 import { commentOnPr, fetchPrComments, replyToThread } from "./github.ts";
 import { type ActionOutputs } from "./src/actionTypes.ts";
 import { type GithubReview } from "./src/githubTypes.ts";
@@ -122,6 +123,7 @@ const shellPattern = /<script type="application\/json" id="shell">(?<json>[\s\S]
    source for it, so its absence is a startup failure, not a degraded mode */
 const skillDir = dirname(fileURLToPath(import.meta.url));
 const monacoDir = join(skillDir, "node_modules", "monaco-editor", "min", "vs");
+requireInstalled(skillDir);
 if (!existsSync(join(monacoDir, "loader.js"))) {
   throw new Error(
     `monaco is not installed at ${monacoDir} - run \`pnpm install --ignore-workspace\` in ${skillDir}`,

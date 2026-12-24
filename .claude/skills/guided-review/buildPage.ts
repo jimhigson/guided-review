@@ -8,7 +8,8 @@
 
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { build } from "vite";
+
+import { requireInstalled } from "./installed.ts";
 
 const skillDir = dirname(fileURLToPath(import.meta.url));
 
@@ -31,6 +32,10 @@ const asText = (source: string | Uint8Array | undefined): string =>
   : new TextDecoder().decode(source);
 
 export const buildPage = async (): Promise<PageBundle> => {
+  // vite is loaded only once the install is known to be whole: missing, it
+  // and the page's own packages would each fail to resolve in their own words
+  requireInstalled(skillDir);
+  const { build } = await import("vite");
   const result = await build({
     configFile: false,
     logLevel: "warn",

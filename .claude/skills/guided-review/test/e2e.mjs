@@ -12,7 +12,7 @@
 //   GR_E2E_BIG_REPO=<a checkout>  [GR_E2E_BIG_BRANCH=<branch>]  [GR_E2E_BIG_BASE=origin/main]
 // and is skipped without one.
 import { execFileSync, execSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -3314,7 +3314,43 @@ process.stdout.write(typeof value === "string" ? value : JSON.stringify(value));
   stackServer.stop();
 };
 
-const scenarios = { AD: scenarioAD, AC: scenarioAC, AB: scenarioAB, AA: scenarioAA, Z: scenarioZ, Y: scenarioY, X: scenarioX, W: scenarioW, V: scenarioV, U: scenarioU, T: scenarioT, S: scenarioS, R: scenarioR, Q: scenarioQ, P: scenarioP, O: scenarioO, N: scenarioN, M: scenarioM, L: scenarioL, K: scenarioK, J: scenarioJ, I: scenarioI, H: scenarioH, G: scenarioG, A: scenarioA, B: scenarioB, C: scenarioC, D: scenarioD, E: scenarioE, F: scenarioF };
+/* ── AE: an install without its dependencies says how to install them ─────
+   An update through the skills CLI replaces the skill's directory,
+   node_modules and all. What is started from it then must say what to run -
+   not fail on whichever import resolves first */
+const scenarioAE = async () => {
+  const S = "AE";
+  const bare = join(ROOT, "skill-without-deps");
+  cpSync(SKILL, bare, { recursive: true, filter: (src) => !src.startsWith(join(SKILL, "node_modules")) });
+  const repo = fresh("repo-ae");
+  gitInit(repo);
+  write(repo, { "README.md": "ae\n" });
+  sh("git add -A && git commit -qm trunk && git checkout -qb feature", repo);
+  write(repo, { "a.ts": "export const a = 1;\n" });
+  sh("git add -A && git commit -qm 'feature: add a'", repo);
+  const groups = join(ROOT, "ae.json");
+  writeFileSync(groups, JSON.stringify({ meta: { title: "ae" }, groups: [{ title: "x", items: [{ path: "a.ts", status: "A" }] }] }));
+  const notes = join(ROOT, "ae-notes.json");
+  writeFileSync(notes, "{}");
+  /** what a script of the bare install says as it stops - empty if it didn't */
+  const said = (script, args) => {
+    try {
+      execFileSync(process.execPath, [join(bare, script), ...args], { cwd: repo, stdio: "pipe", timeout: 30_000 });
+      return "";
+    } catch (error) {
+      return `${error.stderr ?? ""}${error.stdout ?? ""}`;
+    }
+  };
+  const saysWhatToRun = (text) => text.includes("pnpm install --ignore-workspace") && text.includes("missing") && text.includes("vite") && text.includes("dompurify");
+  const building = said("build.ts", ["--groups", groups, "--out", join(ROOT, "ae.html"), "--repo", ".", "--mode", "pr", "--base", "main", "--head", "feature", "--github", "none"]);
+  check(S, "a build from an install without its dependencies says what is missing, and what to run", saysWhatToRun(building), building.split("\n").find((line) => line.includes("Error")) ?? building.slice(0, 200));
+  const serving = said("serve.ts", ["--html", join(ROOT, "ae.html"), "--port", "0"]);
+  check(S, "...and so does the server", saysWhatToRun(serving), serving.split("\n").find((line) => line.includes("Error")) ?? serving.slice(0, 200));
+  const awaiting = said("awaitNotes.ts", ["--notes", notes]);
+  check(S, "...and awaitNotes.ts", saysWhatToRun(awaiting), awaiting.split("\n").find((line) => line.includes("Error")) ?? awaiting.slice(0, 200));
+};
+
+const scenarios = { AE: scenarioAE, AD: scenarioAD, AC: scenarioAC, AB: scenarioAB, AA: scenarioAA, Z: scenarioZ, Y: scenarioY, X: scenarioX, W: scenarioW, V: scenarioV, U: scenarioU, T: scenarioT, S: scenarioS, R: scenarioR, Q: scenarioQ, P: scenarioP, O: scenarioO, N: scenarioN, M: scenarioM, L: scenarioL, K: scenarioK, J: scenarioJ, I: scenarioI, H: scenarioH, G: scenarioG, A: scenarioA, B: scenarioB, C: scenarioC, D: scenarioD, E: scenarioE, F: scenarioF };
 try {
   browser = await chromium.launch();
 } catch (error) {

@@ -52,3 +52,15 @@ a project, global otherwise).
 
 A clone (see "Without the CLI" above) updates with a plain `git pull` in its
 directory instead.
+
+**Then install its dependencies again**, every time, whether the update
+added any or not - the skills CLI replaces the skill's directory,
+`node_modules` with it:
+
+```sh
+cd .claude/skills/guided-review && pnpm install --ignore-workspace
+```
+
+(from wherever it is installed - `~/.claude/skills/guided-review` for a
+global install). A build or server started without them stops, naming what
+is missing and this command.

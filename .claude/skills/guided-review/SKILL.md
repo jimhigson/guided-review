@@ -46,6 +46,7 @@ in the middle:
 | `test/e2e.mjs` | end-to-end checks of a served review in headless Chromium, against throwaway repos (`pnpm test:e2e`). Run it before committing any change to the skill |
 | `fixtures/commitStack.sh` | a throwaway stack of 2 PRs × 5 commits, for trying a per-commit review |
 | `prComments.ts` | a served page → its PRs' comments from GitHub, written beside each review for the page to show |
+| `installed.ts` | whether the skill's own dependencies are installed - the build, the server and `awaitNotes.ts` stop, saying what to run, where they aren't |
 | `actionOutputs.ts` | what each PR's CI said - the GitHub Actions outputs the reviewed repo's `.guidedReview/config.json` asks for. `serve.ts` reads them itself; run it directly to try a config (`--branch <b>`) |
 | `awaitNotes.ts` | tells you each reviewer note as it's written - streaming, or `--once` per note, however your host can best be woken (see "Keeping the notes channel open") - so you act on it while they are still reading |
 | `ackNote.ts` | confirms you've seen a note, before you have an answer for it - turns "sent, waiting for an agent" into "the agent is on it" honestly |
@@ -61,7 +62,10 @@ change, change `src/` so the next review gets it too.
 Everything runs on node, against **this directory's own** `package.json` — not
 the reviewed repo's, which may have no node in it at all. The install also
 brings `monaco-editor`, which `serve.ts` serves to the page and will not start
-without. The first build in a fresh checkout installs it:
+without. A fresh install needs it, and so does **every update through the
+skills CLI**, which replaces the skill's directory, `node_modules` and all -
+new dependencies or not. A build or server started without them stops,
+naming what is missing (`installed.ts`):
 
 ```bash
 cd .claude/skills/guided-review && pnpm install --ignore-workspace
