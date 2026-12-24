@@ -88,6 +88,7 @@ const gitOut = (repo: string, ...args: string[]): string | undefined => {
 import { forkBaseOf } from "./forkPoint.ts";
 import { commentOnPr, fetchPrComments, replyToThread } from "./github.ts";
 import { type GithubReview } from "./src/githubTypes.ts";
+import { changeIdOf } from "./src/sinceTicked.ts";
 import { isBehindHere, nameOfCommit, pushStateOf } from "./reviewAssembly.ts";
 import {
   applyPlan,
@@ -1694,6 +1695,58 @@ class ReviewPage {
     return staleAbove(this.repo, this.layers());
   }
 
+  #pageText = { mtimeMs: -1, text: "" };
+
+  /** the page as it is on disk now, read once per build of it */
+  #html(): string {
+    const { mtimeMs } = statSync(this.html);
+    if (mtimeMs !== this.#pageText.mtimeMs) {
+      this.#pageText = { mtimeMs, text: readFileSync(this.html, "utf8") };
+    }
+    return this.#pageText.text;
+  }
+
+  /**
+   * the review's ticked rows whose diff isn't the one ticked, for a pill
+   * showing it out of view: from the build as it is now, and the disk where
+   * the checkout is this review - the same id the page gives a diff
+   * (changeIdOf). A tick that doesn't say what it was of, or of a row the
+   * build has no sides for, is taken as it is
+   */
+  changedSinceTicked(store: ReviewStore): string[] {
+    this.#refreshShell();
+    const review = this.#reviews.find((each) => each.reviewId === store.id);
+    if (review?.block === undefined) {
+      return [];
+    }
+    const built = ReviewPage.payloadOf(this.#html(), review.block) as
+      | (PayloadSlice & { sides?: Record<string, { before: string; after: string }> })
+      | undefined;
+    if (built?.sides === undefined) {
+      return [];
+    }
+    const whole = new Set(built.groups.filter((group) => group.commit === undefined).flatMap((group) => group.items.map((item) => item.path)));
+    const onDisk = store.id === this.editableReviewId();
+    const afterOf = (key: string, side: { after: string }): string => {
+      if (!onDisk || !whole.has(key)) {
+        return side.after;
+      }
+      try {
+        return readFileSync(this.resolveInRepo(key), "utf8");
+      } catch {
+        return "";
+      }
+    };
+    return store.readTicks().flatMap((entry) => {
+      const { key, sha } = (typeof entry === "object" && entry !== null ? entry : {}) as { key?: unknown; sha?: unknown };
+      const side = typeof key === "string" ? built.sides?.[key] : undefined;
+      if (typeof key !== "string" || typeof sha !== "string" || !sha.startsWith("d1:") || side === undefined) {
+        return [];
+      }
+      return changeIdOf(side.before, afterOf(key, side)) === sha ? [] : [key];
+    });
+  }
+
   page(): string {
     const { reviewId, reason } = this.editable();
     const checkedOut = this.checkedOutBranch();
@@ -1879,7 +1932,11 @@ const handleGet = (
       // now, so its pill counts the rows its page would show - the reading
       // order's still in the change, and any the change gained since
       ...(query.get("scope") === "1" ?
-        { scope: reviewPage.scopeNow(store, store.id === reviewPage.editableReviewId()) ?? null }
+        {
+          scope: reviewPage.scopeNow(store, store.id === reviewPage.editableReviewId()) ?? null,
+          // and which of its ticked rows changed since - half ticked
+          changed: reviewPage.changedSinceTicked(store),
+        }
       : {}),
     });
     return;

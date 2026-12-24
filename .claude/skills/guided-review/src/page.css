@@ -838,6 +838,18 @@ input.tick:checked::after {
 
 input.tick.small { width: 0.8rem; height: 0.8rem; }
 
+/* half: ticked, and changed since - some of what it shows wasn't read. A
+   chapter, directory or PR is half when that's the least read of its files */
+input.tick.is-half { background: var(--mod-bg); border-color: var(--mod); }
+
+input.tick.is-half::after {
+  content: "–";
+  color: var(--mod);
+  font-size: 0.8em;
+  font-weight: 700;
+  line-height: 1;
+}
+
 .intro {
   padding: 3rem 0 2.25rem;
   border-bottom: 1px solid var(--rule);

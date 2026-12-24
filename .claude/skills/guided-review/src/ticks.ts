@@ -6,7 +6,7 @@
 
 import { liveEditors } from "./liveEditors.ts";
 import { meta, payload, reviewId, server, sides } from "./payload.ts";
-import { changeSignature } from "./sinceTicked.ts";
+import { changeIdOf, hashOf } from "./sinceTicked.ts";
 import { makeStore, toast } from "./stores.ts";
 
 // keyed by review: without it every review served on this port - or carried
@@ -30,22 +30,11 @@ export type TickEntry = string | { key: string; sha: string };
 /** what each ticked key was of, when ticked */
 const readAs = new Map<string, string>();
 
-/** a quick, stable hash of a side's text - only ever compared with itself */
-const hashOf = (text: string): string => {
-  let hash = 5381;
-  for (let index = 0; index < text.length; index++) {
-    hash = ((hash << 5) + hash + text.charCodeAt(index)) | 0;
-  }
-  return (hash >>> 0).toString(36);
-};
-
-const linesOf = (text: string): string[] => text.split(/\r\n|\r|\n/);
-
 /** the change a row shows now - its before side against its after side as
     the disk (or its open editor) has it - by what it changes */
 const diffIdOf = (key: string): string | undefined => {
   const now = sidesNow(key);
-  return now === undefined ? undefined : `d1:${hashOf(changeSignature(linesOf(now.before), linesOf(now.after)))}`;
+  return now === undefined ? undefined : changeIdOf(now.before, now.after);
 };
 
 /** the id ticks.json held before ids were of the change alone: both sides,

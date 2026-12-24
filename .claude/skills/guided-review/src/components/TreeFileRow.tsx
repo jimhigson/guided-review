@@ -12,6 +12,7 @@ import { changedSinceRead } from "../ticks.ts";
 import { CommentBubbles } from "./CommentBubble.tsx";
 import { FileStatusChip } from "./FileStatusChip.tsx";
 import { TruncatedPathLabel } from "./PathLabel.tsx";
+import { TickBox } from "./TickBox.tsx";
 
 /** a row that is an item of a keyboard-driven tree widget, rather than a
     plain list entry: the widget owns focus, selection and what a click does */
@@ -59,19 +60,14 @@ export const TreeFileRow = ({ file, state, notes, showDir, item }: TreeFileRowPr
       {...item?.props}
       class={`tree-file tree-file-${file.status} ${ticked ? "is-ticked" : ""} ${changed ? "is-changed" : ""} ${state.activeId === file.id ? "is-active" : ""} ${item?.selected === true ? "is-selected" : ""}`}
     >
-      <input
-        class="tick small"
-        type="checkbox"
-        checked={ticked}
-        aria-label={`Read ${file.path}`}
+      <TickBox
+        small
+        state={ticked ? (changed ? "half" : "ticked") : "unticked"}
+        label={`Read ${file.path}`}
         // in a tree the item is the one tab stop, and ticking isn't selecting
         tabIndex={item === undefined ? undefined : -1}
         onClick={item === undefined ? undefined : (event) => event.stopPropagation()}
-        onChange={(event) =>
-          item === undefined ?
-            state.tickFile(file, event.currentTarget.checked)
-          : item.onTick(event.currentTarget.checked)
-        }
+        onTick={(on) => (item === undefined ? state.tickFile(file, on) : item.onTick(on))}
       />
       {!ticked && <FileStatusChip path={file.path} status={file.status} />}
       {/* a tree's item is itself what's clicked and focused; a button inside

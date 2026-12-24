@@ -6,7 +6,9 @@ import { type ReadingState } from "../readingState.ts";
 import { type ReviewFile, type ReviewGroup } from "../ReviewPayload.ts";
 import { useStore } from "../stores.ts";
 import { CommentBubbles } from "./CommentBubble.tsx";
+import { changedSinceRead } from "../ticks.ts";
 import { Row } from "./Row.tsx";
+import { TickBox, tickStateOf } from "./TickBox.tsx";
 
 export type GroupProps = {
   group: ReviewGroup;
@@ -20,18 +22,16 @@ export const Group = ({ group, index, files, open, state }: GroupProps) => {
   const done = files.filter((file) => state.ticked.has(tickKeyOf(file))).length;
   const notes = useStore(notesStore);
   const github = useStore(githubStore);
+  const changed = useStore(changedSinceRead);
 
   return (
     <section class={`group ${open ? "is-open" : ""}`}>
       <div class="group-head" onClick={() => state.openGroup(index, !open)}>
-        <input
-          class="tick"
-          type="checkbox"
-          checked={done === files.length}
-          indeterminate={done > 0 && done < files.length}
-          aria-label={`Tick every file in ${group.title}`}
+        <TickBox
+          state={tickStateOf(files.map(tickKeyOf), state.ticked, changed)}
+          label={`Tick every file in ${group.title}`}
           onClick={(event) => event.stopPropagation()}
-          onChange={(event) => state.tickGroup(index, event.currentTarget.checked)}
+          onTick={(on) => state.tickGroup(index, on)}
         />
         <span class="group-title">
           Chapter {index + 1}: {group.title}

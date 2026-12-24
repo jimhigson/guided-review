@@ -11,7 +11,9 @@ import { type ScopeFile } from "./scopeSync.ts";
 import { type TickEntry } from "./ticks.ts";
 import { makeStore } from "./stores.ts";
 
-export type StackProgress = { ticked: number; total: number };
+/** of a PR's rows: how many are ticked, how many there are, and how many of
+    the ticked ones changed since they were ticked - half ticked */
+export type StackProgress = { ticked: number; total: number; changed: number };
 
 export const stackProgressStore = makeStore<Record<string, StackProgress>>({});
 
@@ -54,8 +56,11 @@ const rowsByReview = new Map<string, string[]>();
 /** the keys a ticks file holds, either shape */
 const keysOf = (entries: TickEntry[]): string[] => entries.map((entry) => (typeof entry === "string" ? entry : entry.key));
 
-/** a review's ticks, and served, the files it covers now */
-const ticksOf = async (review: ShellReview): Promise<{ ticked: TickEntry[]; scope?: ScopeFile[] | null }> => {
+type SiblingTicks = { ticked: TickEntry[]; scope?: ScopeFile[] | null; changed?: string[] };
+
+/** a review's ticks, and served, the files it covers now and which of its
+    ticked rows changed since */
+const ticksOf = async (review: ShellReview): Promise<SiblingTicks> => {
   if (review.reviewId === undefined) {
     return { ticked: [] };
   }
@@ -68,19 +73,20 @@ const ticksOf = async (review: ShellReview): Promise<{ ticked: TickEntry[]; scop
     }
   }
   const response = await fetch(`/ticks?review=${encodeURIComponent(review.reviewId)}&scope=1`).catch(() => undefined);
-  return response?.ok === true ? ((await response.json()) as { ticked: TickEntry[]; scope?: ScopeFile[] | null }) : { ticked: [] };
+  return response?.ok === true ? ((await response.json()) as SiblingTicks) : { ticked: [] };
 };
 
 export const loadStackProgress = async (): Promise<void> => {
   const entries = await Promise.all(
     shell.reviews.filter(hasBlock).map(async (review) => {
-      const { ticked, scope } = await ticksOf(review);
+      const { ticked, scope, changed } = await ticksOf(review);
       const rows = rowsOf(payloadOf(review.block), scope);
       rowsByReview.set(review.key, rows);
       // how many of the review's rows are ticked - not how many ticks it
       // holds: a tick of a file no longer in the review is no part of reading it
-      const done = new Set(keysOf(ticked).filter((key) => rows.includes(key))).size;
-      return [review.key, { ticked: done, total: rows.length }] as const;
+      const done = new Set(keysOf(ticked).filter((key) => rows.includes(key)));
+      const since = new Set((changed ?? []).filter((key) => done.has(key)));
+      return [review.key, { ticked: done.size, total: rows.length, changed: since.size }] as const;
     }),
   );
   stackProgressStore.set(Object.fromEntries(entries));
@@ -103,7 +109,7 @@ export const setSiblingTicked = async (
   // reads this store, not the request in flight
   stackProgressStore.set({
     ...stackProgressStore.get(),
-    [review.key]: { ticked: ticked.length, total: paths.length },
+    [review.key]: { ticked: ticked.length, total: paths.length, changed: 0 },
   });
 
   if (server === undefined) {

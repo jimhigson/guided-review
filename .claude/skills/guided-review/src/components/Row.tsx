@@ -31,6 +31,7 @@ import { CommentBubbles } from "./CommentBubble.tsx";
 import { GithubThread } from "./GithubThread.tsx";
 import { MonacoDiff } from "./MonacoDiff.tsx";
 import { PathLabel } from "./PathLabel.tsx";
+import { TickBox } from "./TickBox.tsx";
 
 const formatBytes = (bytes: number): string =>
   bytes < 1_024 ? `${bytes} B` : `${(bytes / 1_024).toFixed(1)} KiB`;
@@ -138,14 +139,12 @@ export const Row = ({
       data-path={file.path}
     >
       <div class="row-head" onClick={() => onCollapse(!collapsed)}>
-        <input
-          class="tick"
-          type="checkbox"
-          checked={ticked}
-          aria-label={`Read ${file.path}`}
+        <TickBox
+          state={ticked ? (changedSince ? "half" : "ticked") : "unticked"}
+          label={`Read ${file.path}`}
           title="Read — Space ticks the file you're on"
           onClick={(event) => event.stopPropagation()}
-          onChange={(event) => onTick(event.currentTarget.checked)}
+          onTick={onTick}
         />
         <span class={`chip chip-${file.status}`}>
           {statusLabel[file.status] ?? file.status}

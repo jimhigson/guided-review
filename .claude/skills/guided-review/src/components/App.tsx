@@ -24,6 +24,7 @@ import {
   adoptTicks,
   changedSinceRead,
   clearChangedSinceRead,
+  markReadAgain,
   saveTicks,
   setCurrentTicks,
   withMembership,
@@ -56,6 +57,16 @@ window.addEventListener(
   true,
 );
 const justTyped = (): boolean => Date.now() - typedAt < 1_500;
+
+/** ticking a file already ticked, and changed since, reads it again: what it
+    shows now is what is read - the row's "Mark read". Half becomes ticked */
+const readAgain = (key: string): void => {
+  if (changedSinceRead.get().has(key)) {
+    markReadAgain(key);
+  } else {
+    clearChangedSinceRead(key);
+  }
+};
 
 /** a chapter in view's key - see payload.ts */
 const groupKeyAt = (index: number): string => groupKeys[index] ?? `#${index}`;
@@ -186,7 +197,7 @@ export const App = ({ initialTicks }: AppProps) => {
     );
     if (on) {
       for (const key of tickKeysOf(file)) {
-        clearChangedSinceRead(key);
+        readAgain(key);
       }
     }
     // reading a file folds it away; changing your mind brings it back
@@ -195,6 +206,11 @@ export const App = ({ initialTicks }: AppProps) => {
 
   const tickGroup = (index: number, on: boolean) => {
     const groupFiles = filesInGroup(index);
+    if (on) {
+      for (const key of groupFiles.flatMap(tickKeysOf)) {
+        readAgain(key);
+      }
+    }
     setTicked((previous) =>
       groupFiles.reduce(
         (set, file) => tickKeysOf(file).reduce((inner, key) => withMembership(inner, key, on), set),
@@ -241,7 +257,9 @@ export const App = ({ initialTicks }: AppProps) => {
       }
       // over a button too: Space here is the review's key, not the button's
       event.preventDefault();
-      tickFile(file, !ticked.has(tickKeyOf(file)));
+      // a file changed since it was ticked isn't read: Space reads it again
+      const read = ticked.has(tickKeyOf(file)) && !changedSinceRead.get().has(tickKeyOf(file));
+      tickFile(file, !read);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);

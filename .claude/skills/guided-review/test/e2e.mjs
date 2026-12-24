@@ -134,6 +134,14 @@ const rowInfo = (page, path) =>
     };
   }, path);
 
+/** what a row's tick box shows: ticked, half (ticked, and changed since) or
+    unticked - a half box is unchecked underneath, so a click reads it again */
+const tickBoxOf = (page, path) =>
+  page
+    .locator(`.row[data-path="${path}"] .row-head input.tick`)
+    .first()
+    .evaluate((node) => (node.checked ? "ticked" : node.indeterminate ? "half" : "unticked"));
+
 /** a monaco model's content - its uri carries the row's key, encoded */
 const model = (page, which, key) =>
   page.evaluate(
@@ -862,7 +870,7 @@ const scenarioJ = async () => {
   const cMarked = await until(() => changedChip("c.ts"));
   await sleep(3000);
   check(S, "a read file that really changed is marked changed since ticked", cMarked === true);
-  check(S, "...and stays ticked", await isTicked("c.ts"));
+  check(S, "...and stays ticked, its box half", (await tickBoxOf(page, "c.ts")) === "half", await tickBoxOf(page, "c.ts"));
   check(S, "...while an outside tick survives that unrelated change, unmarked", (await isTicked("b.ts")) && !(await changedChip("b.ts")));
   check(S, "...as does the page's own tick", (await isTicked("a.ts")) && !(await changedChip("a.ts")));
 
@@ -871,7 +879,7 @@ const scenarioJ = async () => {
   sh("printf 'const aaa = 4;\\n' >> a.ts", repo);
   const aMarked = await until(() => changedChip("a.ts"));
   check(S, "editing a ticked file afterwards marks it changed since ticked", aMarked === true, JSON.stringify((await rowInfo(page, "a.ts"))?.chips));
-  check(S, "...and leaves it ticked", await isTicked("a.ts"));
+  check(S, "...and leaves it ticked, its box half", (await tickBoxOf(page, "a.ts")) === "half", await tickBoxOf(page, "a.ts"));
   check(S, "...and unfolded, the change there to see", await page.locator('.row[data-path="a.ts"] .row-body').isVisible());
   check(S, "...while the other tick stays, unmarked", (await isTicked("b.ts")) && !(await changedChip("b.ts")));
   await openDiff(page, "a.ts");
@@ -907,7 +915,7 @@ const scenarioJ = async () => {
   sh("printf 'const ccc = 5;\\n' >> c.ts", repo);
   ({ page } = await open(server.port));
   const foundLater = await until(() => page.locator('.row[data-path="c.ts"] .chip-changed').count());
-  check(S, "a ticked file changed while no page was open is marked as one opens", foundLater >= 1 && (await page.locator('.row[data-path="c.ts"] input.tick').isChecked()));
+  check(S, "a ticked file changed while no page was open is marked as one opens", foundLater >= 1 && (await tickBoxOf(page, "c.ts")) === "half", await tickBoxOf(page, "c.ts"));
   check(S, "no page errors", errors.length === 0, errors.slice(0, 3).join(" | "));
   await page.close();
   server.stop();
@@ -1988,7 +1996,7 @@ const scenarioS = async () => {
   swap(repo, "b.ts", "v3 = 300", "v3 = 301");
   const marked = await until(() => changed("b.ts"));
   check(S, "a change to the PR's own edit marks the file changed since ticked", marked === true);
-  check(S, "...still ticked", await isTicked("b.ts"));
+  check(S, "...still ticked, its box half", (await tickBoxOf(page, "b.ts")) === "half", await tickBoxOf(page, "b.ts"));
   check(S, "...while the file whose change is the same stays unmarked", !(await changed("a.ts")));
   check(S, "no page errors", errors.length === 0, errors.slice(0, 3).join(" | "));
   await page.close();
@@ -2062,7 +2070,7 @@ const scenarioT = async () => {
   await sleep(1500);
   swap(repo, "a.ts", "v50 = 5000", "v50 = 5001");
   const marked = await until(async () => (await rowInfo(page, "a.ts"))?.chips.some((chip) => chip.startsWith("Changed since ticked")));
-  check(S, "a ticked file that changes again stays ticked, marked", marked === true && (await row("a.ts").locator("input.tick").isChecked()));
+  check(S, "a ticked file that changes again stays ticked, marked, its box half", marked === true && (await tickBoxOf(page, "a.ts")) === "half", await tickBoxOf(page, "a.ts"));
   const labels = await until(async () => {
     const now = await row("a.ts").locator(".tick-label").evaluateAll((nodes) => nodes.map((node) => node.textContent.trim()));
     return now.length === 2 ? now : undefined;
@@ -2945,7 +2953,102 @@ const scenarioAB = async () => {
   server.stop();
 };
 
-const scenarios = { AB: scenarioAB, AA: scenarioAA, Z: scenarioZ, Y: scenarioY, X: scenarioX, W: scenarioW, V: scenarioV, U: scenarioU, T: scenarioT, S: scenarioS, R: scenarioR, Q: scenarioQ, P: scenarioP, O: scenarioO, N: scenarioN, M: scenarioM, L: scenarioL, K: scenarioK, J: scenarioJ, I: scenarioI, H: scenarioH, G: scenarioG, A: scenarioA, B: scenarioB, C: scenarioC, D: scenarioD, E: scenarioE, F: scenarioF };
+/* ── AC: half ticked - read, and changed since ────────────────────────────
+   A file ticked, then changed, shows a half box: "–" on yellow. Whatever is
+   made of files - a chapter, a directory, a PR - is as read as the least
+   read of them. Ticking a half box reads it again. */
+const scenarioAC = async () => {
+  const S = "AC";
+  const repo = fresh("repo-ac");
+  gitInit(repo);
+  const commit = (files, message) => {
+    write(repo, files);
+    sh(`git add -A && git commit -qm '${message}'`, repo);
+  };
+  commit({ "README.md": "ac\n" }, "trunk");
+  sh("git checkout -qb one", repo);
+  commit({ "a.ts": "export const a = 1;\n" }, "one: add a");
+  sh("git checkout -qb two", repo);
+  commit({ "src/b.ts": "export const b = 1;\n", "src/c.ts": "export const c = 1;\n" }, "two: add b, c");
+
+  const dir = fresh("stack-ac");
+  const entry = (key, base) => ({ key, label: key, title: key, url: "", base, head: key });
+  writeFileSync(join(dir, "stack.json"), JSON.stringify({ current: "two", entries: [entry("one", "main"), entry("two", "one")] }));
+  const item = (path) => ({ path, status: "A", note: `${path} here` });
+  writeFileSync(join(dir, "one.groups.json"), JSON.stringify({ meta: { title: "one" }, groups: [{ title: "One", items: [item("a.ts")] }] }));
+  writeFileSync(join(dir, "two.groups.json"), JSON.stringify({ meta: { title: "two" }, groups: [{ title: "Both", items: [item("src/b.ts"), item("src/c.ts")] }] }));
+  const html = join(ROOT, "ac.html");
+  sh(`node ${SKILL}/buildStack.ts --dir ${dir} --out ${html} --repo .`, repo);
+  const server = await serve(repo, html);
+  const { page, errors } = await open(server.port);
+  await page.goto(`http://127.0.0.1:${server.port}/?review=two`);
+  await page.waitForSelector(".row", { state: "attached" });
+
+  /** what a tick box shows: ticked, half or unticked */
+  const shows = (box) =>
+    box
+      .evaluate((node) => (node.classList.contains("is-half") && node.indeterminate && !node.checked ? "half" : node.checked ? "ticked" : node.classList.contains("is-half") ? "half?" : "unticked"), undefined, { timeout: 3000 })
+      .catch(async () => `missing(${await box.count()})`);
+  const rowBox = (path) => page.locator(`.row[data-path="${path}"] .row-head input.tick`);
+  const sideFile = (path) => page.locator(".tree-file", { hasText: path.split("/").pop() }).locator("input.tick");
+  const chapterBox = page.locator(".group", { has: page.locator(".group-title", { hasText: "Both" }) }).locator(".group-head input.tick");
+  const sideChapter = page.locator(".tree-group-head", { hasText: "Both" }).first().locator("input.tick");
+  const pillBox = (key) => page.locator(".stack-step", { has: page.locator(".stack-number", { hasText: new RegExp(`^${key}$`) }) }).locator("input.tick");
+  const everywhere = async () => JSON.stringify([await shows(rowBox("src/b.ts")), await shows(chapterBox), await shows(sideChapter), await shows(pillBox("two"))]);
+  /** the sidebar's own row for a file - its chapter folds once read to the end */
+  const sideFileShows = async (path) => {
+    const head = page.locator(".tree-group-head", { hasText: "Both" }).first();
+    if ((await sideFile(path).count()) === 0) await head.locator(".caret").click();
+    await sleep(300);
+    return shows(sideFile(path));
+  };
+
+  for (const path of ["src/b.ts", "src/c.ts"]) {
+    await rowBox(path).check();
+  }
+  await sleep(1500);
+  check(S, "read to the end: the files, the chapter and the PR are ticked", (await everywhere()) === JSON.stringify(Array(4).fill("ticked")) && (await sideFileShows("src/b.ts")) === "ticked", `${await everywhere()} ${await sideFileShows("src/b.ts")}`);
+
+  // the agent edits a file that was read
+  write(repo, { "src/b.ts": "export const b = 2;\n" });
+  const halved = await until(async () => ((await shows(rowBox("src/b.ts"))) === "half" ? true : undefined), 10_000);
+  check(S, "a file ticked and changed since shows a half box", halved === true, await shows(rowBox("src/b.ts")));
+  check(S, "...in the sidebar too", (await sideFileShows("src/b.ts")) === "half", await sideFileShows("src/b.ts"));
+  check(S, "...and its chapter, in the reading order and the sidebar, is half too", (await shows(chapterBox)) === "half" && (await shows(sideChapter)) === "half", await everywhere());
+  check(S, "...as is its PR's pill", (await shows(pillBox("two"))) === "half", await shows(pillBox("two")));
+  check(S, "...while the file that didn't change stays ticked", (await shows(rowBox("src/c.ts"))) === "ticked");
+  const look = await rowBox("src/b.ts").evaluate((node) => ({ mark: getComputedStyle(node, "::after").content, ground: getComputedStyle(node).backgroundColor }));
+  const tickedGround = await rowBox("src/c.ts").evaluate((node) => getComputedStyle(node).backgroundColor);
+  check(S, "a half box is a dash on its own ground", look.mark.includes("–") && look.ground !== tickedGround, JSON.stringify(look));
+  check(S, "...and says what it means on hover", ((await rowBox("src/b.ts").getAttribute("title")) ?? "").includes("changed since"));
+
+  // another PR in view: this one's pill still half
+  await page.goto(`http://127.0.0.1:${server.port}/?review=one`);
+  await page.waitForSelector(".row", { state: "attached" });
+  const away = await until(async () => ((await shows(pillBox("two"))) === "half" ? true : undefined), 8000);
+  check(S, "a PR with a file changed since ticked is half with another PR in view", away === true, await shows(pillBox("two")));
+
+  // ticking the half box reads it again
+  await page.goto(`http://127.0.0.1:${server.port}/?review=two`);
+  await page.waitForSelector(".row", { state: "attached" });
+  await until(async () => ((await shows(rowBox("src/b.ts"))) === "half" ? true : undefined), 10_000);
+  await rowBox("src/b.ts").click();
+  await sleep(1500);
+  check(S, "ticking a half box reads the file again: ticked, everywhere", (await everywhere()) === JSON.stringify(Array(4).fill("ticked")) && (await sideFileShows("src/b.ts")) === "ticked", `${await everywhere()} ${await sideFileShows("src/b.ts")}`);
+  check(S, "...and it no longer says it changed since", !((await rowInfo(page, "src/b.ts"))?.chips ?? []).some((chip) => chip.startsWith("Changed since ticked")));
+
+  // the least read of a chapter's files: one not ticked leaves it unticked
+  write(repo, { "src/b.ts": "export const b = 3;\n" });
+  await until(async () => ((await shows(rowBox("src/b.ts"))) === "half" ? true : undefined), 10_000);
+  await rowBox("src/c.ts").uncheck();
+  await sleep(800);
+  check(S, "a chapter with a file not ticked is unticked, though another is half", (await shows(chapterBox)) === "unticked" && (await shows(pillBox("two"))) === "unticked", await everywhere());
+  check(S, "no page errors", errors.length === 0, errors.slice(0, 3).join(" | "));
+  await page.close();
+  server.stop();
+};
+
+const scenarios = { AC: scenarioAC, AB: scenarioAB, AA: scenarioAA, Z: scenarioZ, Y: scenarioY, X: scenarioX, W: scenarioW, V: scenarioV, U: scenarioU, T: scenarioT, S: scenarioS, R: scenarioR, Q: scenarioQ, P: scenarioP, O: scenarioO, N: scenarioN, M: scenarioM, L: scenarioL, K: scenarioK, J: scenarioJ, I: scenarioI, H: scenarioH, G: scenarioG, A: scenarioA, B: scenarioB, C: scenarioC, D: scenarioD, E: scenarioE, F: scenarioF };
 try {
   browser = await chromium.launch();
 } catch (error) {

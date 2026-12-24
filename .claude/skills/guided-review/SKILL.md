@@ -1505,7 +1505,17 @@ diffs stay in `ui-monospace`.
   reading order's still in the change, and any the change gained since it
   was written (the last chapter). A PR out of view is counted from its
   ticks and its files now, both from `GET /ticks?review=<id>&scope=1`, and
-  ticking it there ticks those — a status chip, the path as a copy-to-clipboard button (plus a "GitHub ↗" link when
+  ticking it there ticks those. **A tick box has three states**, one
+  component for all of them (`TickBox.tsx`): unticked, ticked, and **half**
+  - a "–" on yellow (`--mod`) - for a file ticked whose diff changed since
+  it was ticked, so some of what it shows wasn't read. A chapter, a
+  directory or a PR is as read as the least read of its files
+  (`tickStateOf`): one file unticked leaves it unticked, and all ticked but
+  one changed since makes it half. A PR out of view is half when the server
+  says one of its ticked rows changed since (`changed`, from the same
+  `GET /ticks`, worked out from the build and the disk with the page's own
+  id for a diff, `changeIdOf`). Ticking a half box - or Space on it - reads
+  it again, as "Mark read" does: what it shows now is what is read — a status chip, the path as a copy-to-clipboard button (plus a "GitHub ↗" link when
   `--github` was passed), its `+N −M`, and a caret. **Ticking a file folds it
   away** (unticking opens it again), so the page collapses towards the bare
   reading order as it is read, and a reload comes back folded exactly where

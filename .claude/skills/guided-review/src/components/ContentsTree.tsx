@@ -16,7 +16,9 @@ import { files as reviewFiles, tickKeyOf } from "../payload.ts";
 import { type ReadingState } from "../readingState.ts";
 import { type ReviewFile } from "../ReviewPayload.ts";
 import { payloadVersionStore, useStore } from "../stores.ts";
+import { changedSinceRead } from "../ticks.ts";
 import { CommentBubbles } from "./CommentBubble.tsx";
+import { TickBox, tickStateOf } from "./TickBox.tsx";
 import { TreeFileRow } from "./TreeFileRow.tsx";
 
 /** a folder's heading: its own markup, inside the element the tree item is */
@@ -94,6 +96,7 @@ export const ContentsTree = ({ state, nodes, label, as: Container, rootClass }: 
   const notes = useStore(notesStore);
   const github = useStore(githubStore);
   const payloadVersion = useStore(payloadVersionStore);
+  const changed = useStore(changedSinceRead);
   // what the reader folded or unfolded, over each folder's own default
   const [overrides, setOverrides] = useState(() => new Map<string, boolean>());
 
@@ -154,8 +157,10 @@ export const ContentsTree = ({ state, nodes, label, as: Container, rootClass }: 
   // would go to the page instead
   const refocus = useRef(false);
 
-  /** ticks them all, or - when they all are already - unticks them all */
-  const tickAll = (targets: ReviewFile[], on = !targets.every(isTicked)): void => {
+  /** ticks them all, or - when they all are read already - unticks them
+      all. One ticked but changed since isn't read: Space reads it again */
+  const isRead = (file: ReviewFile): boolean => isTicked(file) && !changed.has(tickKeyOf(file));
+  const tickAll = (targets: ReviewFile[], on = !targets.every(isRead)): void => {
     refocus.current = true;
     for (const file of targets) {
       state.tickFile(file, on);
@@ -323,15 +328,13 @@ export const ContentsTree = ({ state, nodes, label, as: Container, rootClass }: 
     };
     const headContent = (
       <>
-        <input
-          class="tick small"
-          type="checkbox"
-          checked={node.files.length > 0 && done === node.files.length}
-          indeterminate={done > 0 && done < node.files.length}
-          aria-label={`Tick every file in ${node.name}`}
+        <TickBox
+          small
+          state={tickStateOf(node.files.map(tickKeyOf), state.ticked, changed)}
+          label={`Tick every file in ${node.name}`}
           tabIndex={-1}
           onClick={(event) => event.stopPropagation()}
-          onChange={(event) => tickItem(item, event.currentTarget.checked, widget)}
+          onTick={(on) => tickItem(item, on, widget)}
         />
         {node.head(folder)}
         {node.count && (

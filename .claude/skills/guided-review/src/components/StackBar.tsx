@@ -9,14 +9,16 @@ import { pushesStore, pushLabel, pushTip, unpushedStore } from "../pushState.ts"
 import { rebuildProgressStore } from "../rebuildProgress.ts";
 import { prName } from "../prName.ts";
 import { liveEditors } from "../liveEditors.ts";
-import { activeReview, files, holds, server, shell, tickKeyOf, total } from "../payload.ts";
+import { activeReview, files, holds, server, shell, tickKeyOf } from "../payload.ts";
 import { type ReadingState } from "../readingState.ts";
 import { type ShellReview } from "../ReviewPayload.ts";
 import { switchReview } from "../reviewSwitch.ts";
 import { loadStackProgress, setSiblingTicked, stackProgressStore } from "../stackProgress.ts";
 import { keepCurrentInView } from "./barScroll.ts";
 import { toast, useStore } from "../stores.ts";
+import { changedSinceRead } from "../ticks.ts";
 import { CommentBubbles } from "./CommentBubble.tsx";
+import { TickBox, type TickState, tickStateOf } from "./TickBox.tsx";
 
 /** checks the PR's branch out in the served checkout (`gh stack checkout`),
     taken in where the reader is - see checkoutSync.ts */
@@ -140,6 +142,7 @@ export type StackBarProps = { state: ReadingState };
  */
 export const StackBar = ({ state }: StackBarProps) => {
   const progress = useStore(stackProgressStore);
+  const changed = useStore(changedSinceRead);
   const stale = useStore(staleStore);
   const unpushed = useStore(unpushedStore);
   const pushes = useStore(pushesStore);
@@ -169,11 +172,14 @@ export const StackBar = ({ state }: StackBarProps) => {
   const readCheckbox = (review: ShellReview) => {
     const isActiveReview = review.key === active.key;
     // the files ticked, not the ticks: a tick of a file the review no longer
-    // has (it left the PR) is no part of reading it
-    const [done, reviewTotal] =
-      isActiveReview ? [files.filter((file) => state.ticked.has(tickKeyOf(file))).length, total] : (
-        [progress[review.key]?.ticked ?? 0, progress[review.key]?.total ?? 0]
-      );
+    // has (it left the PR) is no part of reading it. As read as the least
+    // read of them: one changed since it was ticked makes the PR half
+    const sibling = progress[review.key];
+    const read: TickState =
+      isActiveReview ? tickStateOf(files.map(tickKeyOf), state.ticked, changed)
+      : sibling === undefined || sibling.total === 0 || sibling.ticked < sibling.total ? "unticked"
+      : sibling.changed > 0 ? "half"
+      : "ticked";
     const onToggle = (on: boolean) => {
       if (isActiveReview) {
         for (const file of files) {
@@ -191,14 +197,7 @@ export const StackBar = ({ state }: StackBarProps) => {
       // in a label stretched to its full height, a click anywhere in that
       // column reaches the checkbox, not just its own small square
       <label class="stack-tick-hit">
-        <input
-          class="tick small"
-          type="checkbox"
-          checked={reviewTotal > 0 && done === reviewTotal}
-          indeterminate={done > 0 && done < reviewTotal}
-          aria-label={`Tick every file in ${prName(review)}`}
-          onChange={(event) => onToggle(event.currentTarget.checked)}
-        />
+        <TickBox small state={read} label={`Tick every file in ${prName(review)}`} onTick={onToggle} />
       </label>
     );
   };
