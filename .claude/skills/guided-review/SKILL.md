@@ -1467,7 +1467,11 @@ diffs stay in `ui-monospace`.
   nothing, and a poll answered after a switch is dropped, so one PR's ticks
   never land in another's. A PR reads as read (its pill's checkbox) when
   every one of its rows is ticked: ticks of files no longer in it don't
-  count — a status chip, the path as a copy-to-clipboard button (plus a "GitHub ↗" link when
+  count. Its rows are those its page shows, whichever PR is in view - the
+  reading order's still in the change, and any the change gained since it
+  was written (the last chapter). A PR out of view is counted from its
+  ticks and its files now, both from `GET /ticks?review=<id>&scope=1`, and
+  ticking it there ticks those — a status chip, the path as a copy-to-clipboard button (plus a "GitHub ↗" link when
   `--github` was passed), its `+N −M`, and a caret. **Ticking a file folds it
   away** (unticking opens it again), so the page collapses towards the bare
   reading order as it is read, and a reload comes back folded exactly where

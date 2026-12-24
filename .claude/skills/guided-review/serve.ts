@@ -1815,6 +1815,7 @@ const handleGet = (
   path: string,
   store: ReviewStore | undefined,
   response: ServerResponse,
+  query: URLSearchParams,
 ): void => {
   if (path === "/favicon.ico") {
     // the browser asks unprompted; a 404 would put an error in the console of
@@ -1868,7 +1869,16 @@ const handleGet = (
     }
     // fresh: nothing has ever been ticked here - the page may start the
     // review with its mechanical files ticked, when the reader agreed to that
-    respondJson(response, 200, { ticked: store.readTicks(), fresh: !existsSync(store.ticksFile) });
+    respondJson(response, 200, {
+      ticked: store.readTicks(),
+      fresh: !existsSync(store.ticksFile),
+      // asked by the stack bar, for a PR not in view: the files it covers
+      // now, so its pill counts the rows its page would show - the reading
+      // order's still in the change, and any the change gained since
+      ...(query.get("scope") === "1" ?
+        { scope: reviewPage.scopeNow(store, store.id === reviewPage.editableReviewId()) ?? null }
+      : {}),
+    });
     return;
   }
   respondJson(response, 404, { error: "not found" });
@@ -2134,7 +2144,7 @@ const server = createServer((request, response) => {
   }
 
   if (request.method === "GET") {
-    handleGet(reviewPage, path, store, response);
+    handleGet(reviewPage, path, store, response, url.searchParams);
     return;
   }
   if (request.method !== "POST") {

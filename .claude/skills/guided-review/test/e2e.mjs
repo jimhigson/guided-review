@@ -2741,7 +2741,81 @@ const scenarioZ = async () => {
   server.stop();
 };
 
-const scenarios = { Z: scenarioZ, Y: scenarioY, X: scenarioX, W: scenarioW, V: scenarioV, U: scenarioU, T: scenarioT, S: scenarioS, R: scenarioR, Q: scenarioQ, P: scenarioP, O: scenarioO, N: scenarioN, M: scenarioM, L: scenarioL, K: scenarioK, J: scenarioJ, I: scenarioI, H: scenarioH, G: scenarioG, A: scenarioA, B: scenarioB, C: scenarioC, D: scenarioD, E: scenarioE, F: scenarioF };
+/* ── AA: a PR reads as read, or not, whichever PR is in view ─────────────
+   A PR's pill in the stack bar counts its rows that are ticked. The PR in
+   view counts the rows its page shows: the reading order's still in the
+   change, and any the change gained since it was written. A PR out of view
+   was counted against its reading order as written - so a PR read to the
+   end showed as read only while it was the one selected. */
+const scenarioAA = async () => {
+  const S = "AA";
+  const repo = fresh("repo-aa");
+  gitInit(repo);
+  const commit = (files, message) => {
+    write(repo, files);
+    sh(`git add -A && git commit -qm '${message}'`, repo);
+  };
+  commit({ "README.md": "aa\n" }, "trunk");
+  sh("git checkout -qb one", repo);
+  commit({ "a.ts": "export const a = 1;\n" }, "one: add a");
+  sh("git checkout -qb two", repo);
+  commit({ "b.ts": "export const b = 1;\n", "c.ts": "export const c = 1;\n" }, "two: add b, c");
+  sh("git checkout -q main", repo);
+
+  const dir = fresh("stack-aa");
+  const entry = (key, base) => ({ key, label: key, title: key, url: "", base, head: key });
+  writeFileSync(join(dir, "stack.json"), JSON.stringify({ current: "two", entries: [entry("one", "main"), entry("two", "one")] }));
+  const item = (path) => ({ path, status: "A", note: `${path} here` });
+  writeFileSync(join(dir, "one.groups.json"), JSON.stringify({ meta: { title: "one" }, groups: [{ title: "one", items: [item("a.ts")] }] }));
+  writeFileSync(join(dir, "two.groups.json"), JSON.stringify({ meta: { title: "two" }, groups: [{ title: "two", items: ["b.ts", "c.ts"].map(item) }] }));
+  const html = join(ROOT, "aa.html");
+  sh(`node ${SKILL}/buildStack.ts --dir ${dir} --out ${html} --repo .`, repo);
+  const server = await serve(repo, html);
+  const { page, errors } = await open(server.port);
+  await page.goto(`http://127.0.0.1:${server.port}/?review=two`);
+  await page.waitForSelector(".row", { state: "attached" });
+
+  // two moves on after its reading order was written: c.ts leaves it, e.ts joins
+  sh("git checkout -q two && git rm -q c.ts && git commit -qm 'two: c goes'", repo);
+  write(repo, { "e.ts": "export const e = 1;\n" });
+  sh("git add e.ts && git commit -qm 'two: add e' && git checkout -q main", repo);
+  const rowsInView = () => page.locator(".row").evaluateAll((nodes) => nodes.map((node) => node.dataset.path));
+  const moved = await until(async () => JSON.stringify(await rowsInView()) === '["b.ts","e.ts"]', 30_000);
+  check(S, "the PR in view shows the files it has now", moved === true, JSON.stringify(await rowsInView()));
+  for (const path of ["b.ts", "e.ts"]) {
+    await page.locator(`.row[data-path="${path}"] .row-head input.tick`).check();
+  }
+  await sleep(1500);
+  const pill = (key) => page.locator(".stack-step", { has: page.locator(".stack-number", { hasText: new RegExp(`^${key}$`) }) });
+  const boxOf = (key) => pill(key).locator("input.tick");
+  const stateOf = (key) => boxOf(key).evaluate((node) => (node.checked ? "ticked" : node.indeterminate ? "partly" : "unticked"));
+  check(S, "read to the end, its pill is ticked while it's in view", (await stateOf("two")) === "ticked", await stateOf("two"));
+
+  await page.goto(`http://127.0.0.1:${server.port}/?review=one`);
+  await page.waitForSelector(".row", { state: "attached" });
+  const away = await until(async () => ((await stateOf("two")) === "ticked" ? true : undefined), 8000);
+  check(S, "...and still ticked with another PR in view", away === true, await stateOf("two"));
+
+  // ticking it from there ticks the files it has now, the joined one too
+  await boxOf("two").uncheck();
+  await sleep(800);
+  await boxOf("two").check();
+  await sleep(1500);
+  await page.goto(`http://127.0.0.1:${server.port}/?review=two`);
+  await page.waitForSelector(".row", { state: "attached" });
+  const all = await until(async () => {
+    const ticked = await page.locator(".row .row-head input.tick").evaluateAll((nodes) => nodes.map((node) => node.checked));
+    return ticked.length === 2 && ticked.every(Boolean) ? true : undefined;
+  }, 15_000);
+  const idOf = Object.fromEntries(shellOf(html).map((review) => [review.key, review.reviewId]));
+  const stored = readFileSync(join(ROOT, idOf.two, "ticks.json"), "utf8");
+  check(S, "a PR ticked from another's view has every file it has now ticked", all === true && stored.includes('"e.ts"'), stored.replace(/\s+/g, ""));
+  check(S, "no page errors", errors.length === 0, errors.slice(0, 3).join(" | "));
+  await page.close();
+  server.stop();
+};
+
+const scenarios = { AA: scenarioAA, Z: scenarioZ, Y: scenarioY, X: scenarioX, W: scenarioW, V: scenarioV, U: scenarioU, T: scenarioT, S: scenarioS, R: scenarioR, Q: scenarioQ, P: scenarioP, O: scenarioO, N: scenarioN, M: scenarioM, L: scenarioL, K: scenarioK, J: scenarioJ, I: scenarioI, H: scenarioH, G: scenarioG, A: scenarioA, B: scenarioB, C: scenarioC, D: scenarioD, E: scenarioE, F: scenarioF };
 try {
   browser = await chromium.launch();
 } catch (error) {

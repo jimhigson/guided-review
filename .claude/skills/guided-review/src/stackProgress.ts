@@ -4,8 +4,10 @@
    fetched once per mount and written directly, the same way its own page
    would: from the server when served, else localStorage. */
 
+import { isImagePath } from "./imagePaths.ts";
 import { server, shell } from "./payload.ts";
 import { type ReviewPayload, type ShellReview, tickKey } from "./ReviewPayload.ts";
+import { type ScopeFile } from "./scopeSync.ts";
 import { type TickEntry } from "./ticks.ts";
 import { makeStore } from "./stores.ts";
 
@@ -16,51 +18,69 @@ export const stackProgressStore = makeStore<Record<string, StackProgress>>({});
 const hasBlock = (review: ShellReview): review is ShellReview & { block: string } =>
   review.block !== undefined;
 
-/** what each of a review's rows is ticked as - its file, and for a review
-    read commit by commit, the commit it is read in */
-const tickKeysIn = (block: string): string[] => {
+const payloadOf = (block: string): ReviewPayload | undefined => {
   const element = document.getElementById(block);
-  if (element === null) {
+  return element === null ? undefined : (JSON.parse(element.textContent ?? "{}") as ReviewPayload);
+};
+
+/** what each of a review's rows is ticked as - its file, and for a review
+    read commit by commit, the commit it is read in. With the change as it is
+    now (scope), the rows its page shows read whole: the reading order's that
+    are still in the change, and any the change gained since it was written,
+    which the page puts in a last chapter - the same rows the pill of the PR
+    in view counts, so a PR reads as read, or not, whichever is in view */
+export const rowsOf = (payload: ReviewPayload | undefined, scope: ScopeFile[] | null | undefined): string[] => {
+  if (payload === undefined) {
     return [];
   }
-  const parsed = JSON.parse(element.textContent ?? "{}") as ReviewPayload;
-  return parsed.groups.flatMap((group) => group.items.map((item) => tickKey(item.path, group.commit)));
+  const written = payload.groups.flatMap((group) => group.items.map((item) => tickKey(item.path, group.commit)));
+  // a review authored commit by commit has rows that are history: no one scope
+  if (scope === null || scope === undefined || (payload.commits ?? []).length > 0) {
+    return written;
+  }
+  const inScope = new Set(scope.map((file) => file.path));
+  const listed = new Set(payload.groups.filter((group) => group.commit === undefined).flatMap((group) => group.items.map((item) => item.path)));
+  const skipped = new Set(payload.leftOut ?? []);
+  // as scopeSync.ts places them: no image comes in live
+  const gained = scope
+    .map((file) => file.path)
+    .filter((path) => !listed.has(path) && !skipped.has(path) && !isImagePath(path));
+  return [...new Set([...written.filter((key) => !listed.has(key) || inScope.has(key)), ...gained])];
 };
+
+/** each sibling's rows as last counted, for ticking every one of them */
+const rowsByReview = new Map<string, string[]>();
 
 /** the keys a ticks file holds, either shape */
 const keysOf = (entries: TickEntry[]): string[] => entries.map((entry) => (typeof entry === "string" ? entry : entry.key));
 
-/** how many of the review's rows are ticked - not how many ticks it holds:
-    a tick of a file no longer in the review is no part of reading it */
-const tickedCountOf = async (review: ShellReview & { block: string }, rows: Set<string>): Promise<number> => {
+/** a review's ticks, and served, the files it covers now */
+const ticksOf = async (review: ShellReview): Promise<{ ticked: TickEntry[]; scope?: ScopeFile[] | null }> => {
   if (review.reviewId === undefined) {
-    return 0;
+    return { ticked: [] };
   }
-  const count = (entries: TickEntry[]): number => new Set(keysOf(entries).filter((key) => rows.has(key))).size;
   if (server === undefined) {
     try {
       const stored = localStorage.getItem(`guidedReviewTicks:${review.reviewId}`);
-      return stored === null ? 0 : count(JSON.parse(stored) as TickEntry[]);
+      return { ticked: stored === null ? [] : (JSON.parse(stored) as TickEntry[]) };
     } catch {
-      return 0;
+      return { ticked: [] };
     }
   }
-  const response = await fetch(`/ticks?review=${encodeURIComponent(review.reviewId)}`).catch(
-    () => undefined,
-  );
-  if (response?.ok !== true) {
-    return 0;
-  }
-  const body = (await response.json()) as { ticked: TickEntry[] };
-  return count(body.ticked);
+  const response = await fetch(`/ticks?review=${encodeURIComponent(review.reviewId)}&scope=1`).catch(() => undefined);
+  return response?.ok === true ? ((await response.json()) as { ticked: TickEntry[]; scope?: ScopeFile[] | null }) : { ticked: [] };
 };
 
 export const loadStackProgress = async (): Promise<void> => {
   const entries = await Promise.all(
     shell.reviews.filter(hasBlock).map(async (review) => {
-      const rows = new Set(tickKeysIn(review.block));
-      const ticked = await tickedCountOf(review, rows);
-      return [review.key, { ticked, total: rows.size }] as const;
+      const { ticked, scope } = await ticksOf(review);
+      const rows = rowsOf(payloadOf(review.block), scope);
+      rowsByReview.set(review.key, rows);
+      // how many of the review's rows are ticked - not how many ticks it
+      // holds: a tick of a file no longer in the review is no part of reading it
+      const done = new Set(keysOf(ticked).filter((key) => rows.includes(key))).size;
+      return [review.key, { ticked: done, total: rows.length }] as const;
     }),
   );
   stackProgressStore.set(Object.fromEntries(entries));
@@ -76,7 +96,7 @@ export const setSiblingTicked = async (
   if (review.reviewId === undefined) {
     return;
   }
-  const paths = [...new Set(tickKeysIn(review.block))];
+  const paths = rowsByReview.get(review.key) ?? rowsOf(payloadOf(review.block), undefined);
   const ticked = on ? paths : [];
 
   // optimistic: the fetch/write below can take a moment, and the checkbox
