@@ -1557,6 +1557,9 @@ class ReviewPage {
             review.key,
             {
               progress: snapshot.stores[store.id]?.progress ?? null,
+              // the version of it the server has built - what switching to
+              // it shows, and what HEAD is at it or past
+              headSha: store.headSha ?? null,
               notes: store.readNotes(),
               github:
                 github === undefined ? null : (

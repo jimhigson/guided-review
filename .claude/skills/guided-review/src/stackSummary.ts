@@ -13,11 +13,21 @@ import { type GithubReview } from "./githubTypes.ts";
 import { type Notes } from "./notes.ts";
 import { activeReview, server, shell } from "./payload.ts";
 import { loadStackProgress, type StackProgress, stackProgressStore } from "./stackProgress.ts";
+import { makeStore } from "./stores.ts";
 
 type Summary = Record<
   string,
-  { progress: StackProgress | null; notes: Notes; github: Pick<GithubReview, "threads" | "viewer"> | null }
+  {
+    progress: StackProgress | null;
+    headSha?: string | null;
+    notes: Notes;
+    github: Pick<GithubReview, "threads" | "viewer"> | null;
+  }
 >;
+
+/** each PR's head as the server last built it, by review key - a PR out of
+    view may have been built again since the page loaded it */
+export const builtHeadsStore = makeStore<Record<string, string>>({});
 
 const refreshEveryMs = 10_000;
 
@@ -32,7 +42,11 @@ export const loadStackSummary = async (): Promise<void> => {
   const summary = (await response.json().catch(() => ({}))) as Summary;
   const progress: Record<string, StackProgress> = {};
   const comments: Record<string, CommentThread[]> = {};
+  const heads: Record<string, string> = {};
   for (const [key, review] of Object.entries(summary)) {
+    if (typeof review.headSha === "string") {
+      heads[key] = review.headSha;
+    }
     if (review.progress !== null) {
       progress[key] = review.progress;
     }
@@ -42,6 +56,9 @@ export const loadStackSummary = async (): Promise<void> => {
   }
   stackProgressStore.set(progress);
   siblingCommentsStore.set(comments);
+  if (JSON.stringify(heads) !== JSON.stringify(builtHeadsStore.get())) {
+    builtHeadsStore.set(heads);
+  }
 };
 
 /** keeps every other PR's pill up to date while the stack bar is up */

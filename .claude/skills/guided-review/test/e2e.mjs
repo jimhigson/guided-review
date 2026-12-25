@@ -3624,7 +3624,70 @@ const scenarioAG = async () => {
   server.stop();
 };
 
-const scenarios = { AG: scenarioAG, AF: scenarioAF, AE: scenarioAE, AD: scenarioAD, AC: scenarioAC, AB: scenarioAB, AA: scenarioAA, Z: scenarioZ, Y: scenarioY, X: scenarioX, W: scenarioW, V: scenarioV, U: scenarioU, T: scenarioT, S: scenarioS, R: scenarioR, Q: scenarioQ, P: scenarioP, O: scenarioO, N: scenarioN, M: scenarioM, L: scenarioL, K: scenarioK, J: scenarioJ, I: scenarioI, H: scenarioH, G: scenarioG, A: scenarioA, B: scenarioB, C: scenarioC, D: scenarioD, E: scenarioE, F: scenarioF };
+/* ---- AH: HEAD is in the pill of what it is, after what it moved past -----
+   the HEAD chip says where the checkout is against what the page shows: in
+   a PR's pill, or a commit's, when it is exactly that; when the branch has
+   moved on past the version the page has, just after it */
+const scenarioAH = async () => {
+  const S = "AH";
+  const repo = join(ROOT, "repo-ah");
+  rmSync(repo, { recursive: true, force: true });
+  sh(`${SKILL}/fixtures/localStack.sh ${repo}`, ROOT);
+  sh("git checkout -q api", repo);
+  write(repo, { "src/api/health.ts": "export const health = () => 'ok';\n" });
+  sh("git add -A && git commit -qm 'api: a health check'", repo);
+  const stackJson = join(ROOT, "ah-stack.json");
+  writeFileSync(stackJson, sh(`node ${SKILL}/resolveStack.ts --stack`, repo));
+  const commitsOf = sh("git rev-list --reverse auth..api", repo).trim().split("\n");
+  const itemsOf = (sha) =>
+    sh(`git show --format= --name-status ${sha}`, repo).trim().split("\n").map((line) => line.split("\t")).map(([status, path]) => ({ path, status: status.charAt(0) }));
+  const { html } = build(
+    repo,
+    "ah",
+    { meta: { title: "api" }, commits: commitsOf.map((ref) => ({ ref, groups: [{ title: ref.slice(0, 7), items: itemsOf(ref) }] })) },
+    `--mode pr --base auth --head api --stack ${stackJson} --id ah-${Date.now()}`,
+  );
+  const server = await serve(repo, html);
+  const { page, errors } = await open(server.port);
+  const step = (name) => page.locator(".stack-step", { has: page.locator(".stack-number", { hasText: new RegExp(`^${name}$`) }) });
+  const where = async () => ({
+    prIn: await step("api").locator(".stack-pr .head-pointer").count(),
+    prAfter: await step("api").locator(":scope > .head-pointer.is-after").count(),
+    commitIn: (await page.locator(".commit-bar .commit-step", { has: page.locator(".head-pointer") }).allInnerTexts()).map((text) => text.split(/\s+/)[0]),
+    commitAfter: await page.locator(".commit-bar .commit-pill + .head-pointer.is-after").count(),
+    lastCommit: (await page.locator(".commit-bar .commit-pill").last().locator(".commit-sha").innerText().catch(() => "")).trim(),
+  });
+
+  const at = await until(async () => ((await where()).prIn === 1 ? where() : undefined));
+  check(S, "checked out at the PR as the page has it, HEAD is in the PR's pill", at?.prIn === 1 && at.prAfter === 0, JSON.stringify(at));
+  check(S, "...and in the pill of the commit it is at", JSON.stringify(at?.commitIn) === JSON.stringify([commitsOf.at(-1)?.slice(0, 7)]) && at?.commitAfter === 0, JSON.stringify(at));
+
+  // a commit made in a terminal: the page doesn't show it, and HEAD is past
+  // the PR it has, and past its last commit
+  write(repo, { "src/api/version.ts": "export const version = 2;\n" });
+  sh("git add -A && git commit -qm 'api: a version'", repo);
+  const ahead = await until(async () => ((await where()).prAfter === 1 ? where() : undefined), 10_000);
+  check(S, "the branch moved on past the page's version, HEAD is just after the PR's pill", ahead?.prAfter === 1 && ahead.prIn === 0, JSON.stringify(ahead ?? (await where())));
+  check(S, "...and just after the last commit the page shows, in none of them", ahead?.commitAfter === 1 && ahead.commitIn.length === 0 && ahead.lastCommit === commitsOf.at(-1)?.slice(0, 7), JSON.stringify(ahead ?? (await where())));
+
+  // and back to the version the page has
+  sh("git reset -q --hard HEAD~1", repo);
+  const back = await until(async () => ((await where()).prIn === 1 ? where() : undefined), 10_000);
+  check(S, "back at the page's version, HEAD is in the pills again", back?.prIn === 1 && back.prAfter === 0 && back.commitAfter === 0 && back.commitIn.length === 1, JSON.stringify(back ?? (await where())));
+
+  // another PR checked out: none of this one's
+  sh("git checkout -q auth", repo);
+  const away = await until(async () => {
+    const now = await where();
+    return now.prIn + now.prAfter + now.commitAfter + now.commitIn.length === 0 ? now : undefined;
+  }, 10_000);
+  check(S, "with another PR checked out, this one has no HEAD", away !== undefined, JSON.stringify(await where()));
+  check(S, "no page errors", errors.length === 0, errors.slice(0, 3).join(" | "));
+  await page.close();
+  server.stop();
+};
+
+const scenarios = { AH: scenarioAH, AG: scenarioAG, AF: scenarioAF, AE: scenarioAE, AD: scenarioAD, AC: scenarioAC, AB: scenarioAB, AA: scenarioAA, Z: scenarioZ, Y: scenarioY, X: scenarioX, W: scenarioW, V: scenarioV, U: scenarioU, T: scenarioT, S: scenarioS, R: scenarioR, Q: scenarioQ, P: scenarioP, O: scenarioO, N: scenarioN, M: scenarioM, L: scenarioL, K: scenarioK, J: scenarioJ, I: scenarioI, H: scenarioH, G: scenarioG, A: scenarioA, B: scenarioB, C: scenarioC, D: scenarioD, E: scenarioE, F: scenarioF };
 try {
   browser = await chromium.launch();
 } catch (error) {

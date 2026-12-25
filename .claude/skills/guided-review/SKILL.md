@@ -1780,10 +1780,15 @@ diffs stay in `ui-monospace`.
   Space again unticks it. It doesn't while you're typing into a Monaco
   editor, a note, or any field. Over a focused button it ticks instead of
   pressing the button. The row's tick box says so in its tooltip.
-- **HEAD is pointed at.** The PR whose branch is checked out wears a HEAD
-  chip in the stack bar, and the commit HEAD is at
-  wears one in the commit bar. Both follow every poll (`checkoutStore`), so
-  a new commit moves it at once, and a switch of branch too.
+- **HEAD is pointed at.** A HEAD chip sits *in* the pill of what the
+  checkout is exactly: the PR whose branch is checked out at the version
+  the page has of it (the server's build, for a PR out of view - `headSha`
+  in `GET /stack`), and the commit HEAD is at. When the branch has moved on
+  past that - commits the page doesn't show yet, on a page that doesn't
+  rebuild, or until it has - the chip sits just *after* the PR's pill, and
+  after the last of its commits in the commit bar. Both follow every poll
+  (`checkoutStore`), so a new commit moves it at once, and a switch of
+  branch too.
 - **Hovering a PR or a commit says how big it is.** The stack bar's PRs
   (and "all") give their place, commits, files and lines added and removed;
   the commit bar's commits give their place in the PR, files and lines; a

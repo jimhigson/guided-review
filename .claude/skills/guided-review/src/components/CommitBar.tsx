@@ -1,3 +1,4 @@
+import { Fragment } from "preact";
 import { useEffect, useRef } from "preact/hooks";
 
 import { commitTip, prTip } from "../barTips.ts";
@@ -24,7 +25,7 @@ import { githubItem, MoreMenu } from "./MoreMenu.tsx";
  */
 export const CommitBar = () => {
   const bar = useRef<HTMLElement>(null);
-  const head = useStore(checkoutStore).head;
+  const { head, branch: checkedOut } = useStore(checkoutStore);
   const notes = useStore(notesStore);
   const stale = useStore(staleStore);
   const pushes = useStore(pushesStore);
@@ -46,6 +47,17 @@ export const CommitBar = () => {
     const key = shell.edits?.commits.find((commit) => commit.sha === sha)?.review;
     return shell.reviews.find((review) => review.key === key)?.head;
   };
+
+  // HEAD: in the pill of the commit it is at - or of the review edits it is
+  // on - and when its branch has moved on past every commit the bar shows,
+  // just after the last of them: commits the page doesn't show yet
+  const isHead = (sha: string): boolean =>
+    sha === head ||
+    (head !== null && holds.some((held) => heldKey(held.branch) === sha && held.commit === head));
+  const headAfter =
+    head === null || checkedOut === null || commits.some((commit) => isHead(commit.sha)) ?
+      undefined
+    : commits.filter((commit) => !local(commit.sha) && branchOf(commit.sha) === checkedOut).at(-1)?.sha;
 
   return (
     <nav class="commit-bar bar-scrolls" aria-label="Commits in this PR" ref={bar}>
@@ -78,7 +90,8 @@ export const CommitBar = () => {
               ),
             );
         return (
-          <span class="commit-pill" key={commit.sha}>
+          <Fragment key={commit.sha}>
+          <span class="commit-pill">
             <button
               type="button"
               class={`commit-step ${selectedCommit === commit.sha ? "is-current" : ""}`}
@@ -101,16 +114,23 @@ export const CommitBar = () => {
                   not rebased
                 </span>
               )}
-              {(commit.sha === head ||
-                // the checkout on a PR's review edits
-                (head !== null && holds.some((held) => heldKey(held.branch) === commit.sha && held.commit === head))) && (
-                <span class="head-pointer" title="HEAD - the commit checked out here">
+              {isHead(commit.sha) && (
+                <span class="head-pointer is-in-pill" title="HEAD - the commit checked out here">
                   HEAD
                 </span>
               )}
             </button>
             <MoreMenu label={`More for ${commit.short}`} items={items} buttonClass="commit-more" menuClass="commit-menu" />
           </span>
+          {commit.sha === headAfter && (
+            <span
+              class="head-pointer is-after"
+              title={`HEAD - ${checkedOut ?? "the branch"} is checked out at ${head?.slice(0, 9) ?? "?"}, moved on past ${commit.short}: commits this page doesn't show yet`}
+            >
+              HEAD
+            </span>
+          )}
+          </Fragment>
         );
       })}
     </nav>
