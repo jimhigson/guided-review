@@ -1,6 +1,7 @@
 import { useState } from "preact/hooks";
 
 import { githubStore, sayOnGithub, whenSaid } from "../github.ts";
+import { loadingStore } from "../loading.ts";
 import { type GithubCheck } from "../githubTypes.ts";
 import { useStore } from "../stores.ts";
 import { Markdown } from "./Markdown.tsx";
@@ -86,9 +87,19 @@ export const PrConversation = () => {
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
   const [open, setOpen] = useState(false);
+  const loading = useStore(loadingStore).github;
 
   if (github === undefined) {
-    return null;
+    // still coming: a placeholder, shown only if it is slow to (page.css)
+    return loading ?
+        <section class="pr-talk is-loading" aria-busy="true">
+          <span class="pr-talk-toggle">
+            <span class="gh-badge">GitHub</span>
+            <span class="loading-spinner" aria-hidden="true" />
+            <span class="pr-talk-when">reading the PR…</span>
+          </span>
+        </section>
+      : null;
   }
 
   const unresolved = github.threads.filter((thread) => !thread.resolved).length;

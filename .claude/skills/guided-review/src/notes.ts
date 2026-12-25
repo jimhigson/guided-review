@@ -66,12 +66,22 @@ export const setClosed = (path: string, line: number, closed: boolean): void => 
   saveNotes();
 };
 
+/** a served review's notes - asked for before the page switches to it */
+export const fetchNotes = async (id: string): Promise<Notes> => {
+  const response = await fetch(`/notes?review=${encodeURIComponent(id)}`).catch(() => undefined);
+  return response?.ok === true ? ((await response.json().catch(() => ({}))) as Notes) : {};
+};
+
+/** the review in view's notes */
 export const loadNotes = async (): Promise<void> => {
   if (server === undefined) {
     return;
   }
-  const response = await fetch(notesUrl()).catch(() => undefined);
-  notesStore.set(response?.ok === true ? ((await response.json()) as Notes) : {});
+  const forReview = reviewId;
+  const read = await fetchNotes(forReview);
+  if (reviewId === forReview) {
+    notesStore.set(read);
+  }
 };
 
 export const saveNotes = async (): Promise<void> => {

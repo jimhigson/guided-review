@@ -3433,6 +3433,37 @@ const scenarioAF = async () => {
   const server = await serve(repo, html);
   const { page, errors } = await open(server.port);
 
+  // the PR's comments slow to come: the page doesn't wait for them, and
+  // says they're on their way
+  const slow = await browser.newPage({ viewport: { width: 1400, height: 900 } });
+  await slow.route(
+    (url) => url.pathname === "/github" || url.pathname === "/state",
+    async (route) => {
+      await sleep(3_000);
+      await route.continue().catch(() => undefined);
+    },
+  );
+  await slow.goto(`http://127.0.0.1:${server.port}/`);
+  const early = await until(async () => (await slow.locator(".row").count()) > 0, 2_000);
+  await sleep(400);
+  check(S, "a PR shows before its GitHub comments arrive, with a placeholder saying they're coming", early === true && (await slow.locator(".pr-talk.is-loading").count()) === 1);
+  const arrived = await until(async () => (await slow.locator(".pr-talk-toggle .check-count").count()) > 0, 8_000);
+  check(S, "...which the comments replace when they come", arrived === true && (await slow.locator(".pr-talk.is-loading").count()) === 0);
+  await slow.close();
+
+  // the poll brings the PR's comments only when they aren't what the page has
+  const token = readFileSync(join(ROOT, id, "token"), "utf8").trim();
+  const poll = async (githubAt) =>
+    (await fetch(`http://127.0.0.1:${server.port}/state?review=${encodeURIComponent(id)}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Review-Token": token },
+      body: JSON.stringify({ paths: [], githubAt }),
+    })).json();
+  const stamp = JSON.parse(readFileSync(join(ROOT, id, "github.json"), "utf8")).fetchedAt;
+  const same = await poll(stamp);
+  const other = await poll("2000-01-01T00:00:00.000Z");
+  check(S, "a poll leaves out the PR's comments the page already has, and brings them when they changed", !("github" in same) && other.github?.fetchedAt === stamp, JSON.stringify(Object.keys(same)));
+
   const counts = () => page.locator(".pr-talk-toggle .check-count").allInnerTexts();
   await until(async () => (await counts()).length > 0);
   check(
@@ -3479,7 +3510,121 @@ const scenarioAF = async () => {
   server.stop();
 };
 
-const scenarios = { AF: scenarioAF, AE: scenarioAE, AD: scenarioAD, AC: scenarioAC, AB: scenarioAB, AA: scenarioAA, Z: scenarioZ, Y: scenarioY, X: scenarioX, W: scenarioW, V: scenarioV, U: scenarioU, T: scenarioT, S: scenarioS, R: scenarioR, Q: scenarioQ, P: scenarioP, O: scenarioO, N: scenarioN, M: scenarioM, L: scenarioL, K: scenarioK, J: scenarioJ, I: scenarioI, H: scenarioH, G: scenarioG, A: scenarioA, B: scenarioB, C: scenarioC, D: scenarioD, E: scenarioE, F: scenarioF };
+/* ---- AG: a stack's page loads one PR at a time ----------------------------
+   served, the page carries the PR it opens on and no other: a stack's page
+   whole is every PR's payload and images, tens of megabytes for a big one.
+   Switching fetches the PR switched to, with its ticks and notes, and shows
+   it once they're in; the pill spins meanwhile, and a later click wins. The
+   other PRs' pills come from one summary of the stack, not a request each */
+const scenarioAG = async () => {
+  const S = "AG";
+  const repo = join(ROOT, "repo-ag");
+  rmSync(repo, { recursive: true, force: true });
+  sh(`${SKILL}/fixtures/localStack.sh ${repo}`, ROOT);
+  sh("git checkout -q api", repo);
+  const dir = fresh("stack-ag");
+  writeFileSync(join(dir, "stack.json"), sh(`node ${SKILL}/resolveStack.ts --stack`, repo));
+  const filesOf = (base, head) =>
+    sh(`${SKILL}/changedFiles.sh pr ${base} ${head}`, repo).trim().split("\n").map((line) => line.split("\t"));
+  for (const [base, head] of [["main", "auth"], ["auth", "api"], ["api", "ui"]]) {
+    writeFileSync(join(dir, `${head}.groups.json`), JSON.stringify({ meta: { title: head }, groups: [{ title: head, items: filesOf(base, head).map(([status, path]) => ({ path, status: status.charAt(0) })) }] }));
+  }
+  const html = join(ROOT, "ag.html");
+  sh(`node ${SKILL}/buildStack.ts --dir ${dir} --out ${html} --repo .`, repo);
+  const idOf = Object.fromEntries(shellOf(html).map((review) => [review.key, review.reviewId]));
+  const server = await serve(repo, html);
+  const base = `http://127.0.0.1:${server.port}`;
+  const blocksIn = (text) => [...text.matchAll(/<script type="application\/json" id="(review-[^"]+)"/g)].map((found) => found[1]);
+
+  const built = blocksIn(readFileSync(html, "utf8"));
+  const served = blocksIn(await (await fetch(`${base}/?review=api`)).text());
+  check(S, "the served page carries only the PR it opens on", built.length >= 3 && JSON.stringify(served) === '["review-api"]', `${JSON.stringify(built)} → ${JSON.stringify(served)}`);
+  const named = blocksIn(await (await fetch(`${base}/?review=ui`)).text());
+  check(S, "...the one its url names", JSON.stringify(named) === '["review-ui"]', JSON.stringify(named));
+  // a page whose client reads every review out of itself, as one built
+  // before it could fetch them did, is sent whole
+  const older = join(ROOT, "ag-older.html");
+  writeFileSync(older, readFileSync(html, "utf8").replaceAll("/ticks-all?review=", "/ticks?all=1&review="));
+  const olderServer = await serve(repo, older);
+  const whole = blocksIn(await (await fetch(`http://127.0.0.1:${olderServer.port}/`)).text());
+  check(S, "a page from before its client could fetch a PR is sent whole", JSON.stringify(whole) === JSON.stringify(built), JSON.stringify(whole));
+  olderServer.stop();
+
+  const { page, errors } = await open(server.port);
+  await page.goto(`${base}/?review=api`);
+  await page.waitForSelector(".row", { state: "attached" });
+  await sleep(800);
+  const step = (name) => page.locator(".stack-step", { has: page.locator(".stack-number", { hasText: new RegExp(`^${name}$`) }) });
+  const current = async () => (await page.locator(".stack-pr.is-current .stack-number").textContent().catch(() => ""))?.trim();
+  const rowsOf = () => page.locator(".row").evaluateAll((rows) => rows.map((row) => row.dataset.path));
+
+  // every request the page makes while it switches
+  let asked = [];
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (url.host === `127.0.0.1:${server.port}` && url.pathname !== "/state" && !url.pathname.startsWith("/vs")) {
+      asked.push(`${url.pathname}${url.search}`);
+    }
+  });
+  asked = [];
+  await step("ui").locator("button.stack-pr").click();
+  const switched = await until(async () => (await current()) === "ui" && (await rowsOf()).length > 0);
+  await sleep(1_000);
+  const uiId = encodeURIComponent(idOf.ui);
+  const forOthers = asked.filter((url) => /^\/(notes|github|ticks|actions)\?/.test(url) && !url.includes(`review=${uiId}`));
+  check(S, "a switch shows the PR switched to, its rows its own", switched === true && JSON.stringify(await rowsOf()) === JSON.stringify(filesOf("api", "ui").map(([, path]) => path)), JSON.stringify(await rowsOf()));
+  check(
+    S,
+    "...fetching it, and one summary of the stack - not a request for every PR",
+    asked.filter((url) => url.startsWith("/payload")).length === 1 && asked.some((url) => url === "/stack") && forOthers.length === 0,
+    JSON.stringify(asked),
+  );
+  check(S, "...and now holds the two PRs it has shown", (await page.locator('script[type="application/json"][id^="review-"]').count()) === 2);
+  asked = [];
+  await step("api").locator("button.stack-pr").click();
+  await until(async () => (await current()) === "api");
+  await sleep(500);
+  check(S, "a PR already shown is switched back to without fetching it again", !asked.some((url) => url.startsWith("/payload")), JSON.stringify(asked));
+
+  // its payload slow to come: the pill says so, and the PR in view stays
+  const slowPayload = (key, ms) =>
+    page.route(
+      (url) => url.pathname === "/payload" && url.searchParams.get("review") === idOf[key],
+      async (route) => {
+        await sleep(ms);
+        await route.continue().catch(() => undefined);
+      },
+    );
+  await page.goto(`${base}/?review=api`);
+  await page.waitForSelector(".row", { state: "attached" });
+  await sleep(800);
+  await slowPayload("auth", 2_000);
+  await step("auth").locator("button.stack-pr").click();
+  await sleep(600);
+  check(S, "the pill of a PR still loading spins, the PR in view still shown", (await step("auth").locator(".stack-pr.is-loading").count()) === 1 && (await current()) === "api" && (await rowsOf()).length > 0);
+  const landed = await until(async () => (await current()) === "auth", 6_000);
+  check(S, "...until it is in, and shown", landed === true && (await page.locator(".stack-pr.is-loading").count()) === 0);
+  await page.unroute(() => true);
+
+  // a second click, while the first PR is still loading, wins
+  await page.goto(`${base}/?review=api`);
+  await page.waitForSelector(".row", { state: "attached" });
+  await sleep(800);
+  await slowPayload("auth", 2_500);
+  await step("auth").locator("button.stack-pr").click();
+  await sleep(300);
+  await step("ui").locator("button.stack-pr").click();
+  await until(async () => (await current()) === "ui", 6_000);
+  await sleep(3_500);
+  check(S, "a second switch, made while the first is loading, wins", (await current()) === "ui" && new URL(page.url()).searchParams.get("review") === "ui", `${await current()} ${page.url()}`);
+  await page.unroute(() => true);
+
+  check(S, "no page errors", errors.length === 0, errors.slice(0, 3).join(" | "));
+  await page.close();
+  server.stop();
+};
+
+const scenarios = { AG: scenarioAG, AF: scenarioAF, AE: scenarioAE, AD: scenarioAD, AC: scenarioAC, AB: scenarioAB, AA: scenarioAA, Z: scenarioZ, Y: scenarioY, X: scenarioX, W: scenarioW, V: scenarioV, U: scenarioU, T: scenarioT, S: scenarioS, R: scenarioR, Q: scenarioQ, P: scenarioP, O: scenarioO, N: scenarioN, M: scenarioM, L: scenarioL, K: scenarioK, J: scenarioJ, I: scenarioI, H: scenarioH, G: scenarioG, A: scenarioA, B: scenarioB, C: scenarioC, D: scenarioD, E: scenarioE, F: scenarioF };
 try {
   browser = await chromium.launch();
 } catch (error) {

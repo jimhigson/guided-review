@@ -51,7 +51,7 @@
  * already do. A finished job's output never changes, so each is read once.
  */
 
-import { execFile, execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, relative, resolve } from "node:path";
@@ -99,18 +99,12 @@ const faultOf = (entry: ActionOutputConfig): string | undefined => {
 };
 
 /** the config as a commit has it - undefined where that commit hasn't one,
-    or the ref doesn't exist here */
-const committedConfig = (repo: string, ref: string): string | undefined => {
-  try {
-    return execFileSync("git", ["show", `${ref}:${configPath}`], {
-      cwd: repo,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-    });
-  } catch {
-    return undefined;
-  }
-};
+    or the ref doesn't exist here. Never blocking: the server reads this for
+    every PR, every round, while it answers the page */
+const committedConfig = async (repo: string, ref: string): Promise<string | undefined> =>
+  execFileAsync("git", ["show", `${ref}:${configPath}`], { cwd: repo, encoding: "utf8" })
+    .then(({ stdout }) => stdout)
+    .catch(() => undefined);
 
 /**
  * the config for a PR, where there is one - undefined when there is none
@@ -124,29 +118,29 @@ const committedConfig = (repo: string, ref: string): string | undefined => {
  *   - the working tree, for any other PR - whatever the checkout has
  *   - the repo's default branch (origin/HEAD, else origin/main, else main)
  */
-export const readConfig = (
+export const readConfig = async (
   repo: string,
   branch?: string,
   checkedOut = false,
-): { entries: ActionOutputConfig[]; from: string; error?: string } | undefined => {
+): Promise<{ entries: ActionOutputConfig[]; from: string; error?: string } | undefined> => {
   const onDisk = (): { text: string; from: string } | undefined => {
     const file = configFileOf(repo);
     return existsSync(file) ? { text: readFileSync(file, "utf8"), from: configPath } : undefined;
   };
-  const inCommit = (ref: string | undefined): { text: string; from: string } | undefined => {
+  const inCommit = async (ref: string | undefined): Promise<{ text: string; from: string } | undefined> => {
     if (ref === undefined) {
       return undefined;
     }
-    const text = committedConfig(repo, ref);
+    const text = await committedConfig(repo, ref);
     return text === undefined ? undefined : { text, from: `${ref}:${configPath}` };
   };
   const found =
     (checkedOut ? onDisk() : undefined) ??
-    inCommit(branch) ??
+    (await inCommit(branch)) ??
     (checkedOut ? undefined : onDisk()) ??
-    inCommit("origin/HEAD") ??
-    inCommit("origin/main") ??
-    inCommit("main");
+    (await inCommit("origin/HEAD")) ??
+    (await inCommit("origin/main")) ??
+    (await inCommit("main"));
   if (found === undefined) {
     return undefined;
   }
@@ -362,7 +356,7 @@ export class ActionOutputReader {
       repo has no config at all. `checkedOut`: the branch is the one the
       served checkout has, whose working tree is its config first */
   async read(branch: string, headSha?: string, checkedOut = false): Promise<ActionOutputs | undefined> {
-    const config = readConfig(this.repo, branch, checkedOut);
+    const config = await readConfig(this.repo, branch, checkedOut);
     if (config === undefined) {
       return undefined;
     }

@@ -13,18 +13,23 @@ import { type HeldEdits, type PushState, type RebuildProgress, type ReviewStop }
 import { imageStatsStore, startImageStatsSweep } from "./imageDiff/imageStats.ts";
 import { liveEditors } from "./liveEditors.ts";
 import { followPageTheme } from "./monacoLoader.ts";
-import { loadNotes, messagesOf, type Note, noteAt, type Notes, notesStore } from "./notes.ts";
+import { fetchNotes, loadNotes, messagesOf, type Note, noteAt, type Notes, notesStore } from "./notes.ts";
 import { githubStore, loadGithub } from "./github.ts";
-import { loadActions, takeActions } from "./actionsStore.ts";
+import { actionsStore, loadActions, takeActions } from "./actionsStore.ts";
+import { loadingStore, setLoading, switchingStore } from "./loading.ts";
 import { type ActionOutputs } from "./actionTypes.ts";
 import { type GithubReview } from "./githubTypes.ts";
 import {
+  activeReview,
   activeReviewIsEditable,
+  askedReviewKey,
+  loadReview,
   meta,
   reviewId,
   selectCommit,
   selectReview,
   server,
+  shell,
 } from "./payload.ts";
 import { setCommitSwitcher, setReviewSwitcher } from "./reviewSwitch.ts";
 import { toast } from "./stores.ts";
@@ -35,6 +40,7 @@ import {
   adoptTicks,
   checkTickedFiles,
   currentTicks,
+  fetchTicks,
   getLastFromServer,
   loadTicks,
   setCurrentTicks,
@@ -105,10 +111,18 @@ const pollState = async (): Promise<void> => {
   // file-content sync only applies to the review the served checkout can edit
   const paths = activeReviewIsEditable() ? trackedPaths() : [];
   const polledFor = reviewId;
+  // what the page has of the PR's comments and CI outputs already: they
+  // come back only when they are something else - they are big, and seldom
+  // change
+  const loading = loadingStore.get();
   const response = await fetch(`/state${reviewQuery()}`, {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-Review-Token": server.token },
-    body: JSON.stringify({ paths }),
+    body: JSON.stringify({
+      paths,
+      ...(loading.github ? {} : { githubAt: githubStore.get()?.fetchedAt ?? null }),
+      ...(loading.actions ? {} : { actionsAt: actionsStore.get()?.fetchedAt ?? null }),
+    }),
   }).catch(() => undefined);
 
   if (response?.ok !== true) {
@@ -150,10 +164,19 @@ const pollState = async (): Promise<void> => {
     }
   }
 
-  if (JSON.stringify(state.github ?? null) !== JSON.stringify(githubStore.get() ?? null)) {
+  if ("github" in state && JSON.stringify(state.github ?? null) !== JSON.stringify(githubStore.get() ?? null)) {
     githubStore.set(state.github ?? undefined);
   }
-  takeActions(state.actions);
+  if ("actions" in state) {
+    takeActions(state.actions);
+  }
+  // either, come with the poll, is in: nothing more to wait for
+  if ("github" in state) {
+    setLoading("github", false);
+  }
+  if ("actions" in state) {
+    setLoading("actions", false);
+  }
 
   await reconcileFiles(state.files);
   followRebuildProgress(state.rebuild);
@@ -189,29 +212,65 @@ const main = async (): Promise<void> => {
     throw new Error("the page has no #app to render into");
   }
 
-  const switchTo = async (key: string): Promise<void> => {
+  /**
+   * shows a review: as soon as its rows can be drawn - its payload, held or
+   * fetched, and its ticks and notes, all on this machine - while its forge
+   * comments and CI outputs, which needn't be there at all, fill in as they
+   * come. A switch made while another is loading wins
+   */
+  let showing = 0;
+  const show = async (key: string): Promise<boolean> => {
+    const attempt = ++showing;
+    switchingStore.set(key);
+    // its payload, ticks and notes all in before the page switches: the
+    // review in view meanwhile is still the last one, whole, and anything
+    // done in it is that one's
+    const target = shell.reviews.find((review) => review.key === key)?.reviewId;
+    const [loaded, fetchedTicks, notes] = await Promise.all([
+      loadReview(key),
+      server === undefined || target === undefined ? undefined : fetchTicks(target),
+      server === undefined || target === undefined ? undefined : fetchNotes(target),
+    ]);
+    if (attempt !== showing) {
+      return false;
+    }
+    if (!loaded) {
+      switchingStore.set(undefined);
+      toast(`couldn't load that review from the server - is it still running?`, "warn");
+      return false;
+    }
+    selectReview(key);
+    ticksChecked = false;
+    imageStatsStore.set({});
+    if (notes !== undefined) {
+      notesStore.set(notes);
+    }
+    // the last review's, until this one's come
+    githubStore.set(undefined);
+    actionsStore.set(undefined);
+    void loadGithub();
+    void loadActions();
+    const ticks = await loadTicks(fetchedTicks);
+    setCurrentTicks(ticks);
+    setLastFromServer(ticksSignature(ticks));
+    mountApp(root, ticks);
+    switchingStore.set(undefined);
+    // the stack bar, remounted with it, asks for the stack's summary
+    startImageStatsSweep();
+    return true;
+  };
+
+  const switchTo = async (key: string): Promise<boolean> => {
     const dirty = [...liveEditors.values()].some((editor) => editor.isDirty());
     if (
       dirty &&
       !window.confirm("This review has unsaved edits, lost on switching. Switch anyway?")
     ) {
-      return;
+      return false;
     }
-    selectReview(key);
-    ticksChecked = false;
-    imageStatsStore.set({});
-    await loadNotes();
-    await loadGithub();
-    await loadActions();
-    const ticks = await loadTicks();
-    setCurrentTicks(ticks);
-    setLastFromServer(ticksSignature(ticks));
-    mountApp(root, ticks);
-    startImageStatsSweep();
+    return show(key);
   };
-  setReviewSwitcher((key) => {
-    switchTo(key);
-  });
+  setReviewSwitcher(switchTo);
 
   // a commit switch changes which files are in view, not which review they
   // belong to: the notes and ticks are the same store, so only the app remounts
@@ -224,16 +283,21 @@ const main = async (): Promise<void> => {
     });
   });
 
-  await loadNotes();
-  await loadGithub();
-  await loadActions();
-  const initialTicks = await loadTicks();
+  void loadGithub();
+  void loadActions();
+  const [initialTicks] = await Promise.all([loadTicks(), loadNotes()]);
   setCurrentTicks(initialTicks);
   setLastFromServer(ticksSignature(initialTicks));
   mountApp(root, initialTicks);
 
   // the %-of-pixels summaries fill in behind the first paint
   startImageStatsSweep();
+
+  // the url asked for a review the page didn't hold (served, it holds the
+  // one the server chose to open on): that one, now
+  if (askedReviewKey !== activeReview.key) {
+    void show(askedReviewKey);
+  }
 
   if (server !== undefined) {
     // straight away as well: until the first poll the rows hold the build's

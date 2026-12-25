@@ -4,21 +4,29 @@
 
 import { type GithubReview } from "./githubTypes.ts";
 import { reviewId, server } from "./payload.ts";
+import { setLoading } from "./loading.ts";
 import { makeStore, toast } from "./stores.ts";
 
 export const githubStore = makeStore<GithubReview | undefined>(undefined);
 
+/** the review in view's comments - taken only if it is still in view when
+    they come: a switch made meanwhile wants the next review's */
 export const loadGithub = async (): Promise<void> => {
   if (server === undefined) {
     githubStore.set(undefined);
     return;
   }
-  const response = await fetch(`/github?review=${encodeURIComponent(reviewId)}`).catch(
+  const forReview = reviewId;
+  setLoading("github", true);
+  const response = await fetch(`/github?review=${encodeURIComponent(forReview)}`).catch(
     () => undefined,
   );
-  githubStore.set(
-    response?.ok === true ? ((await response.json()) as GithubReview | null) ?? undefined : undefined,
-  );
+  const read = response?.ok === true ? (((await response.json().catch(() => null)) as GithubReview | null) ?? undefined) : undefined;
+  if (reviewId !== forReview) {
+    return;
+  }
+  githubStore.set(read);
+  setLoading("github", false);
 };
 
 /**

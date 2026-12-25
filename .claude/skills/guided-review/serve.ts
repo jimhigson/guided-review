@@ -24,13 +24,13 @@
  * then is a 409, not a silent clobber.
  */
 
-import { execFileSync, spawn } from "node:child_process";
-import { createHash, randomBytes } from "node:crypto";
+import { execFile, execFileSync, spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { dirname, extname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { parseArgs } from "node:util";
+import { parseArgs, promisify } from "node:util";
 
 /* the notes file is hand-editable and written while it is being read, so what
    comes off disk is described as what it may actually be rather than as what
@@ -51,48 +51,21 @@ type Note = {
 
 type Notes = Record<string, Note[]>;
 
-/** the slice of the page's shell this server routes on */
-type ShellReview = {
-  key?: string;
-  aggregate?: boolean;
-  label: string;
-  head?: string;
-  reviewId?: string;
-  baseSha?: string;
-  baseRef?: string;
-  headSha?: string;
-  block?: string;
-  /** read from its branch here - see unpushed() */
-  local?: boolean;
-};
-
 /** the slice of a review's payload this server reads */
 type PayloadSlice = {
   groups: { commit?: string; live?: boolean; items: { path: string }[] }[];
   leftOut?: string[];
-};
-
-/** a git command's trimmed output, or undefined when it fails */
-const gitOut = (repo: string, ...args: string[]): string | undefined => {
-  try {
-    return execFileSync("git", args, {
-      cwd: repo,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-    }).trim();
-  } catch {
-    return undefined;
-  }
+  images?: Record<string, { block: string }>;
 };
 
 import { forkBaseOf } from "./forkPoint.ts";
+import { gitOut, RepoReader, sha256, type ShellReview } from "./repoRead.ts";
+import { type RepoSnapshot, RepoSnapshots } from "./repoSnapshots.ts";
 import { ActionOutputReader } from "./actionOutputs.ts";
 import { requireInstalled } from "./installed.ts";
 import { commentOnPr, fetchPrComments, replyToThread } from "./github.ts";
 import { type ActionOutputs } from "./src/actionTypes.ts";
 import { type GithubReview } from "./src/githubTypes.ts";
-import { changeIdOf } from "./src/sinceTicked.ts";
-import { isBehindHere, nameOfCommit, pushStateOf } from "./reviewAssembly.ts";
 import {
   applyPlan,
   changedBetween,
@@ -108,12 +81,8 @@ import {
   restackRefs,
   checkoutChanged,
   foldIntoHold,
-  renamesBetween,
   saveToHold,
-  staleAbove,
-  subjectOf,
 } from "./stackEdit.ts";
-import { parseNameStatus, type ScopeFile, scopeFiles, untrackedFiles } from "./scopeFiles.ts";
 import { type EditIndex, type PushState, type RebuildProgress, type RebuildRecipe, type ReviewStop, stagedRef, uncommittedRef, workingRef } from "./src/ReviewPayload.ts";
 
 const marker = "<!--REVIEW_SERVER-->";
@@ -174,8 +143,6 @@ const serveMermaid = (path: string, response: ServerResponse): void => {
   });
   response.end(body);
 };
-
-const sha256 = (text: string): string => createHash("sha256").update(text, "utf8").digest("hex");
 
 type Options = { html: string; repo: string; port: number; open: boolean; actionsEvery: number };
 
@@ -280,11 +247,7 @@ class ReviewStore {
   failedFor = "";
   /** why the last rebuild failed, for the page to say - cleared by one that works */
   failure = "";
-  /** the files the reading order lists, and those it leaves out on purpose -
-      what a file coming into scope is new against */
-  listed = new Set<string>();
-  leftOut = new Set<string>();
-  /** read commit by commit: its rows are history, and the scope isn't followed */
+  /** read commit by commit - the worker's to say, from the build (StoreLike) */
   perCommit = false;
   /** what has been said about the scope already, so each is said once */
   #announced = new Set<string>();
@@ -322,23 +285,9 @@ class ReviewStore {
   }
 
   /** says, once each, what has come into scope since the reading order was
-      written and what in it no longer differs - for the agent watching this
-      output to place in the groups json */
-  announceScope(scope: ScopeFile[]): void {
-    const inScope = new Set(scope.map((file) => file.path));
-    const said: string[] = [];
-    for (const file of scope) {
-      if (!this.listed.has(file.path) && !this.leftOut.has(file.path)) {
-        said.push(
-          `new in scope: ${file.path} (${file.status}${file.from === undefined ? "" : ` from ${file.from}`}) - not in the reading order`,
-        );
-      }
-    }
-    for (const path of this.listed) {
-      if (!inScope.has(path)) {
-        said.push(`not in the change any more: ${path}`);
-      }
-    }
+      written and what in it no longer differs (repoRead.ts scopeNews) - for
+      the agent watching this output to place in the groups json */
+  announceScope(said: string[]): void {
     for (const line of said.filter((entry) => !this.#announced.has(entry))) {
       console.log(`  ${this.label === "" ? "" : `${this.label} `}${line}`);
     }
@@ -391,17 +340,26 @@ class ReviewStore {
   /** the PR's comments, when prComments.ts has read them - undefined when it
       hasn't run, or the review has no PR behind it at all */
   readGithub(): GithubReview | undefined {
+    // read once per write of it: the page asks every poll, and it is big
+    const stamp = existsSync(this.githubFile) ? statSync(this.githubFile).mtimeMs : -1;
+    if (stamp === this.#github.stamp) {
+      return this.#github.read;
+    }
     const raw = ReviewStore.read(this.githubFile);
     if (raw === "") {
+      this.#github = { stamp, read: undefined };
       return undefined;
     }
     try {
-      return JSON.parse(raw) as GithubReview;
+      this.#github = { stamp, read: JSON.parse(raw) as GithubReview };
+      return this.#github.read;
     } catch {
       // written while being read, like the notes - the next poll gets it whole
       return undefined;
     }
   }
+
+  #github: { stamp: number; read: GithubReview | undefined } = { stamp: -2, read: undefined };
 
   readNotes(): Notes {
     // requests are served concurrently, so the notes file can be read while
@@ -441,6 +399,14 @@ class ReviewStore {
   }
 }
 
+/** in a page's client only once it fetches the reviews it doesn't carry
+    (src/payload.ts loadReview): the url it ticks a whole one with, a string
+    any bundling keeps */
+const fetchingClientMark = "/ticks-all?review=";
+
+/** the page as built, and where each of its inert json blocks sits */
+type PageIndex = { mtimeMs: number; text: string; blocks: Map<string, { start: number; end: number }> };
+
 class ReviewPage {
   html: string;
   repo: string;
@@ -452,10 +418,16 @@ class ReviewPage {
   #edits: EditIndex | undefined;
   /** how the page was built, for building it again - see RebuildRecipe */
   #recipe: RebuildRecipe | undefined;
+  /** the checkout, read now - for a write that needs it as it is this instant */
+  reader: RepoReader;
+  /** the checkout, as last worked out off the main thread - for answering */
+  snapshots: RepoSnapshots;
 
   constructor(html: string, repo: string) {
     this.html = html;
     this.repo = resolve(repo);
+    this.reader = new RepoReader(this.repo);
+    this.snapshots = new RepoSnapshots(this.repo);
     this.#refreshShell();
     const [firstStore] = this.#stores.values();
     if (firstStore === undefined) {
@@ -487,7 +459,8 @@ class ReviewPage {
       return;
     }
     this.#shellMtimeMs = mtimeMs;
-    const found = shellPattern.exec(readFileSync(this.html, "utf8"));
+    const html = readFileSync(this.html, "utf8");
+    const found = shellPattern.exec(html);
     if (found?.groups?.json === undefined) {
       throw new Error(`${this.html} carries no shell - rebuild it with the current build.ts`);
     }
@@ -498,7 +471,6 @@ class ReviewPage {
       (review): review is ShellReview & { reviewId: string } => review.reviewId !== undefined,
     );
     const labelled = carried.length > 1;
-    const html = readFileSync(this.html, "utf8");
     this.#recipe = ReviewPage.payloadOf(html, "recipe") as RebuildRecipe | undefined;
     for (const review of carried) {
       if (!this.#stores.has(review.reviewId)) {
@@ -524,21 +496,32 @@ class ReviewPage {
         store.baseRef = review.baseRef;
         store.head = review.head;
       }
-      const payload = review.block === undefined ? undefined : ReviewPage.payloadOf(html, review.block);
-      if (store !== undefined && payload !== undefined) {
-        store.listed = new Set(
-          payload.groups
-            .filter((group) => group.commit === undefined && group.live !== true)
-            .flatMap((group) => group.items.map((item) => item.path)),
-        );
-        store.leftOut = new Set(payload.leftOut ?? []);
-        store.perCommit = payload.groups.some((group) => group.commit !== undefined);
-      }
     }
+    // what each review's build says about its rows is read off the main
+    // thread, by the reader in the worker - the main thread parses no payload
+    const readerShell = {
+      html: this.html,
+      reviews: this.#reviews,
+      ...(this.#edits === undefined ? {} : { edits: this.#edits }),
+      follows: this.#recipe !== undefined && this.#recipe.follow !== false,
+    };
+    this.reader.setShell(readerShell);
+    this.snapshots.setShell(
+      readerShell,
+      [...this.#stores.values()].map((store) => ({
+        id: store.id,
+        baseSha: store.baseSha,
+        baseRef: store.baseRef,
+        head: store.head,
+        headSha: store.headSha,
+        perCommit: false,
+        ticksFile: store.ticksFile,
+      })),
+    );
   }
 
-  /** the part of a review's inert payload block this server routes on */
-  static payloadOf(html: string, block: string): PayloadSlice | undefined {
+  /** one of the page's inert json blocks, parsed */
+  static payloadOf(html: string, block: string): unknown {
     const start = html.indexOf(`<script type="application/json" id="${block}">`);
     if (start === -1) {
       return undefined;
@@ -546,7 +529,7 @@ class ReviewPage {
     const from = html.indexOf(">", start) + 1;
     const to = html.indexOf("</script>", from);
     try {
-      return JSON.parse(html.slice(from, to)) as PayloadSlice;
+      return JSON.parse(html.slice(from, to)) as unknown;
     } catch {
       return undefined;
     }
@@ -569,114 +552,21 @@ class ReviewPage {
     return all.length === 1 ? only : undefined;
   }
 
-  /** the review the served checkout is - the only one allowed to save back,
-      and the only one whose files are synced from disk at all. A review with
-      no head names no branch to be on (worktree and commit modes review the
-      checkout itself), so it is that by definition. One that does name a
-      branch has to be on it, even when it is the only review in the page:
-      without that a PR served from a checkout of some other branch reads
-      that checkout's files over the diff, and saves into them.
-
-      The head is matched by branch name, which holds through new commits,
-      rebases and amends - the build records the branch even when it was
-      given HEAD or a sha (headBranchOf). A head that is still a bare sha
-      matches a checkout that contains it. In a stack every layer below the
-      checked-out one is contained in it too, so the nearest wins. Files that
-      changed since the build are guarded separately: a save is refused when
-      the file on disk isn't what the page last read. */
+  /** the review the served checkout is, read now - the only one allowed to
+      save back (RepoReader.editable) */
   editable(): { reviewId?: string; reason?: string } {
     this.#refreshShell();
-    const carried = this.#reviews.filter((review) => review.reviewId !== undefined);
-    const [only] = carried;
-    if (carried.length === 1 && only?.head === undefined) {
-      return { reviewId: only?.reviewId };
-    }
-    // on a PR's review edits, the checkout is that PR - read whole - only
-    // when they follow its last commit; after an earlier one, it is no PR
-    const editing = this.reviewEditsAt();
-    if (editing !== undefined) {
-      const own = carried.find((review) => review.head === editing.branch);
-      return own !== undefined && editing.tip ?
-          { reviewId: own.reviewId }
-        : { reason: `the checkout is on the review edits of ${editing.branch}, after ${editing.anchor.slice(0, 9)}` };
-    }
-    const branch = gitOut(this.repo, "rev-parse", "--abbrev-ref", "HEAD");
-    const byName = carried.find((review) => review.head === branch);
-    if (byName !== undefined) {
-      return { reviewId: byName.reviewId };
-    }
-    const contained = carried.filter(
-      (review) =>
-        review.head !== undefined &&
-        gitOut(this.repo, "merge-base", "--is-ancestor", review.head, "HEAD") !== undefined,
-    );
-    const nearest = contained.find((review) =>
-      contained.every(
-        (other) =>
-          other === review ||
-          gitOut(this.repo, "merge-base", "--is-ancestor", other.head ?? "", review.head ?? "") !==
-            undefined,
-      ),
-    );
-    if (nearest !== undefined) {
-      return { reviewId: nearest.reviewId };
-    }
-    const heads = carried.map((review) => review.head ?? "?").join(", ");
-    const at = gitOut(this.repo, "rev-parse", "--short", "HEAD") ?? "?";
-    return {
-      reason: `the checkout is ${branch === "HEAD" ? "detached" : `on ${branch ?? "?"}`} at ${at}, not ${heads}`,
-    };
+    return this.reader.editable();
   }
 
   editableReviewId(): string | undefined {
     return this.editable().reviewId;
   }
 
-  /** what the checkout is now, for an open page to notice a switch made
-      outside it - none while git is part-way through a rebase or merge, as
-      the detached steps of one are no switch */
-  checkoutNow(): { branch: string | null; head: string | null; editableReviewId: string | null; readOnlyReason?: string } | null {
-    if (this.#midOperation()) {
-      return null;
-    }
-    const { reviewId, reason } = this.editable();
-    return {
-      branch: this.checkedOutBranch() ?? null,
-      head: gitOut(this.repo, "rev-parse", "HEAD") ?? null,
-      editableReviewId: reviewId ?? null,
-      // an open page takes a switch in where it is, and says why it can't save
-      ...(reason === undefined ? {} : { readOnlyReason: reason }),
-    };
-  }
-
-  #pushesFor = "";
-  #pushes: Record<string, PushState> = {};
-
-  /** each of the page's PRs' branches against its remote's copy - worked
-      out again only when a branch or a remote-tracking ref moves (a commit,
-      a push, a fetch), which one cheap git call can tell */
-  pushes(): Record<string, PushState> {
+  /** what the checkout is now, read now (RepoReader.checkoutNow) */
+  checkoutNow(): ReturnType<RepoReader["checkoutNow"]> {
     this.#refreshShell();
-    const refs = gitOut(this.repo, "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads", "refs/remotes") ?? "";
-    if (refs === this.#pushesFor) {
-      return this.#pushes;
-    }
-    this.#pushesFor = refs;
-    this.#pushes = Object.fromEntries(
-      this.#reviews.flatMap((review) => {
-        if (review.local !== true || review.head === undefined) {
-          return [];
-        }
-        const state = pushStateOf(this.repo, review.head);
-        return state === undefined ? [] : [[review.head, state] as const];
-      }),
-    );
-    return this.#pushes;
-  }
-
-  /** the branches of the page's PRs that have commits their remote doesn't */
-  unpushed(): string[] {
-    return Object.entries(this.pushes()).flatMap(([branch, state]) => (isBehindHere(state) ? [branch] : []));
+    return this.reader.checkoutNow();
   }
 
   /** the reviews the page carries, in order - what an open page compares
@@ -773,8 +663,7 @@ class ReviewPage {
 
   /** the branch the served checkout is on, or undefined when it is on none */
   checkedOutBranch(): string | undefined {
-    const branch = gitOut(this.repo, "rev-parse", "--abbrev-ref", "HEAD");
-    return branch === undefined || branch === "HEAD" ? undefined : branch;
+    return this.reader.checkedOutBranch();
   }
 
   /**
@@ -806,30 +695,9 @@ class ReviewPage {
     }
   }
 
-  /** where the review's before side should be read from now: where its head
-      left its base ref - which a rebase, or merging the base in, moves; the
-      base's old head where the base was rewritten under it (forkPoint.ts) -
-      or the base ref itself where there is no head (HEAD, under a working
-      tree) */
-  baseNow(store: ReviewStore): string {
-    if (store.baseRef === undefined) {
-      return store.baseSha;
-    }
-    const base =
-      store.head === undefined ?
-        gitOut(this.repo, "rev-parse", store.baseRef)
-      : forkBaseOf(this.repo, store.baseRef, store.head);
-    return base === undefined || base === "" ? store.baseSha : base;
-  }
-
-  /** git is part-way through rewriting the branch: a rebase stops at every
-      conflict, and the review waits for it to finish rather than rebuilding
-      at each step */
+  /** git is part-way through rewriting the branch (RepoReader.midOperation) */
   #midOperation(): boolean {
-    return ["rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD"].some((name) => {
-      const at = gitOut(this.repo, "rev-parse", "--git-path", name);
-      return at !== undefined && existsSync(resolve(this.repo, at));
-    });
+    return this.reader.midOperation();
   }
 
   /**
@@ -840,13 +708,17 @@ class ReviewPage {
    * Notes and ticks are the review's own files, kept by its pinned id. The
    * page notices the new build on its next poll and takes it in
    */
-  maybeRebuild(store: ReviewStore): void {
+  maybeRebuild(store: ReviewStore, snapshot: RepoSnapshot): void {
     const recipe = this.#recipe;
-    if (recipe === undefined || recipe.follow === false || store.rebuilding || store.headSha === undefined || this.#midOperation()) {
+    if (recipe === undefined || recipe.follow === false || store.rebuilding || store.headSha === undefined || snapshot.mid) {
       return;
     }
-    const head = gitOut(this.repo, "rev-parse", store.head ?? "HEAD");
-    const base = this.baseNow(store);
+    const at = snapshot.stores[store.id];
+    if (at === undefined) {
+      return;
+    }
+    const head = at.headNow ?? undefined;
+    const base = at.baseNow;
     const now = `${head ?? ""} ${base}`;
     if (head === undefined || (head === store.headSha && base === store.baseSha) || now === store.failedFor) {
       return;
@@ -904,94 +776,26 @@ class ReviewPage {
     if (review?.block === undefined) {
       return undefined;
     }
-    const html = readFileSync(this.html, "utf8");
+    // the page's blocks are indexed once per build of it (#indexed): a
+    // switch asks for one, and the page whole is tens of megabytes
+    const { text, blocks } = this.#indexed();
     const raw = (id: string): string | undefined => {
-      const start = html.indexOf(`<script type="application/json" id="${id}">`);
-      if (start === -1) {
-        return undefined;
-      }
-      const from = html.indexOf(">", start) + 1;
-      return html.slice(from, html.indexOf("</script>", from));
+      const range = blocks.get(id);
+      return range === undefined ? undefined : text.slice(text.indexOf(">", range.start) + 1, range.end - "</script>".length);
     };
     const payload = raw(review.block);
     if (payload === undefined) {
       return undefined;
     }
-    const blocks = (JSON.parse(payload) as { images?: Record<string, { block: string }> }).images ?? {};
+    const imageRefs = (JSON.parse(payload) as { images?: Record<string, { block: string }> }).images ?? {};
     const images: Record<string, string> = {};
-    for (const { block } of Object.values(blocks)) {
+    for (const { block } of Object.values(imageRefs)) {
       const content = block === "" ? undefined : raw(block);
       if (content !== undefined) {
         images[block] = content;
       }
     }
     return { review, payload, images };
-  }
-
-  /** a commit's stop never changes, so it is worked out once */
-  #commitStops = new Map<string, ReviewStop>();
-
-  /**
-   * the stops of the review's commit bar now: each commit of the branch
-   * since its base, then - when the checkout is this review - what is staged
-   * and what is only in the working tree, each listed only while it has
-   * something in it. Only for a review that follows its branch; a review
-   * authored commit by commit has its own bar
-   */
-  stops(store: ReviewStore, onDisk: boolean): ReviewStop[] | undefined {
-    if (store.baseRef === undefined || store.perCommit || this.#recipe === undefined || this.#recipe.follow === false) {
-      return undefined;
-    }
-    const stops: ReviewStop[] = [];
-    const range = store.head === undefined ? "" : (gitOut(this.repo, "rev-list", "--reverse", `${store.baseSha}..${store.head}`) ?? "");
-    for (const sha of range.split("\n").filter((line) => line !== "")) {
-      const known = this.#commitStops.get(sha);
-      if (known !== undefined) {
-        stops.push(known);
-        continue;
-      }
-      const [short = "", subject = ""] = (gitOut(this.repo, "log", "-1", "--format=%h%x00%s", sha) ?? "").split("\u0000");
-      const stop: ReviewStop = {
-        key: sha,
-        label: short,
-        subject,
-        refs: { before: nameOfCommit(this.repo, `${sha}^`), after: nameOfCommit(this.repo, sha) },
-        files: parseNameStatus(gitOut(this.repo, "show", "--format=", "--name-status", "-M", sha) ?? ""),
-      };
-      this.#commitStops.set(sha, stop);
-      stops.push(stop);
-    }
-    if (onDisk) {
-      // each file's content id, so the page can tell when a stop's files changed
-      // without fetching them: the blob staged, or a hash of the disk
-      const staged = parseNameStatus(gitOut(this.repo, "diff", "--cached", "--name-status", "-M") ?? "").map(
-        (file) => ({ ...file, sha: gitOut(this.repo, "rev-parse", `:${file.path}`) ?? "" }),
-      );
-      const working = [
-        ...parseNameStatus(gitOut(this.repo, "diff", "--name-status", "-M") ?? ""),
-        ...untrackedFiles(this.repo),
-      ].map((file) => ({ ...file, sha: sha256(ReviewStore.read(join(this.repo, file.path))) }));
-      const head = nameOfCommit(this.repo, "HEAD");
-      if (staged.length > 0) {
-        stops.push({
-          key: stagedRef,
-          label: "staged",
-          subject: "in the index, not committed",
-          refs: { before: head, after: { name: "index", sha: "" } },
-          files: staged,
-        });
-      }
-      if (working.length > 0) {
-        stops.push({
-          key: workingRef,
-          label: "working",
-          subject: "in the working tree, not staged",
-          refs: { before: { name: "index", sha: "" }, after: { name: "working tree", sha: "" } },
-          files: working,
-        });
-      }
-    }
-    return stops;
   }
 
   /** a stop's files, both sides and their counts: a commit against its
@@ -1037,22 +841,6 @@ class ReviewPage {
       };
     }
     return sides;
-  }
-
-  /** the files the review's scope covers now, for the page to show any that
-      came into it since the review was written - measured from the current
-      base to the disk when the checkout is this review, or to its head */
-  scopeNow(store: ReviewStore, onDisk: boolean): ScopeFile[] | undefined {
-    if (store.baseRef === undefined || store.perCommit) {
-      return undefined;
-    }
-    // a PR's files are those since where it leaves its base now: the PR
-    // below amended, and this one rebased onto it, moves that - and until the
-    // rebuild is in, the build's own base would count the PR below's new
-    // work as this one's
-    const scope = scopeFiles(this.repo, store.head === undefined ? store.baseSha : this.baseNow(store), onDisk ? undefined : store.head);
-    store.announceScope(scope);
-    return scope;
   }
 
   /** a file as it is at the review's current base - followed from where it
@@ -1105,9 +893,7 @@ class ReviewPage {
       PR is a stack of one */
   layers(): string[] {
     this.#refreshShell();
-    return this.#reviews
-      .filter((review) => review.aggregate !== true && review.head !== undefined)
-      .map((review) => review.head ?? "");
+    return this.reader.layers();
   }
 
   /** the branch a row's edits belong to: the PR the commit is from, or the
@@ -1123,38 +909,10 @@ class ReviewPage {
     return store.head;
   }
 
-  /**
-   * where the checkout is, when it is on a PR's review edits: detached at
-   * them, or - before there are any - at one of the PR's own commits. Not
-   * while git is part-way through anything, and never on a branch: a branch
-   * checked out is edited the ordinary way, its changes left uncommitted
-   */
-  reviewEditsAt(): { branch: string; anchor: string; tip: boolean } | undefined {
-    if (gitOut(this.repo, "symbolic-ref", "-q", "HEAD") !== undefined || this.#midOperation()) {
-      return undefined;
-    }
-    const head = gitOut(this.repo, "rev-parse", "HEAD");
-    if (head === undefined) {
-      return undefined;
-    }
-    const tipOf = (branch: string): boolean => gitOut(this.repo, "rev-parse", `refs/heads/${branch}`) === head;
-    const layers = this.layers();
-    for (const branch of layers) {
-      const held = heldOn(this.repo, branch);
-      if (held?.commit === head) {
-        return { branch, anchor: held.anchor, tip: gitOut(this.repo, "rev-parse", `refs/heads/${branch}`) === held.anchor };
-      }
-    }
-    // a commit of the PR: the edit index knows which PR each commit is from
-    const review = this.#reviews.find((candidate) => candidate.key === this.#edits?.commits.find((commit) => commit.sha === head)?.review);
-    const branch = review?.head ?? layers.find(tipOf);
-    if (branch === undefined || !layers.includes(branch)) {
-      return undefined;
-    }
-    const held = heldOn(this.repo, branch);
-    // review edits made after another commit of it are the PR's one place
-    // for edits: this checkout isn't on them
-    return held !== undefined && held.anchor !== head ? undefined : { branch, anchor: head, tip: tipOf(branch) };
+  /** where the checkout is, when it is on a PR's review edits (RepoReader.reviewEditsAt) */
+  reviewEditsAt(): ReturnType<RepoReader["reviewEditsAt"]> {
+    this.#refreshShell();
+    return this.reader.reviewEditsAt();
   }
 
   #lastChange = "";
@@ -1210,35 +968,6 @@ class ReviewPage {
     } catch (error) {
       console.log(`  couldn't fold the checkout into the review edits of ${editing.branch}: ${(error as Error).message}`);
     }
-  }
-
-  /** every PR's held edits, with what the page needs to show them */
-  holds(): {
-    branch: string;
-    anchor: string;
-    commit: string;
-    short: string;
-    subject: string;
-    tip: boolean;
-    files: { path: string; status: string; from?: string }[];
-  }[] {
-    return this.layers().flatMap((branch) => {
-      const held = heldOn(this.repo, branch);
-      if (held === undefined) {
-        return [];
-      }
-      return [
-        {
-          branch,
-          anchor: held.anchor,
-          commit: held.commit,
-          short: held.anchor.slice(0, 7),
-          subject: subjectOf(this.repo, held.anchor),
-          tip: gitOut(this.repo, "rev-parse", `refs/heads/${branch}`) === held.anchor,
-          files: renamesBetween(this.repo, held.anchor, held.commit),
-        },
-      ];
-    });
   }
 
   /** the held edits' files: what they were at the commit held against, and
@@ -1513,17 +1242,13 @@ class ReviewPage {
    * review says it is rebuilding meanwhile, and an open page takes the new
    * build in on its next poll
    */
-  maybeRebuildStack(): void {
+  maybeRebuildStack(snapshot: RepoSnapshot): void {
     const recipe = this.#recipe;
-    if (recipe?.kind !== "stack" || this.#stackRebuilding || this.#midOperation()) {
+    if (recipe?.kind !== "stack" || this.#stackRebuilding || snapshot.mid) {
       return;
     }
     this.#refreshShell();
-    const heads = new Map(
-      (gitOut(this.repo, "for-each-ref", "--format=%(refname:lstrip=2) %(objectname)", "refs/heads") ?? "")
-        .split("\n")
-        .map((line) => line.split(" ") as [string, string]),
-    );
+    const heads = new Map(Object.entries(snapshot.heads));
     const moved = this.#reviews.flatMap((review) => {
       if (review.aggregate === true || review.local !== true || review.head === undefined || review.headSha === undefined) {
         return [];
@@ -1719,76 +1444,149 @@ class ReviewPage {
     }
   }
 
-  stale(): string[] {
-    return staleAbove(this.repo, this.layers());
+  #pageIndex: PageIndex | undefined;
+  #slimPages = new Map<string, string>();
+
+  /** the page as built, with where each of its inert json blocks sits - read
+      once per build of it */
+  #indexed(): PageIndex {
+    const { mtimeMs } = statSync(this.html);
+    if (this.#pageIndex?.mtimeMs !== mtimeMs) {
+      const text = readFileSync(this.html, "utf8");
+      if (!text.includes(marker)) {
+        throw new Error(`${this.html} has no ${marker} - rebuild it with the current build.ts`);
+      }
+      const blocks = new Map<string, { start: number; end: number }>();
+      const open = '<script type="application/json" id="';
+      for (let at = text.indexOf(open); at !== -1; ) {
+        const idEnd = text.indexOf('"', at + open.length);
+        const close = text.indexOf("</script>", idEnd);
+        blocks.set(text.slice(at + open.length, idEnd), { start: at, end: close + "</script>".length });
+        at = text.indexOf(open, close);
+      }
+      this.#pageIndex = { mtimeMs, text, blocks };
+      this.#slimPages.clear();
+    }
+    return this.#pageIndex;
   }
 
-  #pageText = { mtimeMs: -1, text: "" };
-
-  /** the page as it is on disk now, read once per build of it */
-  #html(): string {
-    const { mtimeMs } = statSync(this.html);
-    if (mtimeMs !== this.#pageText.mtimeMs) {
-      this.#pageText = { mtimeMs, text: readFileSync(this.html, "utf8") };
-    }
-    return this.#pageText.text;
+  /** the review a page asked for by url opens on: the one it names, where
+      the page carries it, else the first PR someone wrote a reading order
+      for - as src/payload.ts initialReviewKey chooses */
+  #openingReview(asked: string | null): ShellReview | undefined {
+    this.#refreshShell();
+    const carried = this.#reviews.filter((review) => review.block !== undefined);
+    return (
+      carried.find((review) => review.key === asked) ??
+      carried.find((review) => review.unordered !== true && review.aggregate !== true) ??
+      (this.#reviews[0]?.block === undefined ? undefined : this.#reviews[0]) ??
+      carried[0]
+    );
   }
 
   /**
-   * the review's ticked rows whose diff isn't the one ticked, for a pill
-   * showing it out of view: from the build as it is now, and the disk where
-   * the checkout is this review - the same id the page gives a diff
-   * (changeIdOf). A tick that doesn't say what it was of, or of a row the
-   * build has no sides for, is taken as it is
+   * the page, carrying only the review it opens on: every other review's
+   * payload and images stay on the server until the page switches to it
+   * (GET /payload). A stack is a review per PR, and its page whole can be
+   * tens of megabytes the browser would have to take in before showing
+   * anything - when the reader is only ever looking at one of them
    */
-  changedSinceTicked(store: ReviewStore): string[] {
-    this.#refreshShell();
-    const review = this.#reviews.find((each) => each.reviewId === store.id);
-    if (review?.block === undefined) {
-      return [];
+  page(asked: string | null, checkout: { editable: { reviewId?: string; reason?: string }; checkedOut?: string }): string {
+    const { text, blocks } = this.#indexed();
+    // a page built before its client could fetch a review is sent whole:
+    // it reads every review out of itself
+    const opening = text.includes(fetchingClientMark) ? this.#openingReview(asked) : undefined;
+    const cacheKey = opening?.key ?? "";
+    let slim = this.#slimPages.get(cacheKey);
+    if (slim === undefined) {
+      const kept = new Set<string>();
+      const own = opening?.block === undefined ? undefined : blocks.get(opening.block);
+      if (opening?.block !== undefined && own !== undefined) {
+        kept.add(opening.block);
+        try {
+          const payload = JSON.parse(text.slice(text.indexOf(">", own.start) + 1, own.end - "</script>".length)) as PayloadSlice;
+          for (const { block } of Object.values(payload.images ?? {})) {
+            kept.add(block);
+          }
+        } catch {
+          // unreadable - the page will say so when it reads it
+        }
+      }
+      const dropped = [...blocks.entries()]
+        .filter(([id]) => opening !== undefined && (id.startsWith("review-") || id.startsWith("img-")) && !kept.has(id))
+        .map(([, range]) => range)
+        .sort((a, b) => a.start - b.start);
+      const parts: string[] = [];
+      let from = 0;
+      for (const range of dropped) {
+        parts.push(text.slice(from, range.start));
+        from = range.end;
+      }
+      parts.push(text.slice(from));
+      slim = parts.join("");
+      this.#slimPages.set(cacheKey, slim);
     }
-    const built = ReviewPage.payloadOf(this.#html(), review.block) as
-      | (PayloadSlice & { sides?: Record<string, { before: string; after: string }> })
-      | undefined;
-    if (built?.sides === undefined) {
-      return [];
-    }
-    const whole = new Set(built.groups.filter((group) => group.commit === undefined).flatMap((group) => group.items.map((item) => item.path)));
-    const onDisk = store.id === this.editableReviewId();
-    const afterOf = (key: string, side: { after: string }): string => {
-      if (!onDisk || !whole.has(key)) {
-        return side.after;
-      }
-      try {
-        return readFileSync(this.resolveInRepo(key), "utf8");
-      } catch {
-        return "";
-      }
-    };
-    return store.readTicks().flatMap((entry) => {
-      const { key, sha } = (typeof entry === "object" && entry !== null ? entry : {}) as { key?: unknown; sha?: unknown };
-      const side = typeof key === "string" ? built.sides?.[key] : undefined;
-      if (typeof key !== "string" || typeof sha !== "string" || !sha.startsWith("d1:") || side === undefined) {
-        return [];
-      }
-      return changeIdOf(side.before, afterOf(key, side)) === sha ? [] : [key];
-    });
-  }
-
-  page(): string {
-    const { reviewId, reason } = this.editable();
-    const checkedOut = this.checkedOutBranch();
+    const { reviewId, reason } = checkout.editable;
+    const { checkedOut } = checkout;
     const bootstrap = `<script>window.__reviewServer = ${JSON.stringify({
       token: this.token,
       editableReviewId: reviewId,
       ...(reason === undefined ? {} : { readOnlyReason: reason }),
       ...(checkedOut === undefined ? {} : { checkedOut }),
     })};</script>`;
-    const text = readFileSync(this.html, "utf8");
-    if (!text.includes(marker)) {
-      throw new Error(`${this.html} has no ${marker} - rebuild it with the current build.ts`);
-    }
-    return text.replace(marker, bootstrap);
+    return slim.replace(marker, bootstrap);
+  }
+
+  /**
+   * every other PR's state as the stack bar shows it, in one answer: how
+   * much of it is read (and how much of that changed since), and its
+   * comment threads - its notes, and its forge threads cut to what a bubble
+   * says (who started it, what it starts with, who spoke last)
+   */
+  stackSummary(snapshot: RepoSnapshot): Record<string, unknown> {
+    this.#refreshShell();
+    return Object.fromEntries(
+      this.#reviews.flatMap((review) => {
+        const store = review.reviewId === undefined ? undefined : this.#stores.get(review.reviewId);
+        if (store === undefined || review.key === undefined) {
+          return [];
+        }
+        const github = store.readGithub();
+        return [
+          [
+            review.key,
+            {
+              progress: snapshot.stores[store.id]?.progress ?? null,
+              notes: store.readNotes(),
+              github:
+                github === undefined ? null : (
+                  {
+                    ...(github.viewer === undefined ? {} : { viewer: github.viewer }),
+                    threads: github.threads.map((thread) => {
+                      const [first] = thread.comments;
+                      const last = thread.comments.at(-1);
+                      return {
+                        ...thread,
+                        comments: [first, ...(last !== undefined && last !== first ? [last] : [])].flatMap((comment) =>
+                          comment === undefined ? [] : [{ ...comment, body: comment.body.slice(0, 400) }],
+                        ),
+                      };
+                    }),
+                  }
+                ),
+            },
+          ] as const,
+        ];
+      }),
+    );
+  }
+
+  /** ticks every row of a review, or none - from the stack bar, for a PR not
+      in view, whose rows the page doesn't hold */
+  tickAll(store: ReviewStore, on: boolean, snapshot: RepoSnapshot): { ticked: number; total: number } {
+    const rows = snapshot.stores[store.id]?.rows ?? [];
+    store.writeTicks(on ? rows : []);
+    return { ticked: on ? rows.length : 0, total: rows.length };
   }
 
   /** a path inside the repo, or an error - never a traversal or a symlink out */
@@ -1860,13 +1658,27 @@ class ReviewPage {
     const state: Record<string, string> = {};
     for (const path of paths) {
       try {
-        state[path] = sha256(ReviewStore.read(this.resolveInRepo(path)));
+        const file = this.resolveInRepo(path);
+        // hashed again only when it was written since: the poll asks about
+        // every one of them, every time
+        const stat = existsSync(file) ? statSync(file) : undefined;
+        const stamp = stat === undefined ? "-" : `${stat.mtimeMs}:${stat.size}:${stat.ino}`;
+        const known = this.#hashed.get(path);
+        if (known?.stamp === stamp) {
+          state[path] = known.sha;
+          continue;
+        }
+        const sha = sha256(ReviewStore.read(file));
+        this.#hashed.set(path, { stamp, sha });
+        state[path] = sha;
       } catch {
         // outside the repo: not this review's file to report on
       }
     }
     return state;
   }
+
+  #hashed = new Map<string, { stamp: string; sha: string }>();
 
   fileContent(
     path: string,
@@ -1894,6 +1706,16 @@ const respondJson = (response: ServerResponse, status: number, payload: unknown)
   response.end(body);
 };
 
+/** answers once `work` has, which may wait (on a snapshot) without holding
+    up anything else the server is asked meanwhile */
+const answerLater = (response: ServerResponse, work: () => Promise<void>): void => {
+  work().catch((error: unknown) => {
+    if (!response.headersSent) {
+      respondJson(response, 500, { error: (error as Error).message.split("\n")[0] });
+    }
+  });
+};
+
 const handleGet = (
   reviewPage: ReviewPage,
   path: string,
@@ -1916,12 +1738,26 @@ const handleGet = (
     return;
   }
   if (path === "/" || path === "/index.html") {
-    const body = Buffer.from(reviewPage.page(), "utf8");
+    // which review the checkout is: from a recent snapshot, or else read
+    // now - two git commands, where the first snapshot of a big stack, as
+    // the server starts, takes seconds
+    const snapshot = reviewPage.snapshots.usable(5_000);
+    const checkout =
+      snapshot === undefined ?
+        { editable: reviewPage.editable(), checkedOut: reviewPage.checkedOutBranch() }
+      : { editable: snapshot.editable, checkedOut: snapshot.checkout?.branch ?? undefined };
+    const body = Buffer.from(reviewPage.page(query.get("review"), checkout), "utf8");
     response.writeHead(200, {
       "Content-Type": "text/html; charset=utf-8",
       "Content-Length": body.length,
     });
     response.end(body);
+    return;
+  }
+  if (path === "/stack") {
+    answerLater(response, async () => {
+      respondJson(response, 200, reviewPage.stackSummary(await reviewPage.snapshots.fresh(undefined, 3_000)));
+    });
     return;
   }
   if (path === "/notes") {
@@ -1965,19 +1801,16 @@ const handleGet = (
     }
     // fresh: nothing has ever been ticked here - the page may start the
     // review with its mechanical files ticked, when the reader agreed to that
-    respondJson(response, 200, {
-      ticked: store.readTicks(),
-      fresh: !existsSync(store.ticksFile),
-      // asked by the stack bar, for a PR not in view: the files it covers
-      // now, so its pill counts the rows its page would show - the reading
-      // order's still in the change, and any the change gained since
-      ...(query.get("scope") === "1" ?
-        {
-          scope: reviewPage.scopeNow(store, store.id === reviewPage.editableReviewId()) ?? null,
-          // and which of its ticked rows changed since - half ticked
-          changed: reviewPage.changedSinceTicked(store),
-        }
-      : {}),
+    const ticks = { ticked: store.readTicks(), fresh: !existsSync(store.ticksFile) };
+    if (query.get("scope") !== "1") {
+      respondJson(response, 200, ticks);
+      return;
+    }
+    // asked by the stack bar of a page from before GET /stack: the files it
+    // covers now, and which of its ticked rows changed since
+    answerLater(response, async () => {
+      const at = (await reviewPage.snapshots.fresh(undefined, 3_000)).stores[store.id];
+      respondJson(response, 200, { ...ticks, scope: at?.scope ?? null, changed: at?.changed ?? [] });
     });
     return;
   }
@@ -1994,6 +1827,7 @@ const handlePost = (
   // which branch the checkout is on is the page's, not any one review's
   if (path === "/switch") {
     try {
+      reviewPage.snapshots.invalidate();
       reviewPage.switchTo(String(body.branch ?? ""));
       console.log(`  checked out ${String(body.branch)}`);
       // the page takes the switch in where the reader is, from this
@@ -2008,11 +1842,16 @@ const handlePost = (
     return;
   }
   // writing to the working tree is only for the review whose branch is
-  // actually checked out there
-  const editable = store.id === reviewPage.editableReviewId();
+  // actually checked out there - read now, for the routes that read or
+  // write the disk
+  const editable = (): boolean => store.id === reviewPage.editableReviewId();
+  // anything changed in the repo here: the next answer is worked out after it
+  if (["/save", "/held/save", "/held/commit", "/held/discard", "/restack", "/ticks", "/ticks-all"].includes(path)) {
+    reviewPage.snapshots.invalidate();
+  }
 
   if (path === "/save") {
-    if (!editable) {
+    if (!editable()) {
       respondJson(response, 403, {
         error: "this review's branch is not the served checkout - nothing to save into",
       });
@@ -2079,6 +1918,13 @@ const handlePost = (
     respondJson(response, 200, { ok: true });
     return;
   }
+  if (path === "/ticks-all") {
+    answerLater(response, async () => {
+      respondJson(response, 200, reviewPage.tickAll(store, body.on === true, await reviewPage.snapshots.fresh()));
+      reviewPage.snapshots.invalidate();
+    });
+    return;
+  }
   if (path === "/ticked/save") {
     const id = String(body.id ?? "");
     if (id === "" || typeof body.before !== "string" || typeof body.after !== "string") {
@@ -2102,43 +1948,55 @@ const handlePost = (
     // the page's poll: threads, and whether the files it has open have moved
     // under it (an agent acting on a note) - the latter only for the review
     // the checkout can actually change. And whether the branch has moved
-    // since the page was built, which starts a rebuild
-    reviewPage.maybeRebuild(store);
-    reviewPage.maybeRebuildStack();
-    respondJson(response, 200, {
-      notes: store.readNotes(),
-      ticked: store.readTicks(),
-      github: store.readGithub() ?? null,
-      // what the PR's CI said, where the repo's config asks for any
-      actions: actionOutputs.get(store.id) ?? null,
-      files: editable ? reviewPage.fileState((body.paths as string[]) ?? []) : {},
-      // what the page now being served was built at - a page built at
-      // something else takes the new build in
-      // a rebuild under way, PR by PR
-      rebuild: reviewPage.rebuildProgress(store),
-      build: {
-        baseSha: store.baseSha,
-        headSha: store.headSha ?? null,
-        rebuilding: store.rebuilding,
-        movedBecause: store.movedBecause,
-        failure: store.failure,
-      },
-      // the files the scope covers now - the page adds any that came into
-      // it since the review was written
-      scope: reviewPage.scopeNow(store, editable) ?? null,
-      // the commit bar's stops: the branch's commits, staged, working
-      stops: reviewPage.stops(store, editable) ?? null,
-      // every PR's held edits, and the PRs a commit or amend left behind
-      holds: reviewPage.holds(),
-      // which branch is checked out, and so which review edits it
-      checkout: reviewPage.checkoutNow(),
-      // which PRs' branches have commits not pushed yet, and how each
-      // stands against its remote's copy
-      unpushed: reviewPage.unpushed(),
-      pushes: reviewPage.pushes(),
-      // the reviews the page carries now - a PR joining the stack adds one
-      stack: reviewPage.stackNow(),
-      stale: reviewPage.stale(),
+    // since the page was built, which starts a rebuild. What git says is the
+    // snapshot's (repoSnapshots.ts), worked out off this thread
+    answerLater(response, async () => {
+      const snapshot = await reviewPage.snapshots.fresh(store.id);
+      reviewPage.maybeRebuild(store, snapshot);
+      reviewPage.maybeRebuildStack(snapshot);
+      const at = snapshot.stores[store.id];
+      if (at !== undefined) {
+        store.announceScope(at.news);
+      }
+      const editableNow = store.id === snapshot.editable.reviewId;
+      const github = store.readGithub() ?? null;
+      const actions = actionOutputs.get(store.id) ?? null;
+      respondJson(response, 200, {
+        notes: store.readNotes(),
+        ticked: store.readTicks(),
+        // the PR's comments and what its CI said, where the page doesn't
+        // have them as they are already - they are big, and seldom change
+        ...(body.githubAt === undefined || body.githubAt !== (github?.fetchedAt ?? null) ? { github } : {}),
+        ...(body.actionsAt === undefined || body.actionsAt !== (actions?.fetchedAt ?? null) ? { actions } : {}),
+        files: editableNow ? reviewPage.fileState((body.paths as string[]) ?? []) : {},
+        // a rebuild under way, PR by PR
+        rebuild: reviewPage.rebuildProgress(store),
+        // what the page now being served was built at - a page built at
+        // something else takes the new build in
+        build: {
+          baseSha: store.baseSha,
+          headSha: store.headSha ?? null,
+          rebuilding: store.rebuilding,
+          movedBecause: store.movedBecause,
+          failure: store.failure,
+        },
+        // the files the scope covers now - the page adds any that came into
+        // it since the review was written
+        scope: at?.scope ?? null,
+        // the commit bar's stops: the branch's commits, staged, working
+        stops: at?.stops ?? null,
+        // every PR's held edits, and the PRs a commit or amend left behind
+        holds: snapshot.holds,
+        // which branch is checked out, and so which review edits it
+        checkout: snapshot.checkout,
+        // which PRs' branches have commits not pushed yet, and how each
+        // stands against its remote's copy
+        unpushed: snapshot.unpushed,
+        pushes: snapshot.pushes,
+        // the reviews the page carries now - a PR joining the stack adds one
+        stack: reviewPage.stackNow(),
+        stale: snapshot.stale,
+      });
     });
     return;
   }
@@ -2202,7 +2060,7 @@ const handlePost = (
         response,
         200,
         commit === undefined ?
-          reviewPage.before(store, file, from, editable)
+          reviewPage.before(store, file, from, editable())
         : reviewPage.stopSides(commit, [{ path: file, ...(from === undefined ? {} : { from }) }])[file],
       );
     } catch (error) {
@@ -2213,10 +2071,11 @@ const handlePost = (
   if (path === "/before") {
     const files = (body.files as { path: string; from?: string }[] | undefined) ?? [];
     const result: Record<string, ReturnType<ReviewPage["before"]>> = {};
+    const onDisk = editable();
     for (const file of files) {
       try {
         reviewPage.resolveInRepo(file.path);
-        result[file.path] = reviewPage.before(store, file.path, file.from, editable);
+        result[file.path] = reviewPage.before(store, file.path, file.from, onDisk);
       } catch {
         // outside the repo: not this review's file to read
       }
@@ -2225,7 +2084,7 @@ const handlePost = (
     return;
   }
   if (path === "/file") {
-    if (!editable) {
+    if (!editable()) {
       respondJson(response, 403, {
         error: "this review's branch is not the served checkout",
       });
@@ -2248,16 +2107,21 @@ const actionReader = new ActionOutputReader(reviewPage.repo);
 const actionOutputs = new Map<string, ActionOutputs>();
 let actionRound: Promise<void> | undefined;
 
+const execFileAsync = promisify(execFile);
+
 const readActionOutputs = async (stores: ReviewStore[]): Promise<void> => {
+  const editableId = (reviewPage.snapshots.latest ?? (await reviewPage.snapshots.fresh())).editable.reviewId;
   for (const store of stores) {
     if (store.head === undefined) {
       continue;
     }
     try {
-      const headSha = gitOut(reviewPage.repo, "rev-parse", "--verify", "-q", `${store.head}^{commit}`);
+      const headSha = await execFileAsync("git", ["rev-parse", "--verify", "-q", `${store.head}^{commit}`], { cwd: reviewPage.repo, encoding: "utf8" })
+        .then(({ stdout }) => stdout.trim() || undefined)
+        .catch(() => undefined);
       // the checked-out PR's config is the working tree's, edits and all;
       // any other's is its own branch's, wherever the checkout is
-      const read = await actionReader.read(store.head, headSha, store.id === reviewPage.editableReviewId());
+      const read = await actionReader.read(store.head, headSha, store.id === editableId);
       if (read === undefined) {
         actionOutputs.delete(store.id);
       } else {
@@ -2320,6 +2184,11 @@ const server = createServer((request, response) => {
 // edits made in the checkout while it is on a PR's review edits are folded
 // into them as they settle
 setInterval(() => reviewPage.foldCheckout(), 1_000).unref();
+
+// the first snapshot straight away: the first page load shouldn't wait for it
+void reviewPage.snapshots.refresh().catch((error: unknown) => {
+  console.error(`  reading the checkout failed: ${(error as Error).message}`);
+});
 
 actionsRound();
 setInterval(actionsRound, options.actionsEvery * 1_000).unref();

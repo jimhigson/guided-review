@@ -2,6 +2,7 @@ import { useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 
 import { type ActionOutput, type ActionRun } from "../actionTypes.ts";
 import { actionsStore, refreshActions } from "../actionsStore.ts";
+import { loadingStore } from "../loading.ts";
 import { whenSaid } from "../github.ts";
 import { drawCharts, fillWithMarkdown, htmlOfMarkdown } from "../richMarkdown.ts";
 import { useStore } from "../stores.ts";
@@ -131,6 +132,19 @@ const Output = ({ output, headSha }: { output: ActionOutput; headSha: string | u
  */
 export const ActionOutputs = () => {
   const actions = useStore(actionsStore);
+  const loading = useStore(loadingStore).actions;
+  if (actions === undefined && loading) {
+    // still coming: a placeholder, shown only if it is slow to (page.css)
+    return (
+      <section class="ci-outputs is-loading" aria-busy="true" aria-label="What the PR's CI said">
+        <span class="ci-head">
+          <span class="gh-badge">Actions</span>
+          <span class="loading-spinner" aria-hidden="true" />
+          <span class="ci-when">reading what CI said…</span>
+        </span>
+      </section>
+    );
+  }
   if (actions === undefined || (actions.outputs.length === 0 && actions.error === undefined)) {
     return null;
   }

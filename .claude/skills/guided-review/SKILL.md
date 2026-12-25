@@ -43,6 +43,8 @@ in the middle:
 | `src/` | the page itself — a preact app in tsx: palette, layout, contents sidebar, diff rendering, the image compare viewer, notes, checkboxes |
 | `buildPage.ts` | bundles `src/` to the one script and one stylesheet `build.ts` inlines |
 | `serve.ts` | serves the built page — how a review is normally delivered; its editors become editable and save back to the working tree |
+| `repoRead.ts` | everything the server reads from git about the checkout and its reviews: which review it is, held edits, pushes, scope, commit stops, what changed since it was ticked |
+| `repoWorker.ts`, `repoSnapshots.ts` | `repoRead.ts` run off the server's main thread: a snapshot of the checkout, worked out again only where what it reads from moved, that the server answers the page from (see "How the page loads") |
 | `test/e2e.mjs` | end-to-end checks of a served review in headless Chromium, against throwaway repos (`pnpm test:e2e`). Run it before committing any change to the skill |
 | `fixtures/commitStack.sh` | a throwaway stack of 2 PRs × 5 commits, for trying a per-commit review |
 | `prComments.ts` | a served page → its PRs' comments and checks from GitHub, written beside each review for the page to show |
@@ -1426,6 +1428,48 @@ file being read. So:
   committed** - which PRs a page carries is settled as it loads. A checkout
   switch, a rebuild and a scope change are all taken in place.
 
+### How the page loads, and what waits on what
+
+The server is local and nearly everything the page shows is on this
+machine, so the page should never feel slow - and when it did, it was the
+loading, never the work. What holds:
+
+- **The server's main thread never runs git for a poll.** What git says
+  about the checkout - which review it is, its scope, commit stops, held
+  edits, pushes, what changed since it was ticked - is a snapshot
+  (`repoSnapshots.ts`), worked out in a worker thread (`repoWorker.ts`,
+  reading through `repoRead.ts`). Each part is worked out again only when
+  what it reads from moved: the refs for nearly all of it, `git status` and
+  the changed files' mtimes for the checked-out review's disk. `POST
+  /state`, `GET /` and `GET /stack` wait for a snapshot at most a second or
+  so old; every write the server makes (a save, a commit, a restack, a
+  switch, ticks) invalidates it, so the next answer is from after the
+  write. Notes, ticks, a payload and the like never wait on git at all. A
+  write that has to read the checkout as it is that instant (`/save`,
+  `/held/*`, `/switch`) still reads it then, on the main thread.
+- **Served, the page carries one review.** A stack's page whole holds every
+  PR's payload and images - tens of megabytes for a big one - and `GET /`
+  sends only the review it opens on (the url's, else the first PR with a
+  reading order, as `payload.ts` chooses), with its images. Switching to
+  another fetches it (`GET /payload`, the same answer a rebuild is taken in
+  from). A page opened as a file still has them all, and counts its PRs
+  from them (`stackProgress.ts`).
+- **A switch shows the PR as soon as its rows can be drawn:** its payload,
+  ticks and notes, fetched together, all before the page switches - so
+  nothing is ticked or noted in a review whose ticks aren't in yet. The
+  pill being switched to spins meanwhile, and a second click wins. Its
+  GitHub comments and CI outputs (`loading.ts`) fill in after, under a
+  placeholder that only shows if they're slow; each loader drops an answer
+  for a review no longer in view.
+- **The other PRs are one request.** Their pills' counts, half ticks and
+  bubbles come from `GET /stack` - the server counts each PR's rows
+  (`rowsOf` in `repoRead.ts`, the page's own rule), and cuts its forge
+  threads to what a bubble says.
+- **Big things come back only when they changed.** The poll says which
+  GitHub and CI read it has (`githubAt`, `actionsAt`), and `/state` leaves
+  them out when they're the same; the page takes either only when it's
+  there. A file's hash is worked out again only when its stat changes.
+
 ### It is a preact app, built by vite
 
 `src/` is a normal preact + tsx app on preact 11, bundled by `buildPage.ts`
@@ -1563,12 +1607,13 @@ diffs stay in `ui-monospace`.
   them), and when this clone last pushed it, from the remote-tracking ref's
   reflog. The build records it (`unpushed`, `push`, and `local` for a PR
   read from its branch here), and the server says it again on every poll
-  (`unpushed()` and `pushes()` in `serve.ts`, which rerun git only when a
+  (`unpushed()` and `pushes()` in `repoRead.ts`, which rerun git only when a
   branch or remote-tracking ref moves). A push clears the label without a
   rebuild. A lone PR, with no stack bar, shows it beside the header's
   title. A PR or commit with comments shows **speech bubbles** on its pill,
-  as a file does (see "Comments stay in sight"). The other PRs' notes are
-  fetched every 15s (`commentCounts.ts`), and a commit's are the notes
+  as a file does (see "Comments stay in sight"). The other PRs' notes and
+  threads come with the stack bar's summary (`GET /stack`, every 10s and
+  after a switch - `stackSummary.ts`), and a commit's are the notes
   written while reading it (their first message's `commit`).
   The bar lives inside `header.top`, so the measured `--header-height` — and
   everything sticky under it — already accounts for it.
@@ -1636,17 +1681,17 @@ diffs stay in `ui-monospace`.
   every one of its rows is ticked: ticks of files no longer in it don't
   count. Its rows are those its page shows, whichever PR is in view - the
   reading order's still in the change, and any the change gained since it
-  was written (the last chapter). A PR out of view is counted from its
-  ticks and its files now, both from `GET /ticks?review=<id>&scope=1`, and
-  ticking it there ticks those. **A tick box has three states**, one
+  was written (the last chapter). A PR out of view is counted by the server,
+  from its ticks and its files now (`GET /stack`), and ticking it there
+  ticks those (`POST /ticks-all`) - the page holds no other PR's payload. **A tick box has three states**, one
   component for all of them (`TickBox.tsx`): unticked, ticked, and **half**
   - a "–" on yellow (`--mod`) - for a file ticked whose diff changed since
   it was ticked, so some of what it shows wasn't read. A chapter, a
   directory or a PR is as read as the least read of its files
   (`tickStateOf`): one file unticked leaves it unticked, and all ticked but
   one changed since makes it half. A PR out of view is half when the server
-  says one of its ticked rows changed since (`changed`, from the same
-  `GET /ticks`, worked out from the build and the disk with the page's own
+  says one of its ticked rows changed since (`changed`, in the same
+  summary, worked out from the build and the disk with the page's own
   id for a diff, `changeIdOf`). Ticking a half box - or Space on it - reads
   it again, as "Mark read" does: what it shows now is what is read — a status chip, the path as a copy-to-clipboard button (plus a "GitHub ↗" link when
   `--github` was passed), its `+N −M`, and a caret. **Ticking a file folds it
@@ -1792,7 +1837,7 @@ diffs stay in `ui-monospace`.
   there. Committing, amending or discarding them checks the PR's branch out
   again. The checkout on review edits after the PR's last commit is that PR
   read whole, saving to disk (and so folding in); after an earlier commit it
-  is no PR's, and `editable()` says so. They show as a **review edits** stop on the commit bar, right
+  is no PR's, and `editable()` (`repoRead.ts`) says so. They show as a **review edits** stop on the commit bar, right
   after the commit they were made against, with a row per file diffing that
   commit against them; the row they were made from shows the held content
   too, so editing on from there edits what is held (`heldSync.ts`). One place

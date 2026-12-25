@@ -100,19 +100,27 @@ export const commitHere = (sha: string): boolean =>
  * commit only a served review's commit bar knows of is asked for, and read
  * once the server has listed it
  */
-export const goToPlace = (review: ShellReview, sha: string | undefined, path: string): void => {
-  recordFileInUrl(path);
+export const goToPlace = async (review: ShellReview, sha: string | undefined, path: string): Promise<void> => {
   const stay = sha === undefined ? review.key === activeReview.key : commitHere(sha);
   if (stay) {
+    recordFileInUrl(path);
     selectCommitAndRemount(sha);
     return;
   }
-  const was = activeReview.key;
+  // the review in view stays as it is until the other is in: only then is
+  // the url its file and commit, which the remounted page lands on
+  const wasFile = new URLSearchParams(window.location.search).get("file");
+  const wasCommit = selectedCommit;
+  recordFileInUrl(path);
   recordCommitInUrl(sha);
-  switchReview(review.key);
-  if (activeReview.key === was) {
-    // the switch was refused - unsaved edits the reader chose to keep
-    recordCommitInUrl(selectedCommit);
+  if (!(await switchReview(review.key))) {
+    // the switch didn't happen - unsaved edits the reader chose to keep
+    if (activeReview.key !== review.key) {
+      if (wasFile !== null) {
+        recordFileInUrl(wasFile);
+      }
+      recordCommitInUrl(wasCommit);
+    }
     return;
   }
   askForCommit(sha !== undefined && selectedCommit !== sha ? sha : undefined);

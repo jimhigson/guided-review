@@ -4,17 +4,26 @@
 
 import { type ActionOutputs } from "./actionTypes.ts";
 import { reviewId, server } from "./payload.ts";
+import { setLoading } from "./loading.ts";
 import { makeStore, toast } from "./stores.ts";
 
 export const actionsStore = makeStore<ActionOutputs | undefined>(undefined);
 
+/** the review in view's CI outputs - taken only if it is still in view */
 export const loadActions = async (): Promise<void> => {
   if (server === undefined) {
     actionsStore.set(undefined);
     return;
   }
-  const response = await fetch(`/actions?review=${encodeURIComponent(reviewId)}`).catch(() => undefined);
-  actionsStore.set(response?.ok === true ? (((await response.json()) as ActionOutputs | null) ?? undefined) : undefined);
+  const forReview = reviewId;
+  setLoading("actions", true);
+  const response = await fetch(`/actions?review=${encodeURIComponent(forReview)}`).catch(() => undefined);
+  const read = response?.ok === true ? (((await response.json().catch(() => null)) as ActionOutputs | null) ?? undefined) : undefined;
+  if (reviewId !== forReview) {
+    return;
+  }
+  actionsStore.set(read);
+  setLoading("actions", false);
 };
 
 /** reads them again now, rather than at the server's next round */

@@ -36,7 +36,7 @@ const PlaceLink = ({
           return;
         }
         event.preventDefault();
-        goToPlace(review, commit?.sha, path);
+        void goToPlace(review, commit?.sha, path);
       }}
     >
       {children}

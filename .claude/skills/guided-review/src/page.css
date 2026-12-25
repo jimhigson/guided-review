@@ -1565,6 +1565,45 @@ button.save:focus-visible { outline: 2px solid var(--accent); outline-offset: 2p
   animation: rebuild-spin 0.9s linear infinite;
 }
 @keyframes rebuild-spin { to { transform: rotate(360deg); } }
+
+/* something on its way: a spinner, and a placeholder for what it will be -
+   neither seen unless it takes a moment, since most of what the page asks
+   for is on this machine and comes at once (loading.ts) */
+.loading-spinner {
+  display: inline-block;
+  width: 0.8em;
+  height: 0.8em;
+  border: 2px solid var(--rule);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  vertical-align: -0.05em;
+  animation: rebuild-spin 0.9s linear infinite;
+}
+.pr-talk.is-loading, .ci-outputs.is-loading {
+  opacity: 0;
+  animation: loading-shows 0.2s ease 0.15s forwards;
+}
+.pr-talk.is-loading .pr-talk-toggle { cursor: default; }
+@keyframes loading-shows { to { opacity: 1; } }
+
+/* the PR being switched to, while it loads */
+.stack-pr.is-loading { cursor: progress; }
+.stack-pr.is-loading::after {
+  content: "";
+  display: inline-block;
+  width: 0.7em;
+  height: 0.7em;
+  margin-left: 0.35em;
+  border: 2px solid var(--rule);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  vertical-align: -0.05em;
+  opacity: 0;
+  animation: rebuild-spin 0.9s linear infinite, loading-shows 0.15s ease 0.12s forwards;
+}
+@media (prefers-reduced-motion: reduce) {
+  .loading-spinner, .stack-pr.is-loading::after { animation: loading-shows 0.15s ease 0.12s forwards; }
+}
 @media (prefers-reduced-motion: reduce) {
   .rebuild-spinner { animation: none; }
 }

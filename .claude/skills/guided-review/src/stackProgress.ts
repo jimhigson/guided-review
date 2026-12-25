@@ -1,8 +1,10 @@
 /* how much of each stack sibling's review has been read, for the checkbox
    beside it in the stack bar - and ticking a whole one at once from there.
-   Only the active review's ticks change live in this page - a sibling's are
-   fetched once per mount and written directly, the same way its own page
-   would: from the server when served, else localStorage. */
+   Only the active review's ticks change live in this page. Served, the
+   server counts a sibling's (stackSummary.ts) and ticks one whole
+   (POST /ticks-all), from the review it keeps - the page holds no other
+   review's payload. Unserved, every payload is in the page, and the counts
+   are made here from it and localStorage. */
 
 import { isImagePath } from "./imagePaths.ts";
 import { server, shell } from "./payload.ts";
@@ -102,6 +104,22 @@ export const setSiblingTicked = async (
   if (review.reviewId === undefined) {
     return;
   }
+  if (server !== undefined) {
+    const was = stackProgressStore.get()[review.key];
+    if (was !== undefined) {
+      stackProgressStore.set({ ...stackProgressStore.get(), [review.key]: { ticked: on ? was.total : 0, total: was.total, changed: 0 } });
+    }
+    const response = await fetch(`/ticks-all?review=${encodeURIComponent(review.reviewId)}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Review-Token": server.token },
+      body: JSON.stringify({ on }),
+    }).catch(() => undefined);
+    if (response?.ok === true) {
+      const { ticked, total } = (await response.json()) as { ticked: number; total: number };
+      stackProgressStore.set({ ...stackProgressStore.get(), [review.key]: { ticked, total, changed: 0 } });
+    }
+    return;
+  }
   const paths = rowsByReview.get(review.key) ?? rowsOf(payloadOf(review.block), undefined);
   const ticked = on ? paths : [];
 
@@ -112,18 +130,9 @@ export const setSiblingTicked = async (
     [review.key]: { ticked: ticked.length, total: paths.length, changed: 0 },
   });
 
-  if (server === undefined) {
-    try {
-      localStorage.setItem(`guidedReviewTicks:${review.reviewId}`, JSON.stringify(ticked));
-    } catch {
-      /* storage unavailable - the choice just won't outlive the page */
-    }
-    return;
+  try {
+    localStorage.setItem(`guidedReviewTicks:${review.reviewId}`, JSON.stringify(ticked));
+  } catch {
+    /* storage unavailable - the choice just won't outlive the page */
   }
-
-  await fetch(`/ticks?review=${encodeURIComponent(review.reviewId)}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "X-Review-Token": server.token },
-    body: JSON.stringify({ ticked }),
-  }).catch(() => undefined);
 };

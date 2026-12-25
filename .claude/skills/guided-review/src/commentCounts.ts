@@ -10,16 +10,14 @@
      resolved  grey, hollow: the agent answered what the reader asked, or a
                forge thread is resolved
 
-   The active review's come from the page's own stores; every other PR's are
-   fetched from the server, and fetched again every so often, as their notes
-   are answered elsewhere. CommentBubbles draws them, everywhere */
-
-import { useEffect } from "preact/hooks";
+   The active review's come from the page's own stores; every other PR's
+   come with the stack bar's summary of the stack (stackSummary.ts), asked
+   again every so often, as their notes are answered elsewhere.
+   CommentBubbles draws them, everywhere */
 
 import { githubStore } from "./github.ts";
 import { type GithubReview, type GithubThread } from "./githubTypes.ts";
 import { isClosed, messagesOf, type Note, type Notes, notesStore } from "./notes.ts";
-import { server, shell } from "./payload.ts";
 import { makeStore, useStore } from "./stores.ts";
 
 export type ThreadState = "for-you" | "from-you" | "resolved";
@@ -112,44 +110,10 @@ export const threadsOfCommit = (notes: Notes, commit: string): CommentThread[] =
     ),
   );
 
-/** every other PR's threads, by review key */
+/** every other PR's threads, by review key - filled by stackSummary.ts */
 export const siblingCommentsStore = makeStore<Record<string, CommentThread[]>>({});
 
-const refetchEveryMs = 15_000;
-
-const fetchJson = async <T,>(url: string): Promise<T | undefined> => {
-  const response = await fetch(url).catch(() => undefined);
-  return response?.ok === true ? ((await response.json()) as T) : undefined;
-};
-
-const loadSiblingComments = async (activeKey: string): Promise<void> => {
-  const threads = await Promise.all(
-    shell.reviews
-      .filter((review) => review.key !== activeKey && review.reviewId !== undefined)
-      .map(async (review) => {
-        const id = encodeURIComponent(review.reviewId ?? "");
-        const [notes, github] = await Promise.all([
-          fetchJson<Notes>(`/notes?review=${id}`),
-          fetchJson<GithubReview | null>(`/github?review=${id}`),
-        ]);
-        return [review.key, threadsOfReview(notes ?? {}, github ?? undefined)] as const;
-      }),
-  );
-  siblingCommentsStore.set(Object.fromEntries(threads));
-};
-
-/** keeps every other PR's threads fresh while the stack bar is up */
-export const useSiblingComments = (activeKey: string): Record<string, CommentThread[]> => {
-  useEffect(() => {
-    if (server === undefined || shell.reviews.length < 2) {
-      return;
-    }
-    void loadSiblingComments(activeKey);
-    const timer = setInterval(() => void loadSiblingComments(activeKey), refetchEveryMs);
-    return () => clearInterval(timer);
-  }, [activeKey]);
-  return useStore(siblingCommentsStore);
-};
+export const useSiblingComments = (): Record<string, CommentThread[]> => useStore(siblingCommentsStore);
 
 /** the active review's threads, live */
 export const useReviewComments = (): CommentThread[] =>

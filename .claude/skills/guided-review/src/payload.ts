@@ -5,6 +5,11 @@
  * reassigns them, and main.tsx remounts the whole App keyed by review,
  * so every component re-reads them on the next render. Nothing may cache them
  * across a switch.
+ *
+ * Served, the page carries only the review it opened on: a stack's other
+ * reviews stay on the server until the page switches to one (loadReview),
+ * since the whole of a stack can be tens of megabytes. A file opened
+ * without a server carries every one of them.
  */
 
 import {
@@ -34,6 +39,51 @@ const parseBlock = <Parsed,>(elementId: string): Parsed => {
 export const shell = parseBlock<ReviewShell>("shell");
 
 export const server = window.__reviewServer;
+
+/** an inert json block, made or replaced */
+export const putBlock = (id: string, text: string): void => {
+  const existing = document.getElementById(id);
+  const block = existing ?? Object.assign(document.createElement("script"), { type: "application/json", id });
+  block.textContent = text;
+  if (existing === null) {
+    document.body.append(block);
+  }
+};
+
+/** whether the page holds this review's payload now */
+export const reviewLoaded = (key: string): boolean => {
+  const block = shell.reviews.find((review) => review.key === key)?.block;
+  return block !== undefined && document.getElementById(block) !== null;
+};
+
+/** a review the page doesn't hold yet, fetched from the server with its
+    images - false where it can't be (no server, or the server has no such
+    review), which leaves the page as it is */
+export const loadReview = async (key: string): Promise<boolean> => {
+  if (reviewLoaded(key)) {
+    return true;
+  }
+  const review = shell.reviews.find((candidate) => candidate.key === key);
+  if (server === undefined || review?.reviewId === undefined) {
+    return false;
+  }
+  const response = await fetch(`/payload?review=${encodeURIComponent(review.reviewId)}`).catch(() => undefined);
+  if (response?.ok !== true) {
+    return false;
+  }
+  const built = (await response.json()) as { review: ShellReview; payload: string; images: Record<string, string> };
+  if (built.review.block === undefined) {
+    return false;
+  }
+  for (const [id, text] of Object.entries(built.images)) {
+    putBlock(id, text);
+  }
+  putBlock(built.review.block, built.payload);
+  // a rebuild since the page loaded moved it on - the shell entry is the
+  // build the payload is of
+  Object.assign(review, built.review);
+  return true;
+};
 
 const carriedReview = (key: string): { review: ShellReview; block: string } => {
   const review = shell.reviews.find((candidate) => candidate.key === key);
@@ -249,7 +299,15 @@ export const askForCommit = (sha: string | undefined): void => {
   commitAskedFor = sha;
 };
 
-selectReview(initialReviewKey());
+// served, the page holds only the review it opened on - the one the server
+// chose the same way. Should they ever differ, that one is shown, and the
+// url's is switched to once it is loaded (main.tsx)
+export const askedReviewKey = initialReviewKey();
+selectReview(
+  reviewLoaded(askedReviewKey) ? askedReviewKey : (
+    (shell.reviews.find((review) => review.key !== undefined && reviewLoaded(review.key))?.key ?? askedReviewKey)
+  ),
+);
 
 export const liveChapterTitle = "Changed since this review was written";
 

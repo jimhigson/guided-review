@@ -11,6 +11,7 @@ import { fetchFileFromDisk } from "./fileSync.ts";
 import {
   activeReview,
   activeReviewIsEditable,
+  putBlock,
   reviewId,
   selectCommit,
   selectedCommit,
@@ -42,16 +43,6 @@ type Built = { review: ShellReview; payload: string; images: Record<string, stri
 
 let inFlight = false;
 let toldFailure = "";
-
-/** an inert json block, made or replaced */
-const putBlock = (id: string, text: string): void => {
-  const existing = document.getElementById(id);
-  const block = existing ?? Object.assign(document.createElement("script"), { type: "application/json", id });
-  block.textContent = text;
-  if (existing === null) {
-    document.body.append(block);
-  }
-};
 
 export const followBuild = async (build: ServerBuild | undefined): Promise<void> => {
   if (server === undefined || build === undefined || build.headSha === null || inFlight) {

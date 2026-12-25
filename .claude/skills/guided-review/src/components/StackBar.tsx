@@ -13,7 +13,9 @@ import { activeReview, files, holds, server, shell, tickKeyOf } from "../payload
 import { type ReadingState } from "../readingState.ts";
 import { type ShellReview } from "../ReviewPayload.ts";
 import { switchReview } from "../reviewSwitch.ts";
-import { loadStackProgress, setSiblingTicked, stackProgressStore } from "../stackProgress.ts";
+import { switchingStore } from "../loading.ts";
+import { setSiblingTicked, stackProgressStore } from "../stackProgress.ts";
+import { useStackSummary } from "../stackSummary.ts";
 import { keepCurrentInView } from "./barScroll.ts";
 import { toast, useStore } from "../stores.ts";
 import { changedSinceRead } from "../ticks.ts";
@@ -103,16 +105,16 @@ export const StackBar = ({ state }: StackBarProps) => {
   const unpushed = useStore(unpushedStore);
   const pushes = useStore(pushesStore);
   const rebuilding = useStore(rebuildProgressStore);
+  // the PR being switched to, while it loads: its pill says so
+  const switching = useStore(switchingStore);
   const bar = useRef<HTMLElement>(null);
   // a PR with comments says so on its pill, and whose turn they are
   const ownComments = useReviewComments();
-  const siblingComments = useSiblingComments(activeReview.key);
+  const siblingComments = useSiblingComments();
   const commentsOf = (review: ShellReview): CommentThread[] =>
     review.key === activeReview.key ? ownComments : (siblingComments[review.key] ?? []);
 
-  useEffect(() => {
-    loadStackProgress();
-  }, []);
+  useStackSummary();
 
   // a long stack scrolls; the one being read should be on screen when it does
   useEffect(() => keepCurrentInView(bar.current), []);
@@ -244,8 +246,9 @@ export const StackBar = ({ state }: StackBarProps) => {
               {readCheckbox(review)}
               <button
                 type="button"
-                class="stack-pr in-pill"
+                class={`stack-pr in-pill${switching === review.key ? " is-loading" : ""}`}
                 title={prTip(review, `PR ${index + 1}/${layers.length}`)}
+                aria-busy={switching === review.key}
                 onClick={() => switchReview(review.key)}
               >
                 <span class="stack-number">{review.label}</span>

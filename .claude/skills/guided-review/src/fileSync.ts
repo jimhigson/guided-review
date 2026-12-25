@@ -27,7 +27,9 @@ export const fetchFileFromDisk = (path: string): Promise<FileFromDisk | undefine
     headers: { "Content-Type": "application/json", "X-Review-Token": server.token },
     body: JSON.stringify({ path }),
   })
-    .then((response) => response.json() as Promise<FileFromDisk>)
+    // refused - the checkout stopped being this review's since the poll
+    // said otherwise: no news of the file, rather than an error read as it
+    .then((response) => (response.ok ? (response.json() as Promise<FileFromDisk>) : undefined))
     .catch(() => undefined);
 };
 

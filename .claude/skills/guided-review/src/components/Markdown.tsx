@@ -57,7 +57,7 @@ export const Markdown = ({ text, className = "" }: { text: string; className?: s
           return;
         }
         event.preventDefault();
-        goToPlace(place.review, place.commit, place.path);
+        void goToPlace(place.review, place.commit, place.path);
       }}
     />
   );

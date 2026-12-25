@@ -13,8 +13,6 @@ import { makeStore, toast } from "./stores.ts";
 // in one stack page - would inherit another's ticks
 const storageKey = (): string => `guidedReviewTicks:${reviewId}`;
 
-const ticksUrl = (): string => `/ticks?review=${encodeURIComponent(reviewId)}`;
-
 /* A tick is of a diff as it was when it was ticked. ticks.json holds
    {key, sha} for each, the sha an id of that diff - so "changed since read"
    means the diff really is different now, not that it differs from some
@@ -143,16 +141,28 @@ const startingTicks = ({ ticked, fresh }: { ticked: Set<string>; fresh: boolean 
   return mechanical;
 };
 
-export const loadTicks = async (): Promise<Set<string>> => {
+/** a served review's ticks as its file has them - asked for before the page
+    switches to it, so nothing is ever ticked in a review whose ticks aren't
+    in yet (a tick then would be saved over all of them) */
+export type ServedTicks = { ticked: TickEntry[]; fresh: boolean };
+
+export const fetchTicks = async (id: string): Promise<ServedTicks> => {
+  const response = await fetch(`/ticks?review=${encodeURIComponent(id)}`).catch(() => undefined);
+  const read =
+    response?.ok === true ?
+      ((await response.json().catch(() => ({ ticked: [] }))) as { ticked: TickEntry[]; fresh?: boolean })
+    : { ticked: [], fresh: false };
+  return { ticked: read.ticked, fresh: read.fresh === true };
+};
+
+/** the active review's ticks to start from - fetched here, unless the
+    caller fetched them already */
+export const loadTicks = async (fetched?: ServedTicks): Promise<Set<string>> => {
   if (server === undefined) {
     return startingTicks(localTicks());
   }
-  const response = await fetch(ticksUrl()).catch(() => undefined);
-  const read =
-    response?.ok === true ?
-      ((await response.json()) as { ticked: TickEntry[]; fresh?: boolean })
-    : { ticked: [], fresh: false };
-  return startingTicks({ ticked: takeEntries(read.ticked), fresh: read.fresh === true });
+  const read = fetched ?? (await fetchTicks(reviewId));
+  return startingTicks({ ticked: takeEntries(read.ticked), fresh: read.fresh });
 };
 
 /** files whose diff changed after they were ticked as read - an agent acting
