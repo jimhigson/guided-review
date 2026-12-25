@@ -3,6 +3,7 @@ import { useState } from "preact/hooks";
 import { githubStore, sayOnGithub, whenSaid } from "../github.ts";
 import { type GithubThread as Thread } from "../githubTypes.ts";
 import { useStore } from "../stores.ts";
+import { Markdown } from "./Markdown.tsx";
 
 /** typed but not sent, so a poll's redraw loses nothing */
 const drafts = new Map<string, string>();
@@ -89,7 +90,7 @@ export const GithubThread = ({ thread }: GithubThreadProps) => {
         <div class="gh-comment" key={index}>
           <span class="gh-author">{comment.author}</span>
           <span class="gh-when">{whenSaid(comment.createdAt)}</span>
-          <p class="gh-body">{comment.body}</p>
+          <Markdown text={comment.body} className="gh-body" />
         </div>
       ))}
       <div class="gh-reply">

@@ -3,7 +3,7 @@ import { useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { type ActionOutput, type ActionRun } from "../actionTypes.ts";
 import { actionsStore, refreshActions } from "../actionsStore.ts";
 import { whenSaid } from "../github.ts";
-import { drawCharts, htmlOfMarkdown } from "../richMarkdown.ts";
+import { drawCharts, fillWithMarkdown, htmlOfMarkdown } from "../richMarkdown.ts";
 import { useStore } from "../stores.ts";
 
 /** an output's fold as the reader left it, across reloads and PRs - or the
@@ -37,8 +37,7 @@ const Output = ({ output, headSha }: { output: ActionOutput; headSha: string | u
   // the reader left them
   useLayoutEffect(() => {
     if (body.current !== null) {
-      body.current.innerHTML = html;
-      void drawCharts(body.current);
+      fillWithMarkdown(body.current, html);
     }
   }, [html]);
 

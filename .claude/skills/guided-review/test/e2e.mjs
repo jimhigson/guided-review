@@ -1718,7 +1718,7 @@ const scenarioP = async () => {
   server.stop();
 };
 
-/* ---- Q: an agent's replies are markdown -------------------------------------- */
+/* ---- Q: an agent's replies are markdown, as GitHub renders it --------------- */
 const scenarioQ = async () => {
   const S = "Q";
   const repo = fresh("repo-q");
@@ -1742,7 +1742,22 @@ const scenarioQ = async () => {
     "parse(q, 10)",
     "```",
     "",
-    "Not [this](javascript:alert(1)), and not <b>raw html</b>.",
+    "Not [this](javascript:alert(1)), but <b>raw html</b> is html.",
+    "",
+    "| value | why |",
+    "| --- | --- |",
+    "| 10 | the base |",
+    "",
+    "<details><summary>the long story</summary>",
+    "",
+    "it was always ten",
+    "",
+    "</details>",
+    "",
+    '<script>window.__mdRan = true</script><img src="x" onerror="window.__mdRan = true"> <a href="javascript:alert(1)">raw link</a>',
+    "",
+    "- [x] parsed",
+    "- [ ] documented",
   ].join("\n");
   execFileSync(process.execPath, [`${SKILL}/reply.ts`, "--notes", notesFile, "--path", "q.ts", "--line", "1", "--text", reply]);
   const server = await serve(repo, html);
@@ -1752,12 +1767,25 @@ const scenarioQ = async () => {
   const agent = page.locator(".note-from-agent .md").first();
   check(S, "an agent's bold is bold", (await agent.locator("strong").first().innerText().catch(() => "")) === "ten");
   check(S, "...its code is code", (await agent.locator("code").first().innerText().catch(() => "")) === "parse");
-  check(S, "...its list is a list", (await agent.locator("li").count()) === 2);
+  check(S, "...its list is a list", (await agent.locator("ul").first().locator("li").count()) === 2);
   check(S, "...and a fenced block is a block", (await agent.locator("pre").innerText().catch(() => "")).includes("parse(q, 10)"));
   const link = agent.locator("a", { hasText: "documented" });
   check(S, "an agent's link opens in a new tab", (await link.getAttribute("href")) === "https://example.com/docs" && (await link.getAttribute("target")) === "_blank");
   check(S, "...but a javascript: one is no link at all", (await agent.locator('a[href^="javascript"]').count()) === 0 && (await agent.locator(".md-link-refused", { hasText: "this" }).count()) === 1);
-  check(S, "...and raw html shows as text, never as html", (await agent.locator("b").count()) === 0 && (await agent.innerText()).includes("<b>raw html</b>"));
+  check(S, "...raw html is html, as on GitHub", (await agent.locator("b", { hasText: "raw html" }).count()) === 1);
+  check(S, "...its table is a table", (await agent.locator("table td", { hasText: "the base" }).count()) === 1);
+  const story = agent.locator("details", { has: page.locator("summary", { hasText: "the long story" }) });
+  const folded = !(await story.evaluate((node) => node.open));
+  await story.locator("summary").click();
+  check(S, "...a <details> in it is folded, and opens", folded && (await story.evaluate((node) => node.open)) && (await story.innerText()).includes("it was always ten"));
+  const unsafe = await agent.evaluate((node) => ({
+    ran: window.__mdRan === true,
+    scripts: node.querySelectorAll("script").length,
+    handlers: [...node.querySelectorAll("*")].filter((child) => [...child.attributes].some((attribute) => attribute.name.startsWith("on"))).length,
+    rawLink: node.querySelectorAll('a[href^="javascript"]').length,
+  }));
+  check(S, "...but sanitised: no script runs or stays, no handler, a raw javascript: link no link", !unsafe.ran && unsafe.scripts === 0 && unsafe.handlers === 0 && unsafe.rawLink === 0 && (await agent.locator(".md-link-refused", { hasText: "raw link" }).count()) === 1, JSON.stringify(unsafe));
+  check(S, "...and a task list's boxes show, not the reader's to tick", (await agent.locator('li input[type="checkbox"]:checked:disabled').count()) === 1 && (await agent.locator('li input[type="checkbox"]:disabled').count()) === 2);
   const mine = await page.locator(".note-from-reviewer .note-text").first().innerText().catch(() => "");
   check(S, "the reviewer's own note shows as typed", mine === "why *this* and **not** `that`?", mine);
   check(S, "no page errors", errors.length === 0, errors.slice(0, 3).join(" | "));
@@ -3182,8 +3210,8 @@ process.stdout.write(typeof value === "string" ? value : JSON.stringify(value));
   }));
   check(S, "...a script in it is not run, nor kept", !unsafe.ran && unsafe.scripts === 0 && unsafe.handlers === 0, JSON.stringify(unsafe));
   check(S, "...its links open in a tab of their own", await size.locator(".ci-body a").evaluateAll((links) => links.length > 0 && links.every((link) => link.target === "_blank" && link.rel === "noreferrer")));
-  const charted = await until(async () => (await size.locator(".ci-chart svg").count()) === 1, 20_000);
-  check(S, "...its mermaid chart is drawn", charted === true, `${await size.locator(".ci-chart svg").count()} charts, ${await size.locator("pre[data-chart]").count()} not drawn`);
+  const charted = await until(async () => (await size.locator(".md-chart svg").count()) === 1, 20_000);
+  check(S, "...its mermaid chart is drawn", charted === true, `${await size.locator(".md-chart svg").count()} charts, ${await size.locator("pre[data-chart]").count()} not drawn`);
   check(
     S,
     "...it says which run, linking to its job, and that the run was of an earlier commit",
@@ -3200,13 +3228,13 @@ process.stdout.write(typeof value === "string" ? value : JSON.stringify(value));
   // the reader opens a fold inside the output, and marks the chart; rounds
   // and polls that bring the same output again must leave both alone
   await size.locator(".ci-body details > summary", { hasText: "changed files" }).click();
-  await size.locator(".ci-chart svg").evaluate((node) => (node.dataset.mark = "kept"));
+  await size.locator(".md-chart svg").evaluate((node) => (node.dataset.mark = "kept"));
   await page.evaluate(() => (window.__sameDocument = true));
   await sleep(4500);
   check(
     S,
     "rounds that bring the same output again leave it alone: its chart, and a fold the reader opened in it",
-    (await size.locator('.ci-chart svg[data-mark="kept"]').count()) === 1 && (await size.locator(".ci-body details").evaluate((node) => node.open)),
+    (await size.locator('.md-chart svg[data-mark="kept"]').count()) === 1 && (await size.locator(".ci-body details").evaluate((node) => node.open)),
   );
 
   // the run of the head finishes, with a new size
@@ -3350,7 +3378,108 @@ const scenarioAE = async () => {
   check(S, "...and awaitNotes.ts", saysWhatToRun(awaiting), awaiting.split("\n").find((line) => line.includes("Error")) ?? awaiting.slice(0, 200));
 };
 
-const scenarios = { AE: scenarioAE, AD: scenarioAD, AC: scenarioAC, AB: scenarioAB, AA: scenarioAA, Z: scenarioZ, Y: scenarioY, X: scenarioX, W: scenarioW, V: scenarioV, U: scenarioU, T: scenarioT, S: scenarioS, R: scenarioR, Q: scenarioQ, P: scenarioP, O: scenarioO, N: scenarioN, M: scenarioM, L: scenarioL, K: scenarioK, J: scenarioJ, I: scenarioI, H: scenarioH, G: scenarioG, A: scenarioA, B: scenarioB, C: scenarioC, D: scenarioD, E: scenarioE, F: scenarioF };
+/* ── AF: the PR's strip - its checks counted, its comments as GitHub has them ─
+   github.json as prComments.ts writes it: checks on the head commit, some
+   required; a conversation comment and an inline thread in GitHub markdown */
+const scenarioAF = async () => {
+  const S = "AF";
+  const repo = fresh("repo-af");
+  gitInit(repo);
+  write(repo, { "README.md": "af\n" });
+  sh("git add -A && git commit -qm trunk && git checkout -qb feature", repo);
+  write(repo, { "a.ts": "export const a = 1;\n" });
+  sh("git add -A && git commit -qm 'feature: add a'", repo);
+  const id = `af-${Date.now()}`;
+  const { html } = build(repo, "af", { meta: { title: "AF" }, groups: [{ title: "x", items: [{ path: "a.ts", status: "A" }] }] }, `--mode pr --base main --head feature --id ${id}`);
+  const ran = (name, workflow, state, required) => ({ name, workflow, state, required, url: `https://example.invalid/checks/${name}` });
+  const checks = [
+    ran("check", "Check", "pass", true),
+    ran("size", "true site size", "pass", true),
+    ran("gen", "Generated", "fail", true),
+    ran("lint-extra", "Lint", "fail", false),
+    ran("e2e-1", "E2E", "pass", false),
+    ran("e2e-2", "E2E", "pass", false),
+    ran("e2e-3", "E2E", "pass", false),
+    ran("deploy", "Deploy", "pending", false),
+    ran("backfill", "true site size", "skipped", false),
+  ];
+  const report = [
+    "### 📡 size",
+    "",
+    "| | PR |",
+    "| --- | --- |",
+    "| 🎮 game | 762 kB |",
+    "",
+    "<details><summary>changed files</summary>",
+    "",
+    "| file | delta |",
+    "| --- | --- |",
+    "| game.js | +1 B |",
+    "",
+    "</details>",
+  ].join("\n");
+  const github = (withChecks) => ({
+    pr: 7, url: "https://example.invalid/pull/7", title: "AF", state: "OPEN", fetchedAt: new Date().toISOString(), viewer: "me",
+    threads: [{
+      id: "t-a", replyTo: 1, path: "a.ts", line: 1, side: "RIGHT", outdated: false, resolved: false, url: "https://example.invalid/t",
+      comments: [{ author: "someone", body: "as a **table**:\n\n| a | b |\n| - | - |\n| 1 | 2 |", createdAt: "", url: "" }],
+    }],
+    conversation: [{ author: "github-actions[bot]", body: report, createdAt: "", url: "" }],
+    verdicts: [],
+    checks: withChecks,
+  });
+  mkdirSync(join(ROOT, id), { recursive: true });
+  writeFileSync(join(ROOT, id, "github.json"), JSON.stringify(github(checks)));
+  const server = await serve(repo, html);
+  const { page, errors } = await open(server.port);
+
+  const counts = () => page.locator(".pr-talk-toggle .check-count").allInnerTexts();
+  await until(async () => (await counts()).length > 0);
+  check(
+    S,
+    "the PR's strip counts its checks: required passed and failed, then the rest failed and passed, then any running",
+    JSON.stringify(await counts()) === JSON.stringify(["✓ 2", "✗ 1", "✗ 1", "✓ 3", "◌ 1"]),
+    JSON.stringify(await counts()),
+  );
+  const colours = await page.locator(".pr-talk-toggle .check-count").evaluateAll((nodes) => nodes.map((node) => getComputedStyle(node).color));
+  const [requiredPass, requiredFail, otherFail, otherPass] = colours;
+  check(
+    S,
+    "...required ones in full green and red, the rest dimmed",
+    requiredPass !== requiredFail && !requiredPass.includes("0.5") && !requiredFail.includes("0.5") && otherFail.includes("0.5") && otherPass.includes("0.5") && otherPass !== otherFail,
+    JSON.stringify(colours),
+  );
+  const failTip = await page.locator(".pr-talk-toggle .check-count.is-fail.is-required").getAttribute("title");
+  check(S, "...each saying which checks it counts", (failTip ?? "").includes("1 required checks failed") && (failTip ?? "").includes("Generated / gen"), failTip ?? "");
+
+  await page.locator(".pr-talk-toggle").click({ position: { x: 5, y: 5 } });
+  const chips = page.locator(".pr-check-list .check-chip");
+  const first = chips.first();
+  check(
+    S,
+    "...and the strip, opened, lists every check, failing first, each linking to its run",
+    (await chips.count()) === checks.length && (await first.innerText()).includes("Generated / gen") && (await first.getAttribute("href")) === "https://example.invalid/checks/gen" && (await first.getAttribute("target")) === "_blank",
+    `${await chips.count()} ${await first.innerText()}`,
+  );
+
+  const comment = page.locator(".pr-talk-body .gh-comment .gh-body").first();
+  const fold = comment.locator("details", { has: page.locator("summary", { hasText: "changed files" }) });
+  check(S, "a PR comment's table is a table, and its <details> a fold", (await comment.locator("table td", { hasText: "762 kB" }).count()) === 1 && !(await fold.evaluate((node) => node.open)));
+  await fold.locator("summary").click();
+  // a read that brings the same comment again, with the running check done
+  writeFileSync(join(ROOT, id, "github.json"), JSON.stringify(github(checks.map((one) => (one.state === "pending" ? { ...one, state: "pass" } : one)))));
+  const taken = await until(async () => JSON.stringify(await counts()) === JSON.stringify(["✓ 2", "✗ 1", "✗ 1", "✓ 4"]), 10_000);
+  check(S, "a read bringing the same comment again leaves a fold the reader opened in it open", taken === true && (await fold.evaluate((node) => node.open)), JSON.stringify(await counts()));
+
+  await openDiff(page, "a.ts");
+  const inline = await until(async () => (await page.locator(".gh-thread .gh-body table td", { hasText: "2" }).count()) === 1, 10_000);
+  check(S, "an inline thread's comment is GitHub markdown too", inline === true);
+  check(S, "no page errors", errors.length === 0, errors.slice(0, 3).join(" | "));
+  await page.close();
+  server.stop();
+};
+
+const scenarios = { AF: scenarioAF, AE: scenarioAE, AD: scenarioAD, AC: scenarioAC, AB: scenarioAB, AA: scenarioAA, Z: scenarioZ, Y: scenarioY, X: scenarioX, W: scenarioW, V: scenarioV, U: scenarioU, T: scenarioT, S: scenarioS, R: scenarioR, Q: scenarioQ, P: scenarioP, O: scenarioO, N: scenarioN, M: scenarioM, L: scenarioL, K: scenarioK, J: scenarioJ, I: scenarioI, H: scenarioH, G: scenarioG, A: scenarioA, B: scenarioB, C: scenarioC, D: scenarioD, E: scenarioE, F: scenarioF };
 try {
   browser = await chromium.launch();
 } catch (error) {

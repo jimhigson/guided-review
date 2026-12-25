@@ -1456,6 +1456,18 @@ button.save:focus-visible { outline: 2px solid var(--accent); outline-offset: 2p
 .md a { color: var(--accent); }
 .md img { max-width: 100%; }
 .md .md-link-refused { text-decoration: underline dotted; }
+.md table { border-collapse: collapse; margin: 0 0 0.45rem; font-variant-numeric: tabular-nums; }
+.md th, .md td { border: 1px solid color-mix(in srgb, var(--ink) 16%, transparent); padding: 0.15em 0.5em; vertical-align: top; text-align: left; }
+.md th { background: var(--accent-soft); font-weight: 600; }
+.md details { margin: 0 0 0.45rem; }
+.md details details { margin-left: 1em; }
+.md summary { cursor: pointer; color: var(--ink-soft); }
+.md sub { font-size: 0.85em; color: var(--ink-soft); vertical-align: baseline; }
+.md del { color: var(--ink-soft); }
+.md ul:has(> li > input[type="checkbox"]) { list-style: none; padding-left: 0.2rem; }
+.md li > input[type="checkbox"] { margin: 0 0.35em 0 0; vertical-align: middle; }
+.md .md-chart { margin: 0 0 0.45rem; overflow-x: auto; }
+.md .md-chart svg { max-width: 100%; height: auto; }
 
 .note-who {
   display: inline-block;
@@ -2322,16 +2334,16 @@ h2.band .commit-sha {
 .verdict-APPROVED { color: var(--new); }
 .verdict-CHANGES_REQUESTED { color: var(--del); }
 
-/* the body is the comment as written: markdown, shown as the text it is
-   rather than rendered - a review page is not a markdown host, and its line
-   breaks are most of its meaning */
+/* the body is the comment as GitHub renders it (Markdown.tsx) - tables,
+   folds and all; prose keeps to a readable width, a table may go wider */
 .gh-body {
   margin: 0.15rem 0 0;
   font-size: 1rem;
   color: var(--ink);
-  white-space: pre-wrap;
-  max-width: 78ch;
+  overflow-x: auto;
 }
+
+.gh-body > p, .gh-body > ul, .gh-body > ol, .gh-body > blockquote { max-width: 78ch; }
 
 .gh-reply { display: flex; gap: 0.4rem; margin-top: 0.45rem; align-items: flex-start; }
 .gh-reply textarea {
@@ -2374,6 +2386,38 @@ h2.band .commit-sha {
 .pr-talk-counts { color: var(--ink); }
 .pr-talk-when { margin-left: auto; color: var(--ink-faint); }
 .pr-talk-body { padding: 0.2rem 0.7rem 0.6rem; }
+
+/* the PR's checks: required ones in full colour, the rest dimmed - a check
+   nobody requires failing is worth seeing, not worth alarm */
+.pr-checks { display: inline-flex; gap: 0.45rem; font-variant-numeric: tabular-nums; }
+.check-count { font-weight: 600; white-space: nowrap; }
+.check-count.is-pass.is-required { color: var(--new); }
+.check-count.is-fail.is-required { color: var(--del); }
+.check-count.is-pass:not(.is-required) { color: color-mix(in srgb, var(--new) 50%, transparent); font-weight: 400; }
+.check-count.is-fail:not(.is-required) { color: color-mix(in srgb, var(--del) 50%, transparent); font-weight: 400; }
+.check-count.is-pending { color: var(--ink-soft); font-weight: 400; }
+
+.pr-check-list { display: flex; flex-wrap: wrap; gap: 0.3rem; margin: 0.2rem 0 0.6rem; }
+
+.check-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  font-size: 0.85rem;
+  padding: 0.05rem 0.4rem;
+  border: 1px solid var(--rule);
+  border-radius: 3px;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.check-chip.is-pass { color: color-mix(in srgb, var(--new) 60%, transparent); }
+.check-chip.is-fail { color: color-mix(in srgb, var(--del) 60%, transparent); }
+.check-chip.is-pending, .check-chip.is-skipped { color: var(--ink-soft); }
+.check-chip.is-required { font-weight: 600; }
+.check-chip.is-pass.is-required { color: var(--new); border-color: color-mix(in srgb, var(--new) 40%, transparent); }
+.check-chip.is-fail.is-required { color: var(--del); border-color: color-mix(in srgb, var(--del) 40%, transparent); }
+.check-required { font-size: 0.75rem; font-weight: 400; color: var(--ink-faint); }
 
 /* ---- what the PR's CI said ----------------------------------------------
    one fold per output the repo's .guidedReview/config.json asks for, above
@@ -2454,8 +2498,8 @@ h2.band .commit-sha {
 .ci-body th { background: var(--accent-soft); font-weight: 600; }
 .ci-body tr:nth-child(2n) td { background: color-mix(in srgb, var(--accent-soft) 40%, transparent); }
 .ci-body img { max-width: 100%; }
-.ci-body .ci-chart { margin: 0.5em 0; overflow-x: auto; }
-.ci-body .ci-chart svg { max-width: 100%; height: auto; }
+.ci-body .md-chart { margin: 0.5em 0; overflow-x: auto; }
+.ci-body .md-chart svg { max-width: 100%; height: auto; }
 
 /* the whole-stack review leads with what each PR of the stack does, in its
    own author's words - one block apiece inside the lede */

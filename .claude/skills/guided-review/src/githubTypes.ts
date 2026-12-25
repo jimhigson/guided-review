@@ -4,7 +4,7 @@
 
 export type GithubComment = {
   author: string;
-  /** the comment as written - markdown, rendered as plain text in the page */
+  /** the comment as written - markdown, which the page renders as GitHub does */
   body: string;
   createdAt: string;
   url: string;
@@ -33,6 +33,18 @@ export type GithubVerdict = GithubComment & {
   state: string;
 };
 
+/** one check on the PR's head commit: a workflow's job, or a commit status */
+export type GithubCheck = {
+  name: string;
+  /** the workflow it is a job of, where it is one */
+  workflow?: string;
+  /** skipped takes in neutral: done, and neither passed nor failed */
+  state: "pass" | "fail" | "pending" | "skipped";
+  /** the branch's protection requires it to pass before the PR can merge */
+  required: boolean;
+  url: string;
+};
+
 /** one review's PR, as the forge has it */
 export type GithubReview = {
   pr: number;
@@ -50,6 +62,11 @@ export type GithubReview = {
   conversation: GithubComment[];
   /** each review left on the PR, with what it decided */
   verdicts: GithubVerdict[];
+  /** the checks on the PR's head commit - absent from a read made before
+      they were asked for */
+  checks?: GithubCheck[];
+  /** how many checks the head commit has, where that is more than were read */
+  checksTotal?: number;
 };
 
 export const unresolvedThreads = (github: GithubReview | undefined): GithubThread[] =>

@@ -6,8 +6,9 @@
  *
  * Each carried review names its head branch, which is enough to find its PR
  * (a stacked review keyed by a PR number says so outright). What comes back -
- * inline review threads, the PR conversation, each review's verdict - is
- * written to `<html dir>/<review id>/github.json`, which the served page picks
+ * inline review threads, the PR conversation, each review's verdict, and the
+ * checks on its head commit with which of them are required - is written to
+ * `<html dir>/<review id>/github.json`, which the served page picks
  * up through its own poll within a couple of seconds.
  *
  * A review with no PR behind it (a commit, a working tree, a stack layer

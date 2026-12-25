@@ -8,6 +8,7 @@
 import { execFileSync } from "node:child_process";
 
 import {
+  type GithubCheck,
   type GithubComment,
   type GithubReview,
   type GithubThread,
@@ -59,6 +60,25 @@ query($owner: String!, $name: String!, $pr: Int!) {
           comments(first: 100) { nodes { databaseId author { login } body createdAt url } }
         }
       }
+      commits(last: 1) {
+        nodes {
+          commit {
+            statusCheckRollup {
+              contexts(first: 100) {
+                totalCount
+                nodes {
+                  __typename
+                  ... on CheckRun {
+                    name status conclusion detailsUrl isRequired(pullRequestNumber: $pr)
+                    checkSuite { workflowRun { workflow { name } } }
+                  }
+                  ... on StatusContext { context state targetUrl isRequired(pullRequestNumber: $pr) }
+                }
+              }
+            }
+          }
+        }
+      }
     }
   }
 }`;
@@ -90,6 +110,56 @@ type RawPullRequest = {
       comments: { nodes: RawComment[] };
     }[];
   };
+  commits?: {
+    nodes: {
+      commit?: {
+        statusCheckRollup?: {
+          contexts?: { totalCount?: number; nodes: RawCheck[] };
+        } | null;
+      };
+    }[];
+  };
+};
+
+/** a check run (a workflow's job) or a commit status, as GraphQL has it */
+type RawCheck = {
+  __typename?: string;
+  name?: string;
+  status?: string;
+  conclusion?: string | null;
+  detailsUrl?: string | null;
+  context?: string;
+  state?: string;
+  targetUrl?: string | null;
+  isRequired?: boolean;
+  checkSuite?: { workflowRun?: { workflow?: { name?: string } } | null } | null;
+};
+
+/** what a check came to: a check run by its conclusion once it has one, a
+    commit status by its state */
+const checkOf = (raw: RawCheck): GithubCheck => {
+  const workflow = raw.checkSuite?.workflowRun?.workflow?.name;
+  const base = {
+    name: raw.name ?? raw.context ?? "check",
+    ...(workflow === undefined ? {} : { workflow }),
+    required: raw.isRequired === true,
+    url: raw.detailsUrl ?? raw.targetUrl ?? "",
+  };
+  if (raw.__typename === "StatusContext") {
+    const state = raw.state ?? "PENDING";
+    return { ...base, state: state === "SUCCESS" ? "pass" : state === "FAILURE" || state === "ERROR" ? "fail" : "pending" };
+  }
+  if (raw.status !== "COMPLETED") {
+    return { ...base, state: "pending" };
+  }
+  const conclusion = raw.conclusion ?? "";
+  return {
+    ...base,
+    state:
+      conclusion === "SUCCESS" ? "pass"
+      : conclusion === "SKIPPED" || conclusion === "NEUTRAL" ? "skipped"
+      : "fail",
+  };
 };
 
 const commentOf = (raw: RawComment): GithubComment => ({
@@ -98,6 +168,15 @@ const commentOf = (raw: RawComment): GithubComment => ({
   createdAt: raw.createdAt ?? "",
   url: raw.url ?? "",
 });
+
+/** the checks on the PR's head commit, and how many it has where that is
+    more than one read brings */
+const checksOf = (pull: RawPullRequest): { checks: GithubCheck[]; checksTotal?: number } => {
+  const contexts = pull.commits?.nodes[0]?.commit?.statusCheckRollup?.contexts;
+  const checks = (contexts?.nodes ?? []).map(checkOf);
+  const total = contexts?.totalCount ?? checks.length;
+  return total > checks.length ? { checks, checksTotal: total } : { checks };
+};
 
 /** everything the forge has to say about one PR */
 export const fetchPrComments = (repo: string, pr: number): GithubReview => {
@@ -159,6 +238,7 @@ export const fetchPrComments = (repo: string, pr: number): GithubReview => {
     threads,
     conversation: pull.comments.nodes.map(commentOf),
     verdicts,
+    ...checksOf(pull),
   };
 };
 

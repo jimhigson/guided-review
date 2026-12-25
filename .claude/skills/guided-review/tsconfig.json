@@ -11,8 +11,7 @@
     // it gets, here and in the bundle, so its ReactNode is preact's children
     "paths": {
       "react": ["./node_modules/preact/compat"],
-      "react-dom": ["./node_modules/preact/compat"],
-      "snarkdown-in-react": ["./src/snarkdownInReact.d.ts"]
+      "react-dom": ["./node_modules/preact/compat"]
     },
     "strict": true,
     "noUncheckedIndexedAccess": true,

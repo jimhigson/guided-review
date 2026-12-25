@@ -45,7 +45,7 @@ in the middle:
 | `serve.ts` | serves the built page — how a review is normally delivered; its editors become editable and save back to the working tree |
 | `test/e2e.mjs` | end-to-end checks of a served review in headless Chromium, against throwaway repos (`pnpm test:e2e`). Run it before committing any change to the skill |
 | `fixtures/commitStack.sh` | a throwaway stack of 2 PRs × 5 commits, for trying a per-commit review |
-| `prComments.ts` | a served page → its PRs' comments from GitHub, written beside each review for the page to show |
+| `prComments.ts` | a served page → its PRs' comments and checks from GitHub, written beside each review for the page to show |
 | `installed.ts` | whether the skill's own dependencies are installed - the build, the server and `awaitNotes.ts` stop, saying what to run, where they aren't |
 | `actionOutputs.ts` | what each PR's CI said - the GitHub Actions outputs the reviewed repo's `.guidedReview/config.json` asks for. `serve.ts` reads them itself; run it directly to try a config (`--branch <b>`) |
 | `awaitNotes.ts` | tells you each reviewer note as it's written - streaming, or `--once` per note, however your host can best be woken (see "Keeping the notes channel open") - so you act on it while they are still reading |
@@ -940,7 +940,9 @@ In the page:
 
 - **An inline review thread sits on its line**, in the diff, marked *GitHub*
   and carrying each comment with its author and age, and a link to the thread
-  on the forge.
+  on the forge. Every comment - inline, on the PR, a review's verdict - is
+  **rendered as GitHub renders it**: tables, task lists, `<details>` folds,
+  mermaid charts (see *Markdown in the page* below).
 - **A thread with nowhere to sit** - one about a line the change removes, or
   left behind when the branch moved on (the forge calls that *outdated*) -
   goes under the file's row instead, flagged with why.
@@ -953,6 +955,17 @@ In the page:
   `--pr` colour, beside the count of local notes.
 - **The PR's own conversation and each review's verdict** sit in a collapsible
   strip above the reading order.
+- **The strip counts the PR's checks** on its head commit, as the forge has
+  them: required checks passed (green) and failed (red), then the checks no
+  branch rule requires, failed in dimmed red and passed in dimmed green, then
+  any still running. A count says which checks it counts when hovered, and
+  only counts that aren't nothing show. Opened, the strip lists every check,
+  failing first, each a link to its run. "Required" is the base branch's
+  protection, asked per PR (`isRequired(pullRequestNumber:)`); a check
+  skipped or neutral is in the list but in no count. The checks are read with
+  the comments, so `prComments.ts --watch` keeps them current; a
+  `github.json` from before this has none, and the strip shows no counts
+  until it is read again.
 
 **Replying posts to GitHub**, as whoever `gh` is signed in as - from the box
 in a thread, or from the strip for the PR itself. It only ever happens on a
@@ -1031,13 +1044,28 @@ Its head says which run and whether it passed, links to the job on GitHub,
 says when the run was of an **earlier commit** than the branch's head here,
 and when **a newer run is still going**. A ↻ reads it again now. A
 config mistake, or a workflow with no finished run yet, is said in that
-output's fold rather than leaving it out. The body is GitHub markdown -
-tables, `<details>`, `<sub>`, and **mermaid** charts, which mermaid draws in
-place (`/mermaid/` is served from this install, loaded only by a page that
-has one). It is **sanitised** (DOMPurify) before it touches the page: what a
-workflow printed is not the reader's own words. Every link opens in a tab of
-its own. A poll that brings the same output again leaves it alone - its
-drawn charts, and any `<details>` the reader opened inside it.
+output's fold rather than leaving it out. The body is GitHub markdown, as
+everywhere in the page (below). A poll that brings the same output again
+leaves it alone - its drawn charts, and any `<details>` the reader opened
+inside it.
+
+### Markdown in the page
+
+Everything the page shows that someone else wrote is **GitHub-flavoured
+markdown, rendered as GitHub renders it**: an agent's messages in a note,
+every GitHub comment and verdict, what a workflow printed. That is tables,
+task lists (their boxes shown, not the reader's to tick), strikethrough,
+autolinks, raw html - `<details>` to fold, `<sub>`, `<br>` - and **mermaid**
+charts, which mermaid draws in place (`/mermaid/` is served from this
+install, loaded only by a page that has one; unserved, a chart stays its
+code). It is **sanitised** (DOMPurify) before it touches the page, since
+none of it is the reader's own words: no scripts, no handlers, no forms. A
+link is a link only to the web, mail, a place in the page or a relative path
+(`javascript:` and the like show as text), and opens in a tab of its own -
+except a link to a file of this page, which reads it in place. Images only
+from http(s) or `data:image`. The reviewer's own words show exactly as
+typed. So an agent can answer a note with a table or a folded detail, and
+it reads as it would on the PR.
 
 ### Review feedback: offer to put it on the PR
 
@@ -1150,9 +1178,11 @@ When a note arrives, one of two things happens:
     --text "moved to \`src/util/preact\`, import sites updated"
   ```
 
-  `--text` is **markdown**: `code`, **bold**, lists, links, fenced blocks.
-  Use it where it helps - name the symbol in backticks, show the two-line
-  snippet in a fence - and keep it short; it reads inside the diff. Pass
+  `--text` is **GitHub markdown**: `code`, **bold**, lists, links, fenced
+  blocks, tables, `<details>` folds, mermaid charts. Use it where it helps -
+  name the symbol in backticks, show the two-line snippet in a fence, fold a
+  long listing into `<details>` - and keep it short; it reads inside the
+  diff. Pass
   multi-line text with `$'...'` or a heredoc.
 
   The page notices within a couple of seconds: the file's diff reloads from
@@ -1481,11 +1511,23 @@ diffs stay in `ui-monospace`.
   the contents is closed. Closing it is a chevron inside the sidebar's own
   head. A toggle at the far end of the toolbar was too far from the thing it
   opened - closed, the sidebar leaves nothing else behind to say it exists.
-- **What the PR's CI said, at the top of it** (`ActionOutputs.tsx`,
-  `richMarkdown.ts`): one fold per output the repo's config asks for, its
-  markdown sanitised, its mermaid charts drawn once the fold is open, the
-  body set by hand only when the output itself changes - a poll must not
-  wipe the charts or a fold the reader opened inside it.
+- **What the PR's CI said, at the top of it** (`ActionOutputs.tsx`): one
+  fold per output the repo's config asks for, its body GitHub markdown
+  (`richMarkdown.ts`), its mermaid charts drawn once the fold is open.
+- **One markdown renderer for the whole page** (`richMarkdown.ts`, marked
+  with GFM, then DOMPurify; `Markdown.tsx` for agents' messages and GitHub
+  comments). `fillWithMarkdown` puts the sanitised html in an element and
+  finishes it: links the page won't follow become `md-link-refused` text
+  (marked's renderer does it for markdown links, and the fill does it again
+  for raw html's, whose href sanitising took), a link to a file of the page
+  becomes `md-file-link` with no new tab, and one click handler on the box
+  reads it in place through `goToPlace`. The html is **set by hand in a
+  `useLayoutEffect` keyed only on the html**, never through JSX: a redraw
+  with the same text - every poll brings one - must leave a `<details>` the
+  reader opened, and a drawn chart, as they are. The PR's checks are in the
+  same GraphQL read as its comments (`github.ts`), classed pass, fail,
+  pending or skipped (skipped takes in neutral), with `checksTotal` where
+  the head commit has more than the 100 read.
 - **A stack bar above the header row**, only when the shell knows a 2+-entry
   stack: every PR of the chain in order, each named by its number and its
   **branch** (`src/prName.ts`) - not its title, which is usually one of its
@@ -1933,20 +1975,16 @@ diffs stay in `ui-monospace`.
 - A note is a **thread**, not a string: `{line, messages: [{from, text}]}`,
   with the original single-`text` shape read as its first message. The zone
   shows the conversation and a Reply box; the agent's side arrives through
-  `reply.ts`. **An agent's message is markdown**, rendered by
-  `snarkdown-in-react` (`Markdown.tsx`): it builds elements, never an html
-  string, so raw html in it shows as text. A link to a file of this page
+  `reply.ts`. **An agent's message is markdown**, rendered as GitHub would
+  (`Markdown.tsx`, see *Markdown in the page*): sanitised html, never run.
+  A link to a file of this page
   (`?review=…&commit=…&file=…`, which `reply.ts --edited` writes) reads that
   file in place, through `goToPlace` as "also edited in" does; held edits
   committed since fall back to the PR read whole. Any other link opens in a
   new tab, so following one never leaves the review, and only http(s), mailto, `#` and
   relative ones are links at all (`javascript:` and the like show as text);
   images only from http(s) or `data:image`. The reviewer's own messages show
-  exactly as typed. The package ships its TypeScript source rather than
-  declarations, and that source doesn't pass this project's stricter checks,
-  so `tsconfig.json`'s `paths` points the typechecker at
-  `src/snarkdownInReact.d.ts` instead; vite bundles the package itself,
-  its `react` aliased to `preact/compat` like `react-resizable-panels`'. Everything that reads notes must tolerate both shapes and a
+  exactly as typed. Everything that reads notes must tolerate both shapes and a
   half-written file — a note file is written while it is being read.
 - A note zone has two states: a textarea while it is being written or replied
   to, then the thread with Reply/Delete. Without that change of state, saving
