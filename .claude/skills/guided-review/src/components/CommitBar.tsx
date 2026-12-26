@@ -53,7 +53,7 @@ export const CommitBar = () => {
   // just after the last of them: commits the page doesn't show yet
   const isHead = (sha: string): boolean =>
     sha === head ||
-    (head !== null && holds.some((held) => heldKey(held.branch) === sha && held.commit === head));
+    (head !== null && holds.some((held) => heldKey(held.branch, held.anchor) === sha && held.commit === head));
   const headAfter =
     head === null || checkedOut === null || commits.some((commit) => isHead(commit.sha)) ?
       undefined

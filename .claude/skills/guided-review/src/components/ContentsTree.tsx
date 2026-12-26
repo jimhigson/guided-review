@@ -265,7 +265,7 @@ export const ContentsTree = ({ state, nodes, label, as: Container, rootClass }: 
       refocus.current = false;
       widget.updateDomFocus();
     }
-  }, [state.ticked, payloadVersion, reviewFiles.length]);
+  }, [state.ticked, changed, payloadVersion, reviewFiles.length]);
 
   // the items in view, flat and in order, back into their nesting
   const childrenOf = new Map<string, ItemInstance<Item>[]>();
@@ -392,8 +392,11 @@ export const ContentsTree = ({ state, nodes, label, as: Container, rootClass }: 
 };
 
 /** read files first - they gather as pills at the top of their list - then
-    the rest, each part in its own order */
+    the rest, each part in its own order. One changed since it was read is
+    half read: with the rest, a whole row */
 export const readFirst = (state: ReadingState, list: ContentsNode[]): ContentsNode[] => {
-  const ticked = (node: ContentsNode): boolean => node.kind === "file" && state.ticked.has(tickKeyOf(node.file));
+  const changed = changedSinceRead.get();
+  const ticked = (node: ContentsNode): boolean =>
+    node.kind === "file" && state.ticked.has(tickKeyOf(node.file)) && !changed.has(tickKeyOf(node.file));
   return [...list.filter(ticked), ...list.filter((node) => !ticked(node))];
 };

@@ -3,7 +3,8 @@ import { useEffect, useRef } from "preact/hooks";
 import { prTip } from "../barTips.ts";
 import { adoptCheckout, checkoutStore, type CheckoutNow } from "../checkoutSync.ts";
 import { type CommentThread, useReviewComments, useSiblingComments } from "../commentCounts.ts";
-import { restack } from "../heldActions.ts";
+import { heldBusyStore, restack } from "../heldActions.ts";
+import { BusyButton } from "./BusyButton.tsx";
 import { staleStore } from "../heldSync.ts";
 import { pushesStore, pushLabel, pushTip, unpushedStore } from "../pushState.ts";
 import { rebuildProgressStore } from "../rebuildProgress.ts";
@@ -130,6 +131,8 @@ export const StackBar = ({ state }: StackBarProps) => {
   // HEAD: in the pill of the PR checked out, or after it once it moved on
   const checkout = useStore(checkoutStore);
   const builtHeads = useStore(builtHeadsStore);
+  // a commit, amend or rebase under way: the restack button shows it, or waits
+  const busy = useStore(heldBusyStore);
   const headIn = (review: ShellReview) =>
     headAt(review, checkout, builtHeads) === "in" && <HeadPointer review={review} at="in" checkout={checkout} />;
   const bar = useRef<HTMLElement>(null);
@@ -330,14 +333,15 @@ export const StackBar = ({ state }: StackBarProps) => {
         </span>
       ))}
       {stale.length > 0 && server !== undefined && (
-        <button
-          type="button"
+        <BusyButton
           class="stack-restack"
-          title={`replay ${stale.join(", ")} onto the PR below, which has moved - all of them, or none if any conflicts`}
-          onClick={() => void restack()}
+          busy={busy === "restack"}
+          disabled={busy !== undefined}
+          title={`Replay ${stale.join(", ")} onto the PR below, which has moved - all of them, or none if any of them clashes`}
+          onClick={restack}
         >
           Rebase {stale.length} upstack
-        </button>
+        </BusyButton>
       )}
     </nav>
   );

@@ -41,7 +41,7 @@ const fetchHeldSides = async (held: HeldEdits): Promise<Record<string, HeldSide>
   const response = await fetch(`/held/sides?review=${encodeURIComponent(reviewId)}`, {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-Review-Token": server?.token ?? "" },
-    body: JSON.stringify({ branch: held.branch, paths: held.files.map((file) => file.path) }),
+    body: JSON.stringify({ branch: held.branch, anchor: held.anchor, paths: held.files.map((file) => file.path) }),
   }).catch(() => undefined);
   return response?.ok === true ? ((await response.json()) as Record<string, HeldSide>) : {};
 };
@@ -74,7 +74,7 @@ export const followHolds = async (next: HeldEdits[] | null | undefined, stale: s
   replaced.clear();
   for (const { held, sides: heldSides } of fetched) {
     for (const [path, side] of Object.entries(heldSides)) {
-      const own = sideKey(path, heldKey(held.branch));
+      const own = sideKey(path, heldKey(held.branch, held.anchor));
       sides[own] = { before: side.before, after: side.after, sha: side.sha };
       stats[own] = [side.added, side.removed];
       showIn(own, side.after, side.sha, [side.added, side.removed]);
@@ -82,7 +82,7 @@ export const followHolds = async (next: HeldEdits[] | null | undefined, stale: s
         sideKey(path, held.anchor),
         // the whole PR's rows read to its last commit; a review that is the
         // checkout reads them from disk instead, and disk is where they save
-        ...(held.tip && held.branch === activeReview.head && !activeReviewIsEditable() ? [path] : []),
+        ...(held.tip && held.stranded === undefined && held.branch === activeReview.head && !activeReviewIsEditable() ? [path] : []),
       ];
       for (const key of fromRows) {
         const was = restored.get(key) ?? (sides[key] === undefined ? undefined : { side: sides[key], counts: stats[key] });

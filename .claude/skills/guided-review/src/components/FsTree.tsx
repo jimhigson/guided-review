@@ -4,6 +4,8 @@ import { type ReadingState } from "../readingState.ts";
 import { packageOf } from "../packages.ts";
 import { type ContentsNode, ContentsTree, readFirst } from "./ContentsTree.tsx";
 import { packageTitle } from "./PathLabel.tsx";
+import { changedSinceRead } from "../ticks.ts";
+import { useStore } from "../stores.ts";
 
 const packageTitleOf = (dir: string): string => {
   const found = packageOf(dir);
@@ -16,6 +18,8 @@ export type FsTreeProps = { state: ReadingState };
     browsing a large change by where it lives rather than the authored path
     through it. Every directory starts open */
 export const FsTree = ({ state }: FsTreeProps) => {
+  // a file read then changed since moves out of the read ones' pills
+  useStore(changedSinceRead);
   const toNode = (node: FsTreeNode): ContentsNode =>
     node.type === "file" ?
       { kind: "file", id: `f:${node.file.id}`, file: node.file, showDir: false }

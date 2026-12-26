@@ -311,6 +311,58 @@ const buildThreeWayHandle = (
   };
 };
 
+/** an edit whose editor went away before it was saved - its row unmounted
+    under it. Sent as it goes, and kept here until it lands: an editor made
+    again for the same row starts from it, unsaved, so nothing typed is lost */
+type LeftUnsaved = { text: string; sha: string; base: string };
+const leftUnsaved = new Map<string, LeftUnsaved>();
+
+type SaveAnswer =
+  | { sha: string; added: number; removed: number; merged?: string; checkout?: CheckoutNow | null; clash?: undefined; error?: undefined }
+  | { clash: { current: string; sha: string }; error?: undefined }
+  | { error?: string; clash?: undefined };
+
+/** one save, to disk or into the PR's review edits at the commit a row reads */
+const sendSave = async (
+  target: SaveTarget,
+  path: string,
+  edit: { content: string; sha: string; base: string },
+): Promise<{ response: Response | undefined; result: SaveAnswer | undefined }> => {
+  const held = target.kind === "held" ? target : undefined;
+  const response = await fetch(held === undefined ? `/save?review=${encodeURIComponent(reviewId)}` : `/held/save?review=${encodeURIComponent(reviewId)}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Review-Token": server?.token ?? "" },
+    body: JSON.stringify({ ...(held === undefined ? {} : { commit: held.commit, row: held.row }), path, ...edit }),
+  }).catch(() => undefined);
+  const result = (await response?.json().catch(() => undefined)) as SaveAnswer | undefined;
+  return { response, result };
+};
+
+/** the left edit sent, and on until the server answers; what lands is what
+    the row starts from next */
+const saveLeft = async (fileKey: string, target: SaveTarget, path: string, left: LeftUnsaved): Promise<void> => {
+  const { response, result } = await sendSave(target, path, { content: left.text, sha: left.sha, base: left.base });
+  if (leftUnsaved.get(fileKey) !== left) {
+    // an editor for the row took it up again: its own saves carry on from here
+    return;
+  }
+  if (response?.ok === true && result !== undefined && "sha" in result) {
+    leftUnsaved.delete(fileKey);
+    const now = sides[fileKey];
+    // review edits' rows are laid over by heldSync.ts, which keeps what they
+    // were under them: only a row saving to disk takes the saved text in
+    if (now !== undefined && target.kind !== "held") {
+      sides[fileKey] = { ...now, after: result.merged ?? left.text, sha: result.sha };
+    }
+    return;
+  }
+  if (response === undefined) {
+    setTimeout(() => void saveLeft(fileKey, target, path, left), 3_000);
+    return;
+  }
+  toast(`${path} isn't saved yet: ${result?.clash === undefined ? result?.error ?? `the review server answered ${response.status}` : "a change made since edits the same lines"}. Your edit is kept - open the file to save it.`, "warn");
+};
+
 export const createDiffEditor = (
   monaco: MonacoApi,
   host: HTMLElement,
@@ -341,7 +393,10 @@ export const createDiffEditor = (
       language,
       monaco.Uri.parse(`inmemory://review/${which}/${fileKey}`),
     );
-  const modified = modelFor(side.after, "modified");
+  // an edit left unsaved by an editor of this row that went away: taken up
+  const left = target === undefined ? undefined : leftUnsaved.get(fileKey);
+  leftUnsaved.delete(fileKey);
+  const modified = modelFor(left?.text ?? side.after, "modified");
   // made when a surface first needs them, then kept for the next one
   const otherModels = new Map<string, MonacoTextModel>();
   const otherModel = (content: string, which: string): MonacoTextModel => {
@@ -397,11 +452,24 @@ export const createDiffEditor = (
   };
   let stopSizing = handle.startSizing(fitToContent);
 
-  let { sha } = side;
-  let dirty = false;
+  let { sha } = left ?? side;
+  // the text the editor last had from where it saves - what a save's edit is
+  // an edit of, so a change made there since can be merged with it
+  let base = left?.base ?? side.after;
+  let dirty = left !== undefined;
   let saveTimer: ReturnType<typeof setTimeout> | undefined;
+  let disposed = false;
+
+  /** text the editor didn't type taken in as an edit, not setValue: the
+      cursor and the undo stack stay, and the diff's view zones don't throw */
+  const takeIn = (text: string): void => {
+    if (text !== modified.getValue()) {
+      modified.pushEditOperations(null, [{ range: modified.getFullModelRange(), text }], () => null);
+    }
+  };
 
   const applyFromDisk = (file: FileFromDisk): void => {
+    base = file.after;
     modified.setValue(file.after);
     // setValue fires onDidChangeContent same as a real edit would, arming the
     // autosave timer and marking "unsaved" below - this content came from
@@ -430,6 +498,7 @@ export const createDiffEditor = (
       after !== modified.getValue() &&
       (target === undefined || (target.kind === "held" && !dirty && rebuiltSha !== undefined))
     ) {
+      base = after;
       modified.setValue(after);
       if (target !== undefined) {
         // setValue arms the autosave like an edit would: this is no edit
@@ -446,78 +515,77 @@ export const createDiffEditor = (
     redrawSinceTicked();
   };
 
-  /** a save into the PR's held edits: the server checks the content it is
-      replacing is what this editor started from, as a disk save does */
-  const writeToHeld = async (held: Extract<SaveTarget, { kind: "held" }>): Promise<void> => {
-    setStatus({ kind: "", text: "saving…" });
-    const response = await fetch(`/held/save?review=${encodeURIComponent(reviewId)}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "X-Review-Token": server?.token ?? "" },
-      body: JSON.stringify({ commit: held.commit, row: held.row, path, content: modified.getValue(), sha }),
-    }).catch(() => undefined);
-    if (response?.ok === true) {
-      const result = (await response.json()) as { sha: string; added: number; removed: number; checkout?: CheckoutNow | null };
-      ({ sha } = result);
-      dirty = false;
-      setDirty(false);
-      setCounts([result.added, result.removed]);
-      setStatus({ kind: "state-saved", text: `in review edits  +${result.added} −${result.removed}` });
-      adoptCheckout(result.checkout);
-      return;
+  /**
+   * a save - to disk, or into the PR's review edits at the commit this row
+   * reads. It sends what the editor started from too: where the file
+   * changed there since, the server merges this edit with that change, and
+   * the editor takes the merged text in. Only where both changed the same
+   * lines does it come back as a clash, and the reader picks. Nothing typed
+   * is ever dropped: a save that can't land now stays unsaved, and goes
+   * again once the server answers
+   */
+  const writeToDisk = async (): Promise<boolean> => {
+    if (target === undefined) {
+      return false;
     }
-    const said = response === undefined ? "the review server didn't answer" : ((await response.json().catch(() => ({}))) as { error?: string }).error;
-    setStatus({ kind: "state-error", text: "not saved" });
-    toast(`not saved into the review edits: ${said ?? "save failed"}`, "warn");
-  };
-
-  const writeToDisk = async (): Promise<void> => {
-    if (target?.kind === "held") {
-      await writeToHeld(target);
-      return;
-    }
+    const held = target.kind === "held" ? target : undefined;
     setStatus({ kind: "", text: "saving…" });
-    const response = await fetch(
-      `/save?review=${encodeURIComponent(reviewId)}`,
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "X-Review-Token": server?.token ?? "",
-        },
-        body: JSON.stringify({ path, content: modified.getValue(), sha }),
-      },
-    ).catch(() => undefined);
-
-    if (response?.ok === true) {
-      const result = (await response.json()) as {
-        sha: string;
-        added: number;
-        removed: number;
-      };
+    const content = modified.getValue();
+    const { response, result } = await sendSave(target, path, { content, sha, base });
+    if (disposed) {
+      return response?.ok === true;
+    }
+    if (response?.ok === true && result !== undefined && "sha" in result) {
       ({ sha } = result);
-      dirty = false;
-      setDirty(false);
+      base = result.merged ?? content;
+      // typed on while the save was out: still unsaved, against the new base
+      const typedSince = modified.getValue() !== content;
+      if (result.merged !== undefined && !typedSince) {
+        takeIn(result.merged);
+        clearTimeout(saveTimer);
+      }
+      dirty = typedSince;
+      setDirty(typedSince);
       setCounts([result.added, result.removed]);
       setStatus({
-        kind: "state-saved",
-        text: `saved  +${result.added} −${result.removed}`,
+        kind: typedSince ? "state-dirty" : "state-saved",
+        text:
+          typedSince ? "unsaved"
+          : `${held === undefined ? "saved" : "in review edits"}${result.merged === undefined ? "" : ", merged with a change made since"}  +${result.added} −${result.removed}`,
       });
-      return;
-    }
-    if (response?.status === 409) {
-      setStatus({ kind: "state-error", text: "changed on disk" });
-      const fresh = await fetchFileFromDisk(path);
-      if (fresh !== undefined) {
-        notifyDiskConflict(path, fresh, { applyFromDisk, overwriteDiskWith });
+      if (held !== undefined) {
+        adoptCheckout(result.checkout);
       }
-      return;
+      return true;
     }
-    setStatus({ kind: "state-error", text: "save failed" });
+    if (result?.clash !== undefined) {
+      setStatus({ kind: "state-error", text: "changed since - pick a version" });
+      const current = result.clash;
+      notifyDiskConflict(
+        path,
+        { after: current.current, sha: current.sha, added: 0, removed: 0 },
+        { applyFromDisk, overwriteDiskWith },
+        held === undefined ? "on disk" : "in the review edits",
+      );
+      return false;
+    }
+    setStatus({ kind: "state-error", text: "not saved yet" });
+    if (response === undefined) {
+      // the server didn't answer: tried again shortly, and on until it does
+      clearTimeout(saveTimer);
+      saveTimer = setTimeout(writeToDisk, 3_000);
+    } else {
+      toast(`${path} isn't saved yet: ${result?.error ?? `the review server answered ${response.status}`}. It's kept here, unsaved, and saves with your next edit.`, "warn");
+    }
+    return false;
   };
 
+  /** the reader's edit wins over a change made where it saves: written over
+      it, as the file now is there */
   const overwriteDiskWith = (file: FileFromDisk): void => {
     ({ sha } = file);
-    writeToDisk();
+    base = file.after;
+    void writeToDisk();
   };
 
   // note authoring/collaboration (view zones, the gutter "+" glyph, the
@@ -979,6 +1047,12 @@ export const createDiffEditor = (
         clearTimeout(saveTimer);
         saveTimer = setTimeout(writeToDisk, 500);
       });
+      // an edit left unsaved by this row's last editor goes on saving here
+      if (left !== undefined) {
+        setDirty(true);
+        setStatus({ kind: "state-dirty", text: "unsaved" });
+        saveTimer = setTimeout(writeToDisk, 500);
+      }
     }
 
     liveEditors.set(fileKey, {
@@ -986,6 +1060,10 @@ export const createDiffEditor = (
       content: () => modified.getValue(),
       refreshNotes: () => drawNotes(),
       isDirty: () => dirty,
+      async saveNow() {
+        clearTimeout(saveTimer);
+        return !dirty || (await writeToDisk());
+      },
       applyFromDisk,
       overwriteDiskWith,
       applyBefore,
@@ -996,6 +1074,7 @@ export const createDiffEditor = (
       retarget(committed) {
         target = saveTargetOf(commit);
         if (committed !== undefined && target?.kind !== "disk" && !dirty) {
+          base = committed.after;
           if (modified.getValue() !== committed.after) {
             modified.setValue(committed.after);
             // setValue arms the autosave like an edit would: this is no edit
@@ -1006,6 +1085,12 @@ export const createDiffEditor = (
           setDirty(false);
           ({ sha } = committed);
           setCounts(committed.counts);
+        }
+        // an edit not saved yet saves where the row saves now, merged with
+        // whatever is there
+        if (dirty && target !== undefined) {
+          clearTimeout(saveTimer);
+          saveTimer = setTimeout(writeToDisk, 500);
         }
         // read-only and editable are different surfaces: built again over the
         // same models, notes and all
@@ -1046,6 +1131,20 @@ export const createDiffEditor = (
 
   return {
     dispose() {
+      disposed = true;
+      // the row going with an edit not saved yet: sent now, and kept until it
+      // lands - an editor made again for the row starts from it. A saved one
+      // leaves the row's sides as the file now is there, so one made again
+      // doesn't start from what the page was built with
+      if (target !== undefined && (dirty || modified.getValue() !== side.after)) {
+        if (dirty) {
+          const edit = { text: modified.getValue(), sha, base };
+          leftUnsaved.set(fileKey, edit);
+          void saveLeft(fileKey, target, path, edit);
+        } else if (sides[fileKey] === side && target.kind !== "held") {
+          sides[fileKey] = { ...side, after: modified.getValue(), sha };
+        }
+      }
       stopFollowingView();
       unwireNotes();
       unwireMoves();
@@ -1068,6 +1167,8 @@ export const createDiffEditor = (
       modified.pushEditOperations(null, [{ range: modified.getFullModelRange(), text: side.after }], () => null);
       setStatus({ kind: "state-dirty", text: "reverted" });
     },
-    save: writeToDisk,
+    save: async () => {
+      await writeToDisk();
+    },
   };
 };

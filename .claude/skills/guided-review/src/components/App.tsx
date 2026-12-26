@@ -18,6 +18,7 @@ import {
 } from "../payload.ts";
 import { type ReadingState } from "../readingState.ts";
 import { type ReviewFile, uncommittedRef } from "../ReviewPayload.ts";
+import { keepPlace, placeToRestore, scrollBackTo } from "../readingPlace.ts";
 import { holdActiveFile, scrollToRow, watchRows } from "../rowNodes.ts";
 import { payloadVersionStore, useStore } from "../stores.ts";
 import {
@@ -81,13 +82,29 @@ export const App = ({ initialTicks }: AppProps) => {
   const restoredFile = files.find((file) => file.path === filePathFromUrl());
 
   const [ticked, setTicked] = useState(initialTicks);
+  // the page reloading - for review edits committed, new page code, the
+  // reader's own reload - comes back as the reader left it: folds, open
+  // diffs, the file being read, the scroll. See readingPlace.ts
+  const [place] = useState(placeToRestore);
+  const knownBefore = new Set(place?.known ?? []);
+  const readBefore = new Set(place?.read ?? []);
+  const knownGroupsBefore = new Set(place?.knownGroups ?? []);
   // a file already read loads folded away, so a reload picks up where the
-  // reading did rather than reopening everything
+  // reading did rather than reopening everything - read as it is now, that
+  // is: one changed since it was read is open, its chapter too
+  const readNow = (file: (typeof files)[number]): boolean =>
+    ticked.has(tickKeyOf(file)) && !changedSinceRead.get().has(tickKeyOf(file));
+  /** where a place was kept, a file there then is as it was - unless read
+      since, which folds it as a tick from elsewhere does */
+  const asBefore = (file: (typeof files)[number]): boolean =>
+    knownBefore.has(file.id) && !(readNow(file) && !readBefore.has(tickKeyOf(file)));
   const [collapsed, setCollapsed] = useState(
     () =>
       new Set(
         files
-          .filter((file) => ticked.has(tickKeyOf(file)) && file.id !== restoredFile?.id)
+          .filter((file) =>
+            place !== undefined && asBefore(file) ? place.collapsed.includes(file.id) : readNow(file) && file.id !== restoredFile?.id,
+          )
           .map((file) => file.id),
       ),
   );
@@ -98,10 +115,10 @@ export const App = ({ initialTicks }: AppProps) => {
       new Set(
         groups
           .map((_group, index) => index)
-          .filter(
-            (index) =>
-              index !== restoredFile?.groupIndex &&
-              filesInGroup(index).every((file) => ticked.has(tickKeyOf(file))),
+          .filter((index) =>
+            place !== undefined && knownGroupsBefore.has(groupKeyAt(index)) && filesInGroup(index).every(asBefore) ?
+              place.closedGroups.includes(groupKeyAt(index))
+            : index !== restoredFile?.groupIndex && filesInGroup(index).every(readNow),
           )
           .map(groupKeyAt),
       ),
@@ -112,12 +129,44 @@ export const App = ({ initialTicks }: AppProps) => {
     () =>
       new Set([
         ...files.filter((file) => images[fileKey(file)] !== undefined).map((file) => file.id),
-        ...(restoredFile === undefined ? [] : [restoredFile.id]),
+        ...(place === undefined ?
+          restoredFile === undefined ? [] : [restoredFile.id]
+        : place.openDiffs.filter((id) => files.some((file) => file.id === id))),
       ]),
   );
   const [showContents, setShowContents] = useState(() => !contentsWouldOverlay());
-  const [activeId, setActiveId] = useState(restoredFile?.id ?? files[0]?.id);
-  const [scrollTo, setScrollTo] = useState<string | undefined>(() => restoredFile?.id);
+  const [activeId, setActiveId] = useState(
+    (place?.activeId !== undefined && files.some((file) => file.id === place.activeId) ? place.activeId : undefined) ?? restoredFile?.id ?? files[0]?.id,
+  );
+  const [scrollTo, setScrollTo] = useState<string | undefined>(() => (place === undefined ? restoredFile?.id : undefined));
+  // the place kept is scrolled back to once the rows are drawn
+  useEffect(() => {
+    if (place !== undefined) {
+      holdActiveFile(1_500);
+      scrollBackTo(place);
+    }
+  }, []);
+  // and kept again whenever the page goes
+  const placeState = useRef({ ticked, collapsed, closedGroups: new Set<string>(), openDiffs: new Set<string>(), activeId });
+  placeState.current = { ticked, collapsed, closedGroups, openDiffs, activeId };
+  useEffect(
+    () =>
+      keepPlace(() => {
+        const now = placeState.current;
+        return {
+          known: files.map((file) => file.id),
+          read: files
+            .filter((file) => now.ticked.has(tickKeyOf(file)) && !changedSinceRead.get().has(tickKeyOf(file)))
+            .map(tickKeyOf),
+          collapsed: [...now.collapsed],
+          closedGroups: [...now.closedGroups],
+          knownGroups: groups.map((_group, index) => groupKeyAt(index)),
+          openDiffs: [...now.openDiffs],
+          activeId: now.activeId,
+        };
+      }),
+    [],
+  );
   const loaded = useRef(false);
   const overlays = useContentsOverlays();
 

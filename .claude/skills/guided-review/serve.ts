@@ -75,15 +75,20 @@ import {
   discardHold,
   EditRefused,
   fileAt,
-  heldOn,
+  holdAt,
+  holdsOn,
+  carryStranded,
+  carryRefs,
   planCommitHold,
   planRestack,
   restackRefs,
   checkoutChanged,
   foldIntoHold,
+  mergeTexts,
   saveToHold,
+  type Clash,
 } from "./stackEdit.ts";
-import { type EditIndex, type PushState, type RebuildProgress, type RebuildRecipe, type ReviewStop, stagedRef, uncommittedRef, workingRef } from "./src/ReviewPayload.ts";
+import { type EditIndex, type PushState, type RebuildProgress, type RebuildRecipe, type ReviewStop, stackSignature, stagedRef, uncommittedRef, workingRef } from "./src/ReviewPayload.ts";
 
 const marker = "<!--REVIEW_SERVER-->";
 const shellPattern = /<script type="application\/json" id="shell">(?<json>[\s\S]*?)<\/script>/;
@@ -413,6 +418,7 @@ class ReviewPage {
   token: string;
   #stores = new Map<string, ReviewStore>();
   #shellMtimeMs = -1;
+  #client = "";
   #reviews: ShellReview[] = [];
   /** which PR each commit of the stack belongs to - see EditIndex */
   #edits: EditIndex | undefined;
@@ -460,6 +466,9 @@ class ReviewPage {
     }
     this.#shellMtimeMs = mtimeMs;
     const html = readFileSync(this.html, "utf8");
+    // the page's own code, to tell an open page that it is older than this
+    const opens = html.indexOf('<script type="module">');
+    this.#client = opens === -1 ? "" : sha256(html.slice(opens, html.indexOf("</script>", opens))).slice(0, 16);
     const found = shellPattern.exec(html);
     if (found?.groups?.json === undefined) {
       throw new Error(`${this.html} carries no shell - rebuild it with the current build.ts`);
@@ -573,7 +582,20 @@ class ReviewPage {
       with its own, to know the stack has changed under it */
   stackNow(): string {
     this.#refreshShell();
-    return this.#reviews.map((review) => review.key ?? review.label).join(" ");
+    return stackSignature(this.#reviews);
+  }
+
+  /** which page code this server serves now */
+  clientNow(): string {
+    this.#refreshShell();
+    return this.#client;
+  }
+
+  /** the stack as the page is served it now, for an open page to take in
+      where it is - its PRs, and where each file is edited across them */
+  shellNow(): { reviews: ShellReview[]; edits?: EditIndex } {
+    this.#refreshShell();
+    return { reviews: this.#reviews, ...(this.#edits === undefined ? {} : { edits: this.#edits }) };
   }
 
   /** the stack.json this page was built from, where it was built from one */
@@ -929,21 +951,23 @@ class ReviewPage {
       this.#lastChange = "";
       return;
     }
-    // checked out at the commit the PR's review edits follow, rather than at
-    // them: onto them, carrying anything already changed
-    const held = heldOn(this.repo, editing.branch);
-    if (held !== undefined && gitOut(this.repo, "rev-parse", "HEAD") === held.anchor) {
+    // detached - by an agent, say - at a commit that has review edits kept,
+    // rather than at them: onto them, carrying what it changed. Only ever a
+    // checkout someone already detached at that commit: a branch checked out
+    // is never moved
+    const held = holdAt(this.repo, editing.branch, editing.anchor);
+    if (held !== undefined && gitOut(this.repo, "rev-parse", "HEAD") === held.anchor && gitOut(this.repo, "rev-parse", "--abbrev-ref", "HEAD") === "HEAD") {
       const joined = gitOut(this.repo, "checkout", "-q", "--detach", held.commit);
       console.log(
         joined === undefined ?
-          `  couldn't put the checkout onto the review edits of ${editing.branch} - changes in it are in the way`
-        : `  put the checkout onto the review edits of ${editing.branch}`,
+          `  couldn't put the checkout onto ${editing.branch}'s review edits at ${held.anchor.slice(0, 9)} - changes in it are in the way`
+        : `  put the checkout onto ${editing.branch}'s review edits at ${held.anchor.slice(0, 9)}`,
       );
       if (joined === undefined) {
         return;
       }
     }
-    const status = gitOut(this.repo, "status", "--porcelain", "--untracked-files=all") ?? "";
+    const status = gitOut(this.repo, "status", "--porcelain", "--untracked-files=no") ?? "";
     if (status.trim() === "") {
       this.#lastChange = "";
       return;
@@ -970,10 +994,14 @@ class ReviewPage {
     }
   }
 
-  /** the held edits' files: what they were at the commit held against, and
-      what they are held as */
-  heldSides(branch: string, paths: string[]): Record<string, { before: string; after: string; sha: string; added: number; removed: number }> {
-    const held = heldOn(this.repo, branch);
+  /** a set of kept edits' files: what they were at the commit they were made
+      at, and what they are kept as */
+  heldSides(
+    branch: string,
+    anchor: string | undefined,
+    paths: string[],
+  ): Record<string, { before: string; after: string; sha: string; added: number; removed: number }> {
+    const held = anchor === undefined ? holdsOn(this.repo, branch)[0] : holdAt(this.repo, branch, anchor);
     const sides: ReturnType<ReviewPage["heldSides"]> = {};
     if (held === undefined) {
       return sides;
@@ -988,73 +1016,84 @@ class ReviewPage {
   }
 
   /**
-   * a save from any PR's row, into that PR's held edits. `commit` is the
-   * commit the row reads, or absent for a row read across the whole PR,
-   * whose edits are held against the PR's last commit. The counts that come
-   * back are against what the row diffs from: the commit's parent, the
-   * review's base, or - on the held edits' own row - the commit they are
-   * held against
+   * a save from any PR's row, into that PR's review edits at the commit the
+   * row reads - `commit`, or the PR's last commit for a row read across the
+   * whole PR. The checkout is never moved for it: the edits go straight into
+   * their ref, and through the checkout's files only where the checkout is
+   * on those very edits already. `base` is the text the editor started
+   * from: a file changed since is merged with, never refused, and only where
+   * both changed the same lines does it come back as a clash, with the file
+   * as it is now. The counts that come back are against what the row diffs
+   * from: the commit's parent, the review's base, or - on the edits' own row
+   * - the commit they were made at
    */
   saveHeld(
     store: ReviewStore,
-    body: { commit?: string; row?: string; path: string; content: string; sha: string },
-  ): { sha: string; added: number; removed: number; checkout: ReturnType<ReviewPage["checkoutNow"]> } {
+    body: { commit?: string; row?: string; path: string; content: string; sha: string; base?: string },
+  ):
+    | { sha: string; added: number; removed: number; merged?: string; checkout: ReturnType<ReviewPage["checkoutNow"]> }
+    | { clash: { current: string; sha: string } } {
     this.resolveInRepo(body.path);
     const branch = this.branchOf(store, body.commit);
     if (branch === undefined) {
-      throw new EditRefused("this review isn't of a branch - there is no PR to hold edits for");
+      throw new EditRefused("This review isn't of a branch, so there's no PR to keep edits for. Edit the files in your checkout instead.");
     }
     const anchor = body.commit ?? gitOut(this.repo, "rev-parse", `refs/heads/${branch}`);
     if (anchor === undefined) {
-      throw new EditRefused(`${branch} is not a branch here`);
+      throw new EditRefused(`There's no branch ${branch} in this checkout any more, so there's nothing to keep the edit against.`);
     }
-    const saved =
-      this.#checkoutTo(branch, anchor) ?
-        this.#saveThroughCheckout(branch, anchor, body.path, body.content, body.sha)
-      : saveToHold(this.repo, branch, anchor, body.path, body.content, body.sha);
-    console.log(`  held ${body.path} on ${branch}${saved.held ? "" : " (back as it was - nothing held)"}`);
-    const now = heldOn(this.repo, branch)?.commit ?? anchor;
-    const from = body.row === "held" ? anchor : body.commit === undefined ? store.baseSha : (gitOut(this.repo, "rev-parse", `${anchor}^`) ?? anchor);
-    const [added, removed] = countsBetween(this.repo, from, now, body.path);
-    // the checkout may have moved onto the review edits for this: the page
-    // takes that as its own doing, not a switch to reload for
-    return { sha: saved.sha, added, removed, checkout: this.checkoutNow() };
-  }
-
-  /**
-   * puts the checkout on the PR's review edits after `anchor`, so the
-   * reader's edits land where an agent's do - in its files. Already there,
-   * or moved there when it holds nothing of its own (no uncommitted changes,
-   * git not part-way through anything); otherwise - the reader is in the
-   * middle of something - false, and the edit is held without it
-   */
-  #checkoutTo(branch: string, anchor: string): boolean {
     this.foldCheckout(true);
     const editing = this.reviewEditsAt();
-    if (editing !== undefined) {
-      return editing.branch === branch && editing.anchor === anchor;
+    const saved =
+      editing?.branch === branch && editing.anchor === anchor ?
+        this.#saveThroughCheckout(branch, anchor, body.path, body.content, body.sha, body.base)
+      : saveToHold(this.repo, branch, anchor, body.path, body.content, body.sha, body.base);
+    if ("clash" in saved) {
+      console.log(`  ${body.path} on ${branch} clashes with a change made since the page had it - asking the reader`);
+      return saved;
     }
-    const held = heldOn(this.repo, branch);
-    if (this.#midOperation() || checkoutChanged(this.repo) || held !== undefined && held.anchor !== anchor) {
-      return false;
-    }
-    gitOut(this.repo, "checkout", "-q", "--detach", held?.commit ?? anchor);
-    console.log(`  checked out the review edits of ${branch}, after ${anchor.slice(0, 9)}`);
-    return this.reviewEditsAt()?.branch === branch;
+    console.log(`  kept ${body.path} in ${branch}'s edits at ${anchor.slice(0, 9)}${saved.held ? "" : " (back as it was - nothing kept)"}${saved.merged === undefined ? "" : " (merged with a change made since)"}`);
+    const now = holdAt(this.repo, branch, anchor)?.commit ?? anchor;
+    const from = body.row === "held" ? anchor : body.commit === undefined ? store.baseSha : (gitOut(this.repo, "rev-parse", `${anchor}^`) ?? anchor);
+    const [added, removed] = countsBetween(this.repo, from, now, body.path);
+    return {
+      sha: saved.sha,
+      added,
+      removed,
+      ...(saved.merged === undefined ? {} : { merged: saved.merged }),
+      checkout: this.checkoutNow(),
+    };
   }
 
-  /** a save into the checkout's files, folded at once into the review edits
-      it is on - refused, as a held save is, when the file isn't what the
-      page was editing */
-  #saveThroughCheckout(branch: string, anchor: string, path: string, content: string, expected: string): { sha: string; held: boolean } {
+  /** a save into the checkout's files, while the checkout is on these very
+      review edits, taken into them at once - merged, as a kept save is,
+      with a change made to the file since the page had it */
+  #saveThroughCheckout(
+    branch: string,
+    anchor: string,
+    path: string,
+    content: string,
+    expected: string,
+    base: string | undefined,
+  ): { sha: string; held: boolean; merged?: string } | Clash {
     const file = this.resolveInRepo(path);
-    if (sha256(existsSync(file) ? readFileSync(file, "utf8") : "") !== expected) {
-      throw new EditRefused(`${path} isn't what this page was editing - it changed since; reload to see it`);
+    const current = existsSync(file) ? readFileSync(file, "utf8") : "";
+    let text = content;
+    if (sha256(current) !== expected) {
+      const merged = base === undefined ? undefined : mergeTexts(base, current, content);
+      if (merged === undefined) {
+        return { clash: { current, sha: sha256(current) } };
+      }
+      text = merged;
     }
     mkdirSync(dirname(file), { recursive: true });
-    writeFileSync(file, content, "utf8");
+    writeFileSync(file, text, "utf8");
     foldIntoHold(this.repo, branch, anchor);
-    return { sha: sha256(content), held: heldOn(this.repo, branch) !== undefined };
+    return {
+      sha: sha256(text),
+      held: holdAt(this.repo, branch, anchor) !== undefined,
+      ...(text === content ? {} : { merged: text }),
+    };
   }
 
   /** off the review edits, back onto the PR's branch - once they are
@@ -1362,7 +1401,7 @@ class ReviewPage {
       `${conflict.files.join(", ")}. Could you resolve it? ` +
       `\`node ${join(dirname(fileURLToPath(import.meta.url)), "restack.ts")} resolve --html ${this.html} --repo ${this.repo}\` ` +
       "sets it up in a scratch worktree with the conflict marked; `restack.ts resolved` records the fix, " +
-      `and then ${doing === "restacking" ? "Rebase upstack" : "committing the held edits"} can be pressed again.`;
+      `and then ${doing === "restacking" ? "Rebase upstack" : doing === "amending" ? "Amend" : "New commit"} can be pressed again.`;
     const review = this.#reviews.find((candidate) => candidate.head === conflict.branch && candidate.reviewId !== undefined);
     const store = this.stores().find((candidate) => candidate.id === review?.reviewId) ?? this.stores()[0];
     const [file = ""] = conflict.files;
@@ -1375,52 +1414,72 @@ class ReviewPage {
     return said;
   }
 
-  /** the PR's held edits, made a commit - a new one, or amended into the one
-      they were made against - and the branch moved, its later commits
-      replayed on top. The PRs above are left for a restack */
-  commitHeld(branch: string, how: { mode: "new"; message: string } | { mode: "amend" }): { conflict?: string } {
+  /** a PR's edits at one of its commits (`anchor`; a page from before edits
+      were kept per commit names none, and means the PR's one set), made a
+      commit - a new one, or amended into that commit - and the branch moved,
+      its later commits replayed on top. Edits kept at those later commits
+      move onto what they became. The PRs above are left for a restack */
+  commitHeld(branch: string, anchor: string | undefined, how: { mode: "new"; message: string } | { mode: "amend" }): { conflict?: string; files?: string[] } {
     if (this.#midOperation()) {
-      throw new EditRefused("git is part-way through a rebase or merge here - finish or abort it first");
+      throw new EditRefused("Git is part-way through a rebase or merge in your checkout. Finish or abort it there, then press this again.");
     }
     this.#ofThisStack(branch);
     this.foldCheckout(true);
     const editing = this.reviewEditsAt();
-    const plan = planCommitHold(this.repo, branch, how);
+    const held = anchor === undefined ? holdsOn(this.repo, branch)[0] : holdAt(this.repo, branch, anchor);
+    const at = held?.anchor ?? anchor ?? "";
+    const plan = planCommitHold(this.repo, branch, at, how);
     if (plan.refused !== undefined) {
       throw new EditRefused(plan.refused);
     }
     if (plan.conflict !== undefined) {
-      return { conflict: this.#conflicted(plan.conflict, "committing the held edits") };
+      return { conflict: this.#conflicted(plan.conflict, how.mode === "amend" ? "amending" : "committing"), files: plan.conflict.files };
     }
     const layers = this.layers();
     const above = layers.indexOf(branch) < layers.length - 1;
-    applyPlan(this.repo, plan, commitHoldRefs(this.repo, branch, plan, above));
-    console.log(`  ${how.mode === "new" ? "committed" : "amended"} the held edits on ${branch}`);
+    applyPlan(this.repo, plan, [
+      ...commitHoldRefs(this.repo, branch, at, plan, above),
+      ...carryRefs(this.repo, [branch], plan.replaced, held?.ref),
+    ]);
+    console.log(`  ${how.mode === "new" ? "committed" : "amended"} ${branch}'s edits at ${at.slice(0, 9)}`);
     this.#leaveReviewEdits(branch, editing);
     this.#afterMove(plan.replaced);
     return {};
   }
 
-  discardHeld(branch: string): void {
+  discardHeld(branch: string, anchor: string | undefined): void {
     this.#ofThisStack(branch);
     this.foldCheckout(true);
     const editing = this.reviewEditsAt();
-    if (editing?.branch === branch && checkoutChanged(this.repo)) {
-      throw new EditRefused("the checkout has changes not folded in yet - try again in a moment");
+    const held = anchor === undefined ? holdsOn(this.repo, branch)[0] : holdAt(this.repo, branch, anchor);
+    if (held === undefined) {
+      return;
     }
-    discardHold(this.repo, branch);
-    if (editing?.branch === branch) {
-      // the files back to the commit they were made after
-      gitOut(this.repo, "checkout", "-q", "--detach", editing.anchor);
+    const onThem = editing?.branch === branch && editing.anchor === held.anchor;
+    discardHold(this.repo, branch, held.anchor);
+    if (onThem) {
+      // the files back to the commit they were made at - anything typed into
+      // them since the last fold was folded just now, so is in the backup too
+      gitOut(this.repo, "checkout", "-q", "--force", "--detach", held.anchor);
+      this.#leaveReviewEdits(branch, editing);
     }
-    this.#leaveReviewEdits(branch, editing);
-    console.log(`  discarded the held edits on ${branch} (backed up under refs/guided-review/backup/hold)`);
+    console.log(`  discarded ${branch}'s edits at ${held.anchor.slice(0, 9)} (backed up under refs/guided-review/backup/hold)`);
+  }
+
+  /** edits stranded by a commit rewritten outside the page - by an agent, in
+      a terminal - moved onto what it became, where they go onto it cleanly */
+  carryStranded(): void {
+    const { carried } = carryStranded(this.repo, this.layers());
+    if (carried.length > 0) {
+      console.log(`  moved review edits onto the rewritten commits of ${carried.join(", ")}`);
+      this.snapshots.invalidate();
+    }
   }
 
   /** the PRs left on an older head of the one below, replayed onto it now */
-  restack(): { conflict?: string; moved: string[] } {
+  restack(): { conflict?: string; files?: string[]; moved: string[] } {
     if (this.#midOperation()) {
-      throw new EditRefused("git is part-way through a rebase or merge here - finish or abort it first");
+      throw new EditRefused("Git is part-way through a rebase or merge in your checkout. Finish or abort it there, then press this again.");
     }
     const layers = this.layers();
     const plan = planRestack(this.repo, layers);
@@ -1428,9 +1487,9 @@ class ReviewPage {
       throw new EditRefused(plan.refused);
     }
     if (plan.conflict !== undefined) {
-      return { conflict: this.#conflicted(plan.conflict, "restacking"), moved: [] };
+      return { conflict: this.#conflicted(plan.conflict, "restacking"), files: plan.conflict.files, moved: [] };
     }
-    applyPlan(this.repo, plan, restackRefs(this.repo, layers, plan));
+    applyPlan(this.repo, plan, [...restackRefs(this.repo, layers, plan), ...carryRefs(this.repo, layers, plan.replaced)]);
     console.log(`  restacked ${plan.moves.map((move) => move.branch).join(", ") || "nothing - already in step"}`);
     this.#afterMove(plan.replaced);
     return { moved: plan.moves.map((move) => move.branch) };
@@ -1440,7 +1499,7 @@ class ReviewPage {
       nothing else is ever committed to, discarded or moved */
   #ofThisStack(branch: string): void {
     if (!this.layers().includes(branch)) {
-      throw new EditRefused(`${branch} is not a PR of this page`);
+      throw new EditRefused(`${branch} isn't one of this page's PRs any more.`);
     }
   }
 
@@ -1530,6 +1589,7 @@ class ReviewPage {
     const { checkedOut } = checkout;
     const bootstrap = `<script>window.__reviewServer = ${JSON.stringify({
       token: this.token,
+      client: this.clientNow(),
       editableReviewId: reviewId,
       ...(reason === undefined ? {} : { readOnlyReason: reason }),
       ...(checkedOut === undefined ? {} : { checkedOut }),
@@ -1634,21 +1694,30 @@ class ReviewPage {
       : { added: 0, removed: 0 };
   }
 
+  /** a save to disk. `baseSha` hashes what the page was editing, and `base`
+      is that text: a file changed on disk since is merged with, and only
+      where both changed the same lines is it a clash, for the reader to
+      settle with the file as it is now. `merged` is what was written, where
+      that isn't what was sent */
   save(
     path: string,
     content: string,
     baseSha: string,
     reviewBaseSha: string,
-  ): { sha: string; added: number; removed: number } {
+    base?: string,
+  ): { sha: string; added: number; removed: number; merged?: string } | Clash {
     const target = this.resolveInRepo(path);
-    if (sha256(ReviewStore.read(target)) !== baseSha) {
-      throw Object.assign(
-        new Error(`${path} changed on disk since this review was built`),
-        { conflict: true },
-      );
+    const current = ReviewStore.read(target);
+    let text = content;
+    if (sha256(current) !== baseSha) {
+      const merged = base === undefined ? undefined : mergeTexts(base, current, content);
+      if (merged === undefined) {
+        return { clash: { current, sha: sha256(current) } };
+      }
+      text = merged;
     }
-    writeFileSync(target, content, "utf8");
-    return { sha: sha256(content), ...this.lineCounts(path, reviewBaseSha) };
+    writeFileSync(target, text, "utf8");
+    return { sha: sha256(text), ...this.lineCounts(path, reviewBaseSha), ...(text === content ? {} : { merged: text }) };
   }
 
   /** what the page needs to notice that a file changed under it: just the
@@ -1755,6 +1824,17 @@ const handleGet = (
       "Content-Length": body.length,
     });
     response.end(body);
+    return;
+  }
+  // the token, for a page left open across a restart of this server: it
+  // takes the new one and goes on. No weaker than GET /, which carries it -
+  // another site's page can send requests here but read no answer
+  if (path === "/token") {
+    respondJson(response, 200, { token: reviewPage.token });
+    return;
+  }
+  if (path === "/shell") {
+    respondJson(response, 200, reviewPage.shellNow());
     return;
   }
   if (path === "/stack") {
@@ -1866,12 +1946,17 @@ const handlePost = (
         body.content as string,
         body.sha as string,
         store.baseSha,
+        typeof body.base === "string" ? body.base : undefined,
       );
-      console.log(`  saved ${body.path as string}`);
+      if ("clash" in result) {
+        console.log(`  ${body.path as string} clashes with a change made on disk since the page had it - asking the reader`);
+        respondJson(response, 409, result);
+        return;
+      }
+      console.log(`  saved ${body.path as string}${result.merged === undefined ? "" : " (merged with a change made on disk since)"}`);
       respondJson(response, 200, result);
     } catch (error) {
-      const failed = error as Error & { conflict?: boolean };
-      respondJson(response, failed.conflict === true ? 409 : 400, { error: failed.message });
+      respondJson(response, 400, { error: (error as Error).message });
     }
     return;
   }
@@ -1885,26 +1970,34 @@ const handlePost = (
     }
   };
   if (path === "/held/save") {
-    refusedOr(() =>
-      reviewPage.saveHeld(store, body as { commit?: string; row?: string; path: string; content: string; sha: string }),
-    );
+    try {
+      const saved = reviewPage.saveHeld(store, body as { commit?: string; row?: string; path: string; content: string; sha: string; base?: string });
+      // both changed the same lines: the reader picks, from the file as it is
+      respondJson(response, "clash" in saved ? 409 : 200, saved);
+    } catch (error) {
+      const failed = error as Error & { refused?: boolean };
+      respondJson(response, failed.refused === true ? 409 : 500, { error: failed.message });
+    }
     return;
   }
   if (path === "/held/sides") {
-    refusedOr(() => reviewPage.heldSides(String(body.branch ?? ""), (body.paths as string[]) ?? []));
+    refusedOr(() =>
+      reviewPage.heldSides(String(body.branch ?? ""), typeof body.anchor === "string" ? body.anchor : undefined, (body.paths as string[]) ?? []),
+    );
     return;
   }
   if (path === "/held/commit") {
     refusedOr(() =>
       reviewPage.commitHeld(
         String(body.branch ?? ""),
+        typeof body.anchor === "string" ? body.anchor : undefined,
         body.mode === "amend" ? { mode: "amend" } : { mode: "new", message: String(body.message ?? "") },
       ),
     );
     return;
   }
   if (path === "/held/discard") {
-    refusedOr(() => reviewPage.discardHeld(String(body.branch ?? "")));
+    refusedOr(() => reviewPage.discardHeld(String(body.branch ?? ""), typeof body.anchor === "string" ? body.anchor : undefined));
     return;
   }
   if (path === "/restack") {
@@ -1955,6 +2048,10 @@ const handlePost = (
     // snapshot's (repoSnapshots.ts), worked out off this thread
     answerLater(response, async () => {
       const snapshot = await reviewPage.snapshots.fresh(store.id);
+      // edits left on a commit rewritten outside the page follow it
+      if (snapshot.holds.some((held) => held.stranded?.rewrittenAs !== undefined && held.stranded.clash.length === 0)) {
+        reviewPage.carryStranded();
+      }
       reviewPage.maybeRebuild(store, snapshot);
       reviewPage.maybeRebuildStack(snapshot);
       const at = snapshot.stores[store.id];
@@ -1988,7 +2085,7 @@ const handlePost = (
         scope: at?.scope ?? null,
         // the commit bar's stops: the branch's commits, staged, working
         stops: at?.stops ?? null,
-        // every PR's held edits, and the PRs a commit or amend left behind
+        // every PR's kept edits, and the PRs a commit or amend left behind
         holds: snapshot.holds,
         // which branch is checked out, and so which review edits it
         checkout: snapshot.checkout,
@@ -1998,6 +2095,8 @@ const handlePost = (
         pushes: snapshot.pushes,
         // the reviews the page carries now - a PR joining the stack adds one
         stack: reviewPage.stackNow(),
+        // which page code is served now: an open page with older code takes it in
+        client: reviewPage.clientNow(),
         stale: snapshot.stale,
       });
     });
@@ -2169,8 +2268,8 @@ const server = createServer((request, response) => {
   readBody(request).then((raw) => {
     if (request.headers["x-review-token"] !== reviewPage.token) {
       // a page left open across a restart of this server holds a token that no
-      // longer exists; it needs to reload, not retry
-      respondJson(response, 403, { error: "stale token - reload the page" });
+      // longer exists: it fetches the new one (GET /token) and tries again
+      respondJson(response, 403, { error: "stale token", staleToken: true });
       return;
     }
     let body: Record<string, unknown>;

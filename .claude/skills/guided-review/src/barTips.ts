@@ -5,7 +5,7 @@
 
 import { holds, shell, stats, stops } from "./payload.ts";
 import { forgeTitle, prHeading } from "./prName.ts";
-import { type ReviewCommit, type ShellReview, heldKey, isHeldKey, sideKey } from "./ReviewPayload.ts";
+import { type ReviewCommit, type ShellReview, heldOfKey, isHeldKey, sideKey } from "./ReviewPayload.ts";
 
 const count = (n: number, word: string): string => `${n} ${word}${n === 1 ? "" : "s"}`;
 
@@ -53,7 +53,7 @@ const stopLines = (key: string, paths: string[]): string | undefined => {
 /** a commit of the bar - or a stop of a served bar, or the held edits */
 export const commitTip = (commit: ReviewCommit): string => {
   if (isHeldKey(commit.sha)) {
-    const held = holds.find((entry) => heldKey(entry.branch) === commit.sha);
+    const held = heldOfKey(holds, commit.sha);
     const paths = held?.files.map((file) => file.path) ?? [];
     return [
       `edits held after ${held?.short ?? "?"}, not committed`,

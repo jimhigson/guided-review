@@ -2963,3 +2963,7 @@ ul > li.tree-file.is-ticked.is-changed { opacity: 1; border-color: var(--accent)
   border-radius: 999px;
   white-space: nowrap;
 }
+
+/* a button whose work is under way: disabled, with a spinner before its label */
+button.busy-button.is-busy { cursor: progress; }
+.busy-spinner { margin-right: 0.35em; }

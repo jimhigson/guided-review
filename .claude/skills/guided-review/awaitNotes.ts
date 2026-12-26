@@ -29,6 +29,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
 import { readShell, reviewOfNotes } from "./editPlace.ts";
+import { parseHeldKey } from "./src/ReviewPayload.ts";
 import { requireInstalled } from "./installed.ts";
 
 type NoteMessage = { from?: string; text?: string; commit?: string };
@@ -92,6 +93,12 @@ const flatten = (notes: Notes): Map<string, string> => {
 
 /** what the reviewer was reading when they last spoke on a thread - a
     commit, or held edits - where the PR read whole says nothing */
+/** a held key as a reader would say it: the PR, and the commit edited at */
+const heldPlace = (key: string): string => {
+  const named = parseHeldKey(key);
+  return named?.anchor === undefined ? (named?.branch ?? key) : `${named.branch} at ${named.anchor.slice(0, 9)}`;
+};
+
 const readingAt = (notes: Notes, where: string): string => {
   const colon = where.lastIndexOf(":");
   const note = notes[where.slice(0, colon)]?.find((candidate) => candidate.line === Number(where.slice(colon + 1)));
@@ -100,7 +107,7 @@ const readingAt = (notes: Notes, where: string): string => {
     .find((message) => message.from !== "agent")?.commit;
   return (
     commit === undefined ? ""
-    : commit.startsWith("held:") ? ` (reading the edits held on ${commit.slice("held:".length)})`
+    : commit.startsWith("held:") ? ` (reading the review edits on ${heldPlace(commit)})`
     : ` (reading ${commit.length > 12 ? commit.slice(0, 9) : commit})`
   );
 };
@@ -125,7 +132,10 @@ const toEdit = (notes: Notes, where: string, html: string | undefined): string =
     return "it was written reading what is staged, which isn't edited - edit the files as they are on disk";
   }
   if (reading?.startsWith("held:") === true) {
-    return `git checkout --detach refs/guided-review/hold/${reading.slice("held:".length)}`;
+    const named = parseHeldKey(reading);
+    return named?.anchor === undefined ?
+        `git checkout --detach refs/guided-review/hold/${named?.branch ?? ""}`
+      : `git checkout --detach refs/guided-review/edits/${named.branch}/${named.anchor}`;
   }
   if (reading !== undefined && reading !== "working" && reading !== "uncommitted") {
     return `git checkout --detach ${reading}`;

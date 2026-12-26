@@ -7,7 +7,7 @@
    so is everything with no server behind the page. */
 
 import { activeReview, activeReviewIsEditable, holds, server } from "./payload.ts";
-import { isHeldKey, stagedRef, uncommittedRef, workingRef } from "./ReviewPayload.ts";
+import { heldOfKey, isHeldKey, stagedRef, uncommittedRef, workingRef } from "./ReviewPayload.ts";
 
 export type SaveTarget =
   | { kind: "disk" }
@@ -33,9 +33,8 @@ export const saveTargetOf = (commit: string | undefined): SaveTarget | undefined
     return undefined;
   }
   if (commit !== undefined && isHeldKey(commit)) {
-    const branch = commit.slice("held:".length);
-    const held = holds.find((entry) => entry.branch === branch);
-    return held === undefined ? undefined : { kind: "held", commit: held.anchor, row: "held", branch };
+    const held = heldOfKey(holds, commit);
+    return held === undefined ? undefined : { kind: "held", commit: held.anchor, row: "held", branch: held.branch };
   }
   if (commit !== undefined) {
     return { kind: "held", commit, row: "commit" };

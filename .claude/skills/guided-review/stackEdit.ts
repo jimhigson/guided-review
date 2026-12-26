@@ -12,9 +12,15 @@
  * the reader asks for it. What is pending is kept as refs, so it outlives the
  * server and any tool can see it:
  *
- *   refs/guided-review/hold/<branch>          the PR's held edits: a commit
- *                                             whose parent is the commit they
- *                                             were made against (the anchor)
+ *   refs/guided-review/edits/<branch>/<anchor>  edits to the PR made reading
+ *                                             one of its commits (the anchor):
+ *                                             a commit whose parent is that
+ *                                             one. A PR has as many as it was
+ *                                             edited at commits - a save never
+ *                                             waits on edits kept elsewhere
+ *   refs/guided-review/hold/<branch>          the one set an older server kept
+ *                                             per PR - read as edits like any
+ *                                             other, and left as it is
  *   refs/guided-review/restack-from/<branch>  the PR's head before a commit
  *                                             or amend moved it - the PRs
  *                                             above still sit on this, until
@@ -34,12 +40,15 @@
 
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const namespace = "refs/guided-review";
-export const holdRef = (branch: string): string => `${namespace}/hold/${branch}`;
+/** where a PR's edits made at one of its commits are kept */
+export const holdRef = (branch: string, anchor: string): string => `${namespace}/edits/${branch}/${anchor}`;
+/** where a server from before edits were kept per commit kept a PR's one set */
+const legacyHoldRef = (branch: string): string => `${namespace}/hold/${branch}`;
 export const restackFromRef = (branch: string): string => `${namespace}/restack-from/${branch}`;
 export const resolvedRef = (commit: string, onto: string): string => `${namespace}/resolved/${commit}/${onto}`;
 const backupRef = (name: string, when: string): string => `${namespace}/backup/${name}/${when}`;
@@ -186,25 +195,68 @@ export class EditRefused extends Error {
   refused = true;
 }
 
-/** a PR's held edits: the commit holding them, and the commit they were made
-    against */
-export type Held = { commit: string; anchor: string };
+/** edits kept for a PR: the commit holding them, the commit they were made
+    against, and the ref they are kept under */
+export type Held = { commit: string; anchor: string; ref: string };
 
-export const heldOn = (repo: string, branch: string): Held | undefined => {
-  const commit = refValue(repo, holdRef(branch));
-  if (commit === undefined) {
-    return undefined;
-  }
-  const [anchor = ""] = parentsOf(repo, commit);
-  return { commit, anchor };
+/** every set of edits kept for a PR, one per commit they were made at */
+export const holdsOn = (repo: string, branch: string): Held[] => {
+  const prefix = `${namespace}/edits/${branch}/`;
+  const legacy = legacyHoldRef(branch);
+  return run(repo, ["for-each-ref", "--format=%(refname) %(objectname)", prefix, legacy])
+    .stdout.split("\n")
+    .filter((line) => line !== "")
+    .flatMap((line) => {
+      const [ref = "", commit = ""] = line.split(" ");
+      // a branch named <branch>/<more> keeps its own under the same prefix
+      if (ref !== legacy && !/^[0-9a-f]{40}$/.test(ref.slice(prefix.length))) {
+        return [];
+      }
+      const [anchor = ""] = parentsOf(repo, commit);
+      return [{ commit, anchor, ref }];
+    });
 };
 
+/** the edits kept for a PR at one of its commits, if any */
+export const holdAt = (repo: string, branch: string, anchor: string): Held | undefined =>
+  holdsOn(repo, branch).find((held) => held.anchor === anchor);
+
+/** whether a commit is still part of a branch */
+export const onBranch = (repo: string, commit: string, branch: string): boolean =>
+  run(repo, ["merge-base", "--is-ancestor", commit, `refs/heads/${branch}`]).status === 0;
+
 /**
- * a save, into the PR's holding space. `anchor` is the commit the file was
- * being read at; held edits made against another commit of the PR refuse it,
- * one holding space at a time. `expected` hashes the content the page was
- * editing, so a save from a stale page is refused rather than written over
- * what is held
+ * a file's three versions merged: what the editor started from (`base`),
+ * what is there now (`theirs`), and what the reader typed (`mine`) - the text,
+ * or undefined where both changed the same lines
+ */
+export const mergeTexts = (base: string, theirs: string, mine: string): string | undefined => {
+  const scratch = mkdtempSync(join(tmpdir(), "guided-review-merge-"));
+  try {
+    const file = (name: string, text: string): string => {
+      const at = join(scratch, name);
+      writeFileSync(at, text);
+      return at;
+    };
+    const merged = run(scratch, ["merge-file", "-p", file("mine", mine), file("base", base), file("theirs", theirs)]);
+    return merged.status === 0 ? merged.stdout : undefined;
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+};
+
+/** a save that found the file changed under it, on the same lines as the
+    reader's edit: what it is now, for the reader to choose between */
+export type Clash = { clash: { current: string; sha: string } };
+
+/**
+ * a save, into the PR's edits at `anchor` - the commit the file was being
+ * read at - made the first time something is saved there. Edits kept at
+ * other commits of the PR don't come into it. `expected` hashes what the
+ * page was editing: where the file changed since, the reader's edit is
+ * merged with that change (from `base`, the text the editor started from),
+ * and only where both changed the same lines is it a Clash for the reader
+ * to settle. `merged` is the text saved, where it isn't what was sent
  */
 export const saveToHold = (
   repo: string,
@@ -213,38 +265,45 @@ export const saveToHold = (
   path: string,
   content: string,
   expected: string,
-): { sha: string; counts: [number, number]; held: boolean } => {
-  const held = heldOn(repo, branch);
-  if (held !== undefined && held.anchor !== anchor) {
-    throw new EditRefused(
-      `edits are already held after ${held.anchor.slice(0, 9)} on ${branch} - commit or amend them first`,
-    );
-  }
+  base?: string,
+): { sha: string; counts: [number, number]; held: boolean; merged?: string } | Clash => {
+  const held = holdAt(repo, branch, anchor);
   const from = held?.commit ?? anchor;
-  if (sha256(fileAt(repo, from, path)) !== expected) {
-    throw new EditRefused(`${path} isn't what this page was editing - it changed since; reload to see it`);
+  const current = fileAt(repo, from, path);
+  let text = content;
+  if (sha256(current) !== expected) {
+    const merged = base === undefined ? undefined : mergeTexts(base, current, content);
+    if (merged === undefined) {
+      return { clash: { current, sha: sha256(current) } };
+    }
+    text = merged;
   }
   if (held !== undefined && Date.now() - Number(git(repo, ["log", "-1", "--format=%ct", held.commit]).trim()) * 1_000 > backupEveryMs) {
     git(repo, ["update-ref", backupRef(`hold/${branch}`, stamp()), held.commit]);
   }
-  const tree = treeWith(repo, from, path, content);
-  // edited back to what the commit has: nothing is held any more
+  const tree = treeWith(repo, from, path, text);
+  // edited back to what the commit has: nothing is kept any more
   const next =
     tree === treeOf(repo, anchor) ? undefined : (
       commitTree(repo, tree, [anchor], reviewEditsMessage(branch))
     );
-  swapRef(repo, holdRef(branch), next, held?.commit);
-  return { sha: sha256(content), counts: countsBetween(repo, anchor, next ?? anchor, path), held: next !== undefined };
+  swapRef(repo, held?.ref ?? holdRef(branch, anchor), next, held?.commit);
+  return {
+    sha: sha256(text),
+    counts: countsBetween(repo, anchor, next ?? anchor, path),
+    held: next !== undefined,
+    ...(text === content ? {} : { merged: text }),
+  };
 };
 
-/** throws the held edits away - backed up first, in case */
-export const discardHold = (repo: string, branch: string): void => {
-  const held = heldOn(repo, branch);
+/** throws the PR's edits at `anchor` away - backed up first, in case */
+export const discardHold = (repo: string, branch: string, anchor: string): void => {
+  const held = holdAt(repo, branch, anchor);
   if (held === undefined) {
     return;
   }
   git(repo, ["update-ref", backupRef(`hold/${branch}`, stamp()), held.commit]);
-  swapRef(repo, holdRef(branch), undefined, held.commit);
+  swapRef(repo, held.ref, undefined, held.commit);
 };
 
 /** the review edits commit's message - its subject is its name */
@@ -260,30 +319,67 @@ const treeOfFiles = (repo: string): string => {
   const env = { GIT_INDEX_FILE: join(scratch, "index") };
   try {
     git(repo, ["read-tree", "HEAD"], { env });
-    git(repo, ["add", "-A", "."], { env });
+    // files git tracks, changed or deleted - never an untracked one, which is
+    // a tool's leftovers (a cache, a temp file) far more often than an edit
+    git(repo, ["add", "-u", "."], { env });
+    // and new files the checkout's own index has, added with `git add` (or
+    // `git mv`: no rename detection, so the new path is an addition)
+    const added = git(repo, ["diff", "--cached", "--no-renames", "--name-only", "--diff-filter=A", "-z", "HEAD"]).split("\0").filter((path) => path !== "");
+    if (added.length > 0) {
+      git(repo, ["add", "--", ...added], { env });
+    }
+    // and an untracked file that is a tracked one moved - a plain `mv` - by
+    // what git makes of it as a rename
+    const deleted = git(repo, ["diff", "--cached", "--no-renames", "--name-only", "--diff-filter=D", "-z", "HEAD"], { env }).split("\0").filter((path) => path !== "");
+    const untracked = git(repo, ["ls-files", "--others", "--exclude-standard", "-z"]).split("\0").filter((path) => path !== "");
+    if (deleted.length > 0 && untracked.length > 0) {
+      const trial = { GIT_INDEX_FILE: join(scratch, "trial") };
+      copyFileSync(env.GIT_INDEX_FILE, trial.GIT_INDEX_FILE);
+      git(repo, ["add", "--", ...untracked], { env: trial });
+      const fields = git(repo, ["diff", "--cached", "-M", "--name-status", "-z", "HEAD"], { env: trial }).split("\0");
+      const renamedTo: string[] = [];
+      for (let at = 0; at < fields.length; ) {
+        const status = fields[at] ?? "";
+        if (status.startsWith("R") || status.startsWith("C")) {
+          renamedTo.push(fields[at + 2] ?? "");
+          at += 3;
+        } else {
+          at += status === "" ? 1 : 2;
+        }
+      }
+      const mine = renamedTo.filter((path) => path !== "" && untracked.includes(path));
+      if (mine.length > 0) {
+        git(repo, ["add", "--", ...mine], { env });
+      }
+    }
     return git(repo, ["write-tree"], { env }).trim();
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
 };
 
-/** whether the checkout's files differ from its HEAD at all */
+/** whether the checkout's tracked files differ from its HEAD - untracked
+    ones are never taken into review edits, so they don't count */
 export const checkoutChanged = (repo: string): boolean =>
-  git(repo, ["status", "--porcelain", "--untracked-files=all"]).trim() !== "";
+  git(repo, ["status", "--porcelain", "--untracked-files=no"]).trim() !== "";
 
 /**
  * the checkout's changes, folded into the PR's review edits: the checkout is
  * detached at them (or at `anchor`, before there are any), and whatever its
- * files now say becomes the review edits commit, HEAD moving with it. Its
+ * tracked files now say (and any new file `git add`ed, or a tracked one
+ * moved - never any other untracked file) becomes the review edits commit,
+ * HEAD moving with it. Its
  * files aren't touched - a write that lands while this runs is still a
  * change afterwards, and folded next time. Edited back to what `anchor` has,
  * there are no review edits any more, and HEAD is `anchor` again
  */
 export const foldIntoHold = (repo: string, branch: string, anchor: string): { folded: string[] } => {
   const head = git(repo, ["rev-parse", "HEAD"]).trim();
-  const held = heldOn(repo, branch);
-  if (head !== (held?.commit ?? anchor) || held !== undefined && held.anchor !== anchor) {
-    throw new EditRefused(`the checkout isn't on the review edits of ${branch}`);
+  const held = holdAt(repo, branch, anchor);
+  if (head !== (held?.commit ?? anchor)) {
+    // the caller checked; the checkout moved since. Nothing is lost - its
+    // files are still changed, and taken in once it is back on them
+    throw new Error(`the checkout moved off ${branch}'s edits at ${anchor.slice(0, 9)} before they were taken in`);
   }
   const tree = treeOfFiles(repo);
   if (tree === treeOf(repo, head)) {
@@ -294,7 +390,7 @@ export const foldIntoHold = (repo: string, branch: string, anchor: string): { fo
     git(repo, ["update-ref", backupRef(`hold/${branch}`, stamp()), held.commit]);
   }
   const next = tree === treeOf(repo, anchor) ? undefined : commitTree(repo, tree, [anchor], reviewEditsMessage(branch));
-  swapRef(repo, holdRef(branch), next, held?.commit);
+  swapRef(repo, held?.ref ?? holdRef(branch, anchor), next, held?.commit);
   git(repo, ["update-ref", "--no-deref", "HEAD", next ?? anchor, head]);
   // the index to the new HEAD, its stat info refreshed - the files are
   // already what it holds
@@ -382,28 +478,38 @@ const replayAll = (
 };
 
 /**
- * the PR's held edits made into a commit: a new one, inserted after the
- * commit they were made against, or amended into that commit. The PR's
- * later commits are replayed on top
+ * the PR's edits at `anchor` made into a commit: a new one, inserted after
+ * that commit, or amended into it. The PR's later commits are replayed on
+ * top. Only edits whose commit is still part of the PR can be: the page
+ * offers nothing else, so a refusal here means something moved under it
  */
 export const planCommitHold = (
   repo: string,
   branch: string,
+  anchor: string,
   how: { mode: "new"; message: string } | { mode: "amend" },
 ): Plan => {
-  const held = heldOn(repo, branch);
+  const held = holdAt(repo, branch, anchor);
   const tip = refValue(repo, `refs/heads/${branch}`);
-  if (held === undefined || tip === undefined) {
-    return { moves: [], replaced: new Map(), refused: held === undefined ? `nothing is held on ${branch}` : `${branch} is not a branch here` };
+  const short = anchor.slice(0, 7);
+  if (held === undefined) {
+    return { moves: [], replaced: new Map(), refused: `There are no edits on ${short} any more - they were committed or discarded already. Reload to see where things are.` };
+  }
+  if (tip === undefined) {
+    return { moves: [], replaced: new Map(), refused: `There is no branch ${branch} in this checkout any more, so there's nothing to commit the edits to.` };
   }
   if (run(repo, ["merge-base", "--is-ancestor", held.anchor, tip]).status !== 0) {
-    return { moves: [], replaced: new Map(), refused: `the commit the edits were made against is no longer on ${branch}` };
+    return {
+      moves: [],
+      replaced: new Map(),
+      refused: `The edits were made on ${short} "${subjectOf(repo, held.anchor)}", which isn't part of ${branch} any more - it was rewritten or dropped since. Reload to see them against what it is now.`,
+    };
   }
   const replaced = new Map<string, string>();
   let made: string;
   if (how.mode === "new") {
     if (how.message.trim() === "") {
-      return { moves: [], replaced, refused: "a new commit needs a message" };
+      return { moves: [], replaced, refused: "Type a message for the new commit first." };
     }
     made = commitTree(repo, treeOf(repo, held.commit), [held.anchor], `${how.message.trim()}\n`, datesOf(repo, held.commit));
   } else {
@@ -540,14 +646,14 @@ export const applyPlan = (repo: string, plan: Plan, also: string[] = []): void =
   }
 };
 
-/** what committing the held edits settles: the hold itself, and - where PRs
-    sit above this one - where they were based, unless an earlier move
-    already recorded it (they sit on the oldest head, not the latest) */
-export const commitHoldRefs = (repo: string, branch: string, plan: Plan, hasAbove: boolean): string[] => {
-  const held = heldOn(repo, branch);
+/** what committing a PR's edits at `anchor` settles: those edits, and -
+    where PRs sit above this one - where they were based, unless an earlier
+    move already recorded it (they sit on the oldest head, not the latest) */
+export const commitHoldRefs = (repo: string, branch: string, anchor: string, plan: Plan, hasAbove: boolean): string[] => {
+  const held = holdAt(repo, branch, anchor);
   const [move] = plan.moves;
   return [
-    ...(held === undefined ? [] : [`delete ${holdRef(branch)} ${held.commit}`]),
+    ...(held === undefined ? [] : [`delete ${held.ref} ${held.commit}`]),
     ...(hasAbove && move !== undefined && refValue(repo, restackFromRef(branch)) === undefined ?
       [`create ${restackFromRef(branch)} ${move.from}`]
     : []),
@@ -573,6 +679,124 @@ const resolutionsUsed = (repo: string, plan: Plan): string[] =>
       const commit = name.split("/").at(-2) ?? "";
       return plan.replaced.has(commit) ? [`delete ${name} ${value}`] : [];
     });
+
+/** what carrying edits onto a new version of their commit comes to: the
+    edits remade on it, nothing left to keep (the new version already has
+    them), or the files where they and the change to the commit both edit
+    the same lines */
+export type Carried = { commit: string } | { absorbed: true } | { clash: string[] };
+
+/** edits kept at one version of a commit, carried onto another (`onto`) -
+    a three-way merge, in memory, of the edits onto it */
+export const carryHold = (repo: string, held: Held, onto: string): Carried => {
+  const merged = run(repo, ["merge-tree", "--write-tree", "--name-only", `--merge-base=${held.anchor}`, onto, held.commit]);
+  const [tree = "", ...rest] = merged.stdout.split("\n");
+  if (merged.status === 1) {
+    const end = rest.indexOf("");
+    return { clash: (end === -1 ? rest : rest.slice(0, end)).filter((line) => line !== "") };
+  }
+  if (merged.status !== 0) {
+    throw new Error(`git merge-tree failed carrying edits onto ${onto.slice(0, 9)}: ${merged.stderr.trim()}`);
+  }
+  if (tree === treeOf(repo, onto)) {
+    return { absorbed: true };
+  }
+  const { env, message } = authorOf(repo, held.commit);
+  return { commit: commitTree(repo, tree, [onto], message, env) };
+};
+
+/**
+ * the ref changes that carry every PR's kept edits onto what their commits
+ * were remade as (`replaced`, old to new), for a move to apply with its own.
+ * Edits whose new version already has them go (backed up); edits that clash
+ * with how their commit changed stay where they are, shown against the old
+ * version, never in the way of a save. `skip` is a ref the move settles
+ * itself - the edits being committed
+ */
+export const carryRefs = (repo: string, layers: string[], replaced: Map<string, string>, skip?: string): string[] => {
+  const when = stamp();
+  return layers.flatMap((branch) =>
+    holdsOn(repo, branch).flatMap((held) => {
+      const onto = replaced.get(held.anchor);
+      if (onto === undefined || held.ref === skip || holdAt(repo, branch, onto) !== undefined) {
+        return [];
+      }
+      const carried = carryHold(repo, held, onto);
+      if ("clash" in carried) {
+        return [];
+      }
+      return [
+        `create ${backupRef(`hold/${branch}`, `${when}-${held.anchor.slice(0, 9)}`)} ${held.commit}`,
+        `delete ${held.ref} ${held.commit}`,
+        ...("commit" in carried ? [`create ${holdRef(branch, onto)} ${carried.commit}`] : []),
+      ];
+    }),
+  );
+};
+
+/** the commit on a branch that a commit no longer on it was rewritten as -
+    an amend or a rebase anywhere keeps a commit's author, its date and its
+    subject - where exactly one has them */
+export const rewrittenAs = (repo: string, commit: string, branch: string): string | undefined => {
+  const format = "%H%x00%an%x00%ae%x00%ad%x00%s";
+  const [, ...who] = git(repo, ["log", "-1", "--date=raw", `--format=${format}`, commit]).trim().split("\u0000");
+  const matches = run(repo, ["log", "-n", "500", "--date=raw", `--format=${format}`, `refs/heads/${branch}`])
+    .stdout.split("\n")
+    .filter((line) => line !== "")
+    .map((line) => line.split("\u0000"))
+    .filter(([sha, ...rest]) => sha !== commit && rest.join("\u0000") === who.join("\u0000"));
+  return matches.length === 1 ? matches[0]?.[0] : undefined;
+};
+
+/** a PR's kept edits whose commit is no longer part of it - rewritten or
+    dropped since they were made - with what it became, where that is known,
+    and the files they clash with it in */
+export type StrandedHold = Held & { branch: string; rewrittenAs?: string; clash: string[] };
+
+/**
+ * edits stranded by a commit rewritten anywhere - by an agent, in a
+ * terminal - carried onto what it became, where they go onto it cleanly:
+ * one ref transaction per PR, the old edits backed up. What can't be carried
+ * stays, and is returned, for the page to show against the old version
+ */
+export const carryStranded = (repo: string, layers: string[]): { carried: string[]; stranded: StrandedHold[] } => {
+  const carried: string[] = [];
+  const stranded: StrandedHold[] = [];
+  for (const branch of layers) {
+    if (refValue(repo, `refs/heads/${branch}`) === undefined) {
+      continue;
+    }
+    const replaced = new Map<string, string>();
+    const left: Held[] = [];
+    for (const held of holdsOn(repo, branch)) {
+      if (onBranch(repo, held.anchor, branch)) {
+        continue;
+      }
+      const onto = rewrittenAs(repo, held.anchor, branch);
+      if (onto === undefined) {
+        stranded.push({ ...held, branch, clash: [] });
+        continue;
+      }
+      replaced.set(held.anchor, onto);
+      left.push(held);
+    }
+    const commands = carryRefs(repo, [branch], replaced);
+    if (commands.length > 0) {
+      const moved = run(repo, ["update-ref", "--stdin"], { input: ["start", ...commands, "commit", ""].join("\n") });
+      if (moved.status === 0) {
+        carried.push(branch);
+      }
+    }
+    for (const held of left) {
+      if (refValue(repo, held.ref) === held.commit) {
+        const onto = replaced.get(held.anchor) ?? "";
+        const result = carryHold(repo, held, onto);
+        stranded.push({ ...held, branch, rewrittenAs: onto, clash: "clash" in result ? result.clash : [] });
+      }
+    }
+  }
+  return { carried, stranded };
+};
 
 /** a conflict set up to be resolved in a scratch worktree: the new parent
     checked out, the commit's change merged into it, and each file that

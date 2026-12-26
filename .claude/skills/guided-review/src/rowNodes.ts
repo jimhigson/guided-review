@@ -34,6 +34,29 @@ export const unregisterRow = (id: string, node: HTMLElement): void => {
   observer?.unobserve(node);
 };
 
+/** the row at the top of the screen, just under the header, and how far
+    down the screen its top is - where the reader is, to come back to */
+export const rowAtTop = (): { id: string; top: number } | undefined => {
+  const header = document.querySelector("header")?.getBoundingClientRect().bottom ?? 0;
+  let best: { id: string; top: number } | undefined;
+  for (const [id, node] of rowNodes) {
+    const box = node.getBoundingClientRect();
+    if (box.height === 0 || box.bottom <= header) {
+      continue;
+    }
+    if (best === undefined || box.top < best.top) {
+      best = { id, top: box.top };
+    }
+  }
+  return best;
+};
+
+/** a row's top on screen, while it is drawn */
+export const rowTopOf = (id: string): number | undefined => {
+  const node = rowNodes.get(id);
+  return node === undefined || !node.isConnected ? undefined : node.getBoundingClientRect().top;
+};
+
 export const scrollToRow = (id: string): void => {
   rowNodes.get(id)?.scrollIntoView({ block: "start", behavior: "smooth" });
 };

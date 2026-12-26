@@ -97,9 +97,9 @@ export const saveNotes = async (): Promise<void> => {
   // silence here would be the worst kind: the note looks written and isn't
   if (response?.ok !== true) {
     toast(
-      response?.status === 403 ?
-        "note not saved — this page is older than the server. Reload it"
-      : "note not saved — the review server isn't answering",
+      response === undefined ?
+        "The note isn't saved yet - the review server isn't answering. It's kept here and saved once the server's back."
+      : `The note isn't saved yet - the review server answered ${response.status}. It's kept here and saved with your next note.`,
       "warn",
     );
   }

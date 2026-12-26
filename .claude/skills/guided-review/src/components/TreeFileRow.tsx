@@ -41,12 +41,15 @@ export type TreeFileRowProps = {
     scrolls the reading order to it - shared by every contents view. Once
     ticked it shrinks to a pill of just the tick and name, which the list
     flows inline with its ticked neighbours to save vertical space - named
-    by as much of its path as tells it apart from the rest of the list */
+    by as much of its path as tells it apart from the rest of the list. One
+    that changed since it was read is half read, and a whole row again */
 export const TreeFileRow = ({ file, state, notes, showDir, pillDir, item }: TreeFileRowProps) => {
-  const ticked = state.ticked.has(tickKeyOf(file));
+  const read = state.ticked.has(tickKeyOf(file));
   const github = useStore(githubStore);
-  // read, then changed since: still a pill, but one that stands out
-  const changed = useStore(changedSinceRead).has(tickKeyOf(file)) && ticked;
+  // read, then changed since: half read, so a whole row again - only a file
+  // read as it is now shrinks to a pill
+  const changed = useStore(changedSinceRead).has(tickKeyOf(file)) && read;
+  const ticked = read && !changed;
   const label = (
     <>
       {!ticked && (
@@ -73,7 +76,7 @@ export const TreeFileRow = ({ file, state, notes, showDir, pillDir, item }: Tree
     >
       <TickBox
         small
-        state={ticked ? (changed ? "half" : "ticked") : "unticked"}
+        state={changed ? "half" : ticked ? "ticked" : "unticked"}
         label={`Read ${file.path}`}
         // in a tree the item is the one tab stop, and ticking isn't selecting
         tabIndex={item === undefined ? undefined : -1}

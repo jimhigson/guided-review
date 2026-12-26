@@ -23,6 +23,8 @@ export type LiveEditor = {
   overwriteDiskWith: (file: FileFromDisk) => void;
   /** unsaved edits - a review switch would lose them, so it asks first */
   isDirty: () => boolean;
+  /** saves whatever is unsaved, now: true once nothing is unsaved */
+  saveNow: () => Promise<boolean>;
   /** the review's base moved: a new before side, and the line counts against
       it - and, where the right side isn't the disk, a new after side too */
   applyBefore: (before: string, counts: [number, number], after?: string, rebuiltSha?: string) => void;

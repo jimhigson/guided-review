@@ -1,5 +1,9 @@
 import { render } from "preact";
 
+// before anything sends a request: a token a server restart made stale is
+// swapped for the new one, and the request sent again
+import "./tokenRefresh.ts";
+
 import { App } from "./components/App.tsx";
 import { followBuild, type ServerBuild } from "./rebuildSync.ts";
 import { reconcileFiles, trackedPaths } from "./fileSync.ts";
@@ -9,11 +13,12 @@ import { followHolds } from "./heldSync.ts";
 import { followUnpushed } from "./pushState.ts";
 import { followRebuildProgress } from "./rebuildProgress.ts";
 import { type CheckoutNow, followCheckout } from "./checkoutSync.ts";
-import { type HeldEdits, type PushState, type RebuildProgress, type ReviewStop } from "./ReviewPayload.ts";
+import { followClient } from "./selfUpdate.ts";
+import { type HeldEdits, type PushState, type RebuildProgress, type ReviewStop, type ShellReview } from "./ReviewPayload.ts";
 import { imageStatsStore, startImageStatsSweep } from "./imageDiff/imageStats.ts";
 import { liveEditors } from "./liveEditors.ts";
 import { followPageTheme } from "./monacoLoader.ts";
-import { fetchNotes, loadNotes, messagesOf, type Note, noteAt, type Notes, notesStore } from "./notes.ts";
+import { fetchNotes, loadNotes, messagesOf, type Note, noteAt, type Notes, notesStore, saveNotes } from "./notes.ts";
 import { githubStore, loadGithub } from "./github.ts";
 import { actionsStore, loadActions, takeActions } from "./actionsStore.ts";
 import { loadingStore, setLoading, switchingStore } from "./loading.ts";
@@ -48,6 +53,7 @@ import {
   takeEntries,
   type TickEntry,
   ticksAreInFlight,
+  tickWritesStarted,
   ticksSignature,
 } from "./ticks.ts";
 import "./page.css";
@@ -57,6 +63,8 @@ import "./page.css";
    diff and in the note's own thread */
 
 type ServerState = {
+  /** which page code the server serves now */
+  client?: string;
   notes: Notes;
   ticked: TickEntry[];
   /** the PR's comments, when this review has a PR and prComments.ts has read it */
@@ -111,6 +119,8 @@ const pollState = async (): Promise<void> => {
   // file-content sync only applies to the review the served checkout can edit
   const paths = activeReviewIsEditable() ? trackedPaths() : [];
   const polledFor = reviewId;
+  // a tick written while this is out makes its answer the file as it was
+  const writesBefore = tickWritesStarted();
   // what the page has of the PR's comments and CI outputs already: they
   // come back only when they are something else - they are big, and seldom
   // change
@@ -130,12 +140,17 @@ const pollState = async (): Promise<void> => {
     // the server can be restarted under an open tab; say so rather than going
     // quietly inert, which looks exactly like "nothing is happening"
     if (missedPolls === 3) {
-      toast("lost the review server — saves and notes won't land. Reload this page", "warn");
+      toast("The review server isn't answering. Edits and notes stay here and are saved as soon as it's back.", "warn");
     }
     return;
   }
   if (missedPolls >= 3) {
-    toast("back in touch with the review server", "done");
+    toast("The review server is back - saving what was waiting.", "done");
+    // what couldn't be saved while it was away goes now
+    void saveNotes();
+    for (const editor of liveEditors.values()) {
+      void editor.saveNow();
+    }
   }
   missedPolls = 0;
 
@@ -149,7 +164,7 @@ const pollState = async (): Promise<void> => {
   // a tick made in another tab on this review; while this one has a write in
   // flight the file is the stale side, so leave it alone
   const incoming = ticksSignature(state.ticked ?? []);
-  if (incoming !== getLastFromServer() && !ticksAreInFlight()) {
+  if (incoming !== getLastFromServer() && !ticksAreInFlight() && tickWritesStarted() === writesBefore) {
     setLastFromServer(incoming);
     adoptTicks.set(takeEntries(state.ticked ?? []));
   }
@@ -185,6 +200,7 @@ const pollState = async (): Promise<void> => {
   await followStops(state.stops);
   await followHolds(state.holds, state.stale);
   followCheckout(state.checkout, state.stack);
+  void followClient(state.client);
   followUnpushed(state.unpushed, state.pushes);
   // with the rows now as the disk has them, every ticked file is checked
   // against what it was ticked of - it may have changed while no page was
@@ -236,7 +252,16 @@ const main = async (): Promise<void> => {
     }
     if (!loaded) {
       switchingStore.set(undefined);
-      toast(`couldn't load that review from the server - is it still running?`, "warn");
+      const review = shell.reviews.find((candidate) => candidate.key === key);
+      // the server's stack, taken in now: a PR it no longer has loses its pill
+      const shellNow = await fetch("/shell").then(async (response) => (response.ok ? ((await response.json()) as { reviews: ShellReview[] }) : undefined)).catch(() => undefined);
+      const name = review === undefined ? key : /^\d+$/.test(review.label) ? `#${review.label}` : review.label;
+      toast(
+        shellNow === undefined ? `Couldn't open ${name}: the review server isn't answering.`
+        : shellNow.reviews.some((candidate) => candidate.reviewId === review?.reviewId) ? `Couldn't open ${name}: the review server had no page for it just now. Try it again in a moment.`
+        : `${name} isn't part of this stack any more, so there's nothing to open.`,
+        "warn",
+      );
       return false;
     }
     selectReview(key);
@@ -252,7 +277,6 @@ const main = async (): Promise<void> => {
     void loadActions();
     const ticks = await loadTicks(fetchedTicks);
     setCurrentTicks(ticks);
-    setLastFromServer(ticksSignature(ticks));
     mountApp(root, ticks);
     switchingStore.set(undefined);
     // the stack bar, remounted with it, asks for the stack's summary
@@ -261,11 +285,11 @@ const main = async (): Promise<void> => {
   };
 
   const switchTo = async (key: string): Promise<boolean> => {
-    const dirty = [...liveEditors.values()].some((editor) => editor.isDirty());
-    if (
-      dirty &&
-      !window.confirm("This review has unsaved edits, lost on switching. Switch anyway?")
-    ) {
+    // whatever is typed goes first, rather than a question about losing it
+    const saved = await Promise.all([...liveEditors.values()].map((editor) => editor.saveNow()));
+    if (saved.includes(false)) {
+      // the one thing that holds a switch up: typing that would be lost
+      toast("An edit here isn't saved yet (its file says why), so the page stays on this PR to keep it. Switch again once it's saved.", "warn");
       return false;
     }
     return show(key);
@@ -287,7 +311,13 @@ const main = async (): Promise<void> => {
   void loadActions();
   const [initialTicks] = await Promise.all([loadTicks(), loadNotes()]);
   setCurrentTicks(initialTicks);
-  setLastFromServer(ticksSignature(initialTicks));
+  // the first poll in before the first paint: what moved since the build,
+  // and which read files changed since they were read, come with it - drawn
+  // without it, a chapter would show read and then, a moment later, half
+  // read. Not waited on for long: a server slow to answer still gets a page
+  if (server !== undefined) {
+    await Promise.race([pollState(), new Promise((resolve) => setTimeout(resolve, 1_000))]);
+  }
   mountApp(root, initialTicks);
 
   // the %-of-pixels summaries fill in behind the first paint
@@ -300,10 +330,11 @@ const main = async (): Promise<void> => {
   }
 
   if (server !== undefined) {
-    // straight away as well: until the first poll the rows hold the build's
-    // snapshot of each file, not the disk the reader is looking at
-    void pollState();
-    setInterval(pollState, 2_000);
+    // each poll two seconds after the last one is done, never two at once
+    const next = (): void => {
+      setTimeout(() => void pollState().finally(next), 2_000);
+    };
+    next();
   }
 };
 

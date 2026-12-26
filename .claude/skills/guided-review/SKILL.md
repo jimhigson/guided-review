@@ -893,10 +893,14 @@ in the background so the session isn't blocked, and say which port it's on.
 Serving buys three things a file (or a published page) can't have:
 
 - **Editable diffs.** The modified side of each Monaco editor becomes writable
-  and grows Save and Revert. Every save carries the sha256 the page was built
-  from; a file that moved on disk since then is a 409 with "changed on disk —
-  reload", never a silent clobber. Localhost only, token-gated, paths confined
-  to the repo. Revert restores the content the review was built from *in the
+  and grows Save and Revert. A save is never refused for the file having
+  changed since the page had it: it carries the sha256 of what the editor
+  was editing and that text itself (`base`), and a file changed since is
+  merged with (`git merge-file`), the editor taking the merged text in. Only
+  where both changed the same lines does the reader pick (**Keep mine** /
+  **Use theirs**), never a silent clobber. Localhost only, token-gated, paths
+  confined to the repo; a page open across a server restart takes the new
+  token (`GET /token`, `src/tokenRefresh.ts`) and sends the write again. Revert restores the content the review was built from *in the
   editor only*, leaving it dirty — nothing reaches disk without a deliberate
   Save, so a mis-click costs nothing.
 - **Notes that persist.** `alt-N` (or the editor's context menu) opens a note
@@ -1424,9 +1428,31 @@ file being read. So:
 - **Space after typing is typing.** For a moment after a key typed into a
   field, Space ticks nothing, wherever the focus has gone (`justTyped` in
   `App.tsx`) - a safety net under the rule above, not a reason to break it.
-- **Nothing reloads the page but a stack whose PRs changed, or edits held
-  committed** - which PRs a page carries is settled as it loads. A checkout
-  switch, a rebuild and a scope change are all taken in place.
+- **The page never tells the reader to reload, and reloads itself only
+  after committing, amending or restacking from it** - with whatever was
+  typed saved first. A checkout switch (an unsaved edit and all: it saves
+  where its row saves now, merged), a rebuild, a scope change and a stack
+  that gained or lost PRs (`GET /shell`, `takeStackIn` in `checkoutSync.ts`:
+  pills follow, and a PR being read that left stays in view, saying so) are
+  all taken in place. A page whose own code is older than what the server
+  serves now (the skill updated, the page built again; `client`, a hash of
+  its script, in the bootstrap and each poll) takes the new code in itself
+  (`selfUpdate.ts`) - only with the reader away (the tab hidden, or a
+  minute with no key, click, pointer or scroll), no box holding anything
+  half typed, and every editor's edits saved; until then it waits.
+- **A reload comes back where the reader was** (`readingPlace.ts`): as the
+  page goes, its folds, open diffs, file being read and the row at the top
+  of the screen are kept in the tab's sessionStorage, and the first mount of
+  the same review and commit takes them back and scrolls to that row again.
+  A file new since takes its usual starting state, and one read since folds.
+- **An edit is never dropped with its editor.** A row unmounting with an
+  edit not yet saved (a commit switch, a rebuild, a layout change) sends it
+  as it goes and keeps it until it lands (`leftUnsaved` in
+  `createDiffEditor.tsx`); an editor made again for the row starts from it.
+  A save the server didn't answer is tried again every few seconds.
+- **The first paint is right.** The page waits for its first poll (up to a
+  second) before drawing, so a file read and changed since is half read
+  from the start, never shown read and then corrected.
 
 ### How the page loads, and what waits on what
 
@@ -1627,7 +1653,8 @@ diffs stay in `ui-monospace`.
   being read highlighted, suppressed for a second after a click so an explicit
   jump isn't overruled by the rows it travelled past. A ticked file shrinks
   to a pill of its tick and filename, gathered with the other read files at
-  the top of its list. Where another file in the same list (a chapter, or the
+  the top of its list - only while it is read as it is: one changed since it
+  was read is half read, and a whole row again among the unread. Where another file in the same list (a chapter, or the
   whole diff-size list) has the same filename, the pill also shows as many
   of its directories as it takes to tell them apart, nearest the file first:
   `fetching/SKILL.md` beside `guided-review/SKILL.md`
@@ -1650,8 +1677,8 @@ diffs stay in `ui-monospace`.
   reading order shows the same (notes and forge threads alike). A folded
   chapter (or directory) carries them for its files, as does a folded
   chapter in the reading order, a commit's pill and a PR's. One component
-  draws every one (`CommentBubbles`), from one model (`commentCounts.ts`). A ticked file marked changed since ticked keeps its pill,
-  outlined in the accent.
+  draws every one (`CommentBubbles`), from one model (`commentCounts.ts`). A ticked file marked changed since ticked is half read: it loses
+  its pill and is a whole row again, its box half.
 
   **A parent's bubbles are exactly its children's, together. This is a hard
   rule.** A PR's pill holds what its chapters hold. A chapter holds what its
@@ -1853,32 +1880,44 @@ diffs stay in `ui-monospace`.
   try this on.
 - **Editing any PR: review edits.** A save from any row the checkout's disk
   doesn't back - another PR's, or any commit's - goes into that PR's **review
-  edits**: a commit named `review edits`, kept as
-  `refs/guided-review/hold/<branch>`, whose parent is the commit the row reads
-  (the PR's last commit, for a row read whole). Where it can, the save puts
-  the served checkout on them - detached at the commit, or at the review
-  edits once there are any - and writes the file there; it can't while the
-  checkout has uncommitted changes of its own or git is part-way through
-  something, and then the save goes into the ref alone (`stackEdit.ts`'s
-  plumbing - a scratch index, `commit-tree`, `update-ref` with the old
-  value). While the checkout is on a PR's review edits, the server folds
-  every change in it into them once a poll finds its files have stood still
-  (`foldIntoHold`: deletions and renames too, HEAD moved onto the new
-  commit, the files untouched) - which is how an agent's ordinary edits get
-  there. Committing, amending or discarding them checks the PR's branch out
-  again. The checkout on review edits after the PR's last commit is that PR
-  read whole, saving to disk (and so folding in); after an earlier commit it
-  is no PR's, and `editable()` (`repoRead.ts`) says so. They show as a **review edits** stop on the commit bar, right
-  after the commit they were made against, with a row per file diffing that
-  commit against them; the row they were made from shows the held content
-  too, so editing on from there edits what is held (`heldSync.ts`). One place
-  per PR: editing another of its commits is refused, saying where the edits
-  are held. Editing back to what the commit has lets the hold go. Under the
-  commit bar, the **held bar** offers **New commit** (a message, then a commit
-  inserted after that one), **Amend into** that commit, and **Discard** (kept
-  as a backup ref). The stack bar marks a PR with held edits. Each message a
-  reviewer writes records the commit they were reading (`commit`: a sha, or
-  `held:<branch>`; absent for a PR read whole), so an agent acting on a note
+  edits at that commit**: a commit named `review edits`, kept as
+  `refs/guided-review/edits/<branch>/<commit>`, whose parent is the commit the
+  row reads (the PR's last commit, for a row read whole). A PR has as many as
+  it was edited at commits, each its own: editing one commit never waits on,
+  or touches, the edits kept at another. **A save never moves the checkout**
+  - other agents and the reader work in it - and goes straight into the ref
+  (`stackEdit.ts`'s plumbing: a scratch index, `commit-tree`, `update-ref`
+  with the old value). Only a checkout someone put on a PR's review edits
+  (`git checkout --detach refs/guided-review/edits/<branch>/<commit>`, as
+  `awaitNotes.ts` says for a note's place) is written through: the server
+  folds every change to its tracked files into them once a poll finds its
+  files have stood still (`foldIntoHold`: deletions and renames too, a new
+  file only once `git add`ed - an untracked one is a tool's leftovers far
+  more often than an edit - HEAD moved onto the new commit, the files
+  untouched; a tracked file moved with a plain `mv` counts as the rename it
+  is), which is how an agent's ordinary edits get there. A
+  `refs/guided-review/hold/<branch>` from an older server is read as edits
+  like any other. They show as a **review edits** stop on the commit bar, right
+  after the commit they were made at, with a row per file diffing that commit
+  against them; the row they were made from shows the kept content too, so
+  editing on from there edits what is kept (`heldSync.ts`). Editing back to
+  what the commit has lets them go. **When their commit is rewritten** - by
+  the page's own amend or restack, or anywhere else (an agent's `git commit
+  --amend`, a `gh stack rebase`) - they move onto what it became: the page's
+  own moves know (`carryRefs`), and for any other the server finds the
+  commit with the same author, date and subject on the branch
+  (`rewrittenAs`) and merges the edits onto it (`carryStranded`, each poll).
+  Edits already in the new version just go; edits that clash with how it
+  changed stay, as **earlier edits** on the old version, never in the way of
+  a save, for the reader to read and redo or discard. Under the commit bar,
+  the **edits bar** has a row per commit edited at, offering **New commit** (a
+  message, then a commit inserted after that one), **Amend into** that
+  commit, and **Discard** (kept as a backup ref) - each disabled, with a
+  spinner, while it runs, and what is typed but not saved yet saved first,
+  so nothing asks about losing it. The stack bar marks a PR with review
+  edits. Each message a reviewer writes records the commit they were reading
+  (`commit`: a sha, or `held:<commit>:<branch>` - `held:<branch>` from an
+  older page; absent for a PR read whole), so an agent acting on a note
   puts the checkout at the same place (`awaitNotes.ts` says what each note
   was reading, and the `git checkout --detach` that gets there) and edits
   as usual.

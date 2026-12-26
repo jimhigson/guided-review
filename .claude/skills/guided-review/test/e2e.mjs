@@ -119,6 +119,17 @@ const open = async (port, scheme = "dark") => {
 // a page can be reloading when asked - reloading is how it takes some changes in
 const toasts = (page) => page.locator(".toast").allInnerTexts().catch(() => []);
 
+/** the commits holding a PR's review edits - at one of its commits, or at
+    any (space-separated) - or "" where there are none */
+const keptEdits = (repo, branch, anchor) =>
+  sh(`git for-each-ref --format='%(refname) %(objectname)' refs/guided-review/edits/${branch}/ refs/guided-review/hold/${branch}`, repo)
+    .split("\n")
+    .filter((line) => line.trim() !== "")
+    .map((line) => line.trim().split(" "))
+    .filter(([ref]) => anchor === undefined || ref.endsWith(`/${anchor}`))
+    .map(([, sha]) => sha)
+    .join(" ");
+
 const rowInfo = (page, path) =>
   page.evaluate((path) => {
     const row = document.querySelector(`.row[data-path="${path}"]`);
@@ -1540,7 +1551,7 @@ const scenarioO = async () => {
     await page.waitForSelector(".row", { state: "attached" });
     await sleep(1500);
   };
-  const held = (branch) => sh(`git for-each-ref --format='%(objectname)' refs/guided-review/hold/${branch}`, repo).trim();
+  const held = (branch, anchor) => keptEdits(repo, branch, anchor);
   const bar = async () => (await page.locator(".commit-bar .commit-step").allInnerTexts()).map((text) => text.replace(/\s+/g, " ").trim());
   /** types into a row's editor - at its start, its end, or the end of a line -
       placing the cursor through monaco, the same on every platform */
@@ -1591,12 +1602,12 @@ const scenarioO = async () => {
   check(S, "the held edits sit on the commit bar right after that commit", order.findIndex((text) => text.startsWith("review edits")) === order.findIndex((text) => text.startsWith(one2.slice(0, 7))) + 1, JSON.stringify(order));
   check(S, "the stack bar marks the PR as holding edits", (await page.locator(".stack-step", { hasText: "one" }).locator(".stack-held").count()) === 1);
   const heldBar = (await page.locator(".held-bar").innerText().catch(() => "")).replace(/\s+/g, " ");
-  check(S, "the held bar says what is held, and after which commit", heldBar.includes("review edits: 1 file,") && heldBar.includes(one2.slice(0, 7)), heldBar);
+  check(S, "the held bar says what is held, and on which commit", heldBar.includes(`Your edits on ${one2.slice(0, 7)}, 1 file`), heldBar);
 
   await page.locator(".commit-bar .commit-step", { hasText: "review edits" }).click();
   await sleep(1500);
   await openDiff(page, "b.ts");
-  const heldRow = await model(page, "modified", `held:one:b.ts`);
+  const heldRow = await model(page, "modified", `held:${one2}:one:b.ts`);
   check(S, "the held edits have a row of their own", heldRow?.startsWith("// held in b") === true, JSON.stringify(heldRow?.slice(0, 20)));
 
   await go("one", one2);
@@ -1606,10 +1617,15 @@ const scenarioO = async () => {
 
   await go("one", one3);
   await edit(`${one3}:b.ts`, "// elsewhere\n", { at: "start" });
-  const refusal = await until(async () => ((await lastToast()).includes("already held") ? await lastToast() : undefined));
-  check(S, "editing another commit of the PR is refused, saying why", refusal !== undefined, JSON.stringify(await toasts(page)));
-  check(S, "...and what is held is untouched", held("one") === heldOne);
+  const elsewhere = await until(() => held("one", one3) || undefined);
+  check(S, "editing another commit of the PR keeps those edits too, as that commit's own", elsewhere !== undefined && git(`rev-parse ${elsewhere}^`) === one3, JSON.stringify(await toasts(page)));
+  check(S, "...and the first commit's edits are untouched", held("one", one2) === heldOne);
+  const rows = await until(async () => ((await page.locator(".held-row").count()) === 2 ? true : undefined));
+  check(S, "...each with a row of its own on the edits bar", rows === true, (await page.locator(".held-bar").innerText().catch(() => "")).replace(/\s+/g, " "));
+  check(S, "...and no save was refused", !(await toasts(page)).some((text) => /isn't saved|not saved|refused/.test(text)), JSON.stringify(await toasts(page)));
   await page.locator('.row[data-path="b.ts"] button.save.revert').first().click();
+  const reverted = await until(() => (held("one", one3) === "" ? true : undefined));
+  check(S, "an edit undone back to the commit leaves nothing kept there", reverted === true);
 
   // ---- amend: into the commit, the later commit replayed, the branch moved
   await go("one", one3);
@@ -1738,7 +1754,7 @@ const scenarioP = async () => {
   const server = await serve(repo, html);
   const { page, errors } = await open(server.port);
   page.on("dialog", (dialog) => void dialog.accept());
-  const held = () => sh("git for-each-ref --format='%(objectname)' refs/guided-review/hold/feature", repo).trim();
+  const held = (anchor) => keptEdits(repo, "feature", anchor);
   const typeInto = async (key, text, line) => {
     const path = key.slice(key.lastIndexOf(":") + 1);
     const toggle = page.locator(`.row[data-path="${path}"] .diff-toggle`).first();
@@ -1772,11 +1788,11 @@ const scenarioP = async () => {
   await page.locator(".commit-bar .commit-step", { hasText: first.slice(0, 7) }).click();
   await sleep(2000);
   await typeInto(`${first}:x.ts`, " held", 4);
-  check(S, "a commit of the bar holds its edit", (await until(() => held())) !== undefined && git(`rev-parse ${held()}^`) === first);
-  check(S, "...with the checkout moved onto those review edits, the edit in its files", readFileSync(join(repo, "x.ts"), "utf8").includes("x4 held") && git("rev-parse HEAD") === held());
+  check(S, "a commit of the bar holds its edit", (await until(() => held() || undefined)) !== undefined && git(`rev-parse ${held()}^`) === first);
+  check(S, "...without the checkout moving: still on its branch, its files untouched", git("rev-parse --abbrev-ref HEAD") === "feature" && !readFileSync(join(repo, "x.ts"), "utf8").includes("x4 held") && git(`show ${held()}:x.ts`).includes("x4 held"), `${git("rev-parse --abbrev-ref HEAD")} ${sh("git status --porcelain", repo)}`);
 
-  // an editor with an edit not saved - here, refused, as held elsewhere -
-  // isn't thrown away by a switch made outside the page. Where it would be
+  // an editor with an edit not saved yet isn't thrown away by a switch made
+  // outside the page. Where it would be
   // saved hasn't moved (this review saved to disk neither before nor after),
   // so the switch is taken in place, the edit kept as it is
   const second = git("rev-parse feature");
@@ -1808,13 +1824,14 @@ const scenarioP = async () => {
   check(S, "held edits outlast the branch moving on", heldBar.includes(first.slice(0, 7)), heldBar);
   const movedHead = await until(async () => ((await headStep())[0]?.includes("third") ? await headStep() : undefined));
   check(S, "...and HEAD's pointer moves to the new commit", movedHead !== undefined, JSON.stringify(await headStep()));
-  await page.locator("input.held-message").fill("between first and second");
-  await Promise.all([page.waitForEvent("load", { timeout: 60_000 }), page.locator(".held-action", { hasText: "New commit" }).click()]);
+  const firstRow = page.locator(`.held-row[data-anchor="${first}"]`);
+  await firstRow.locator("input.held-message").fill("between first and second");
+  await Promise.all([page.waitForEvent("load", { timeout: 60_000 }), firstRow.locator(".held-action", { hasText: "New commit" }).click()]);
   await page.waitForSelector(".row", { state: "attached" });
   await sleep(2000);
   check(S, "New commit goes in right after the commit the edits were held against", git("log --format=%s main..feature") === "third\nsecond\nbetween first and second\nfirst", git("log --format=%s main..feature"));
   check(S, "...with every later commit replayed, the newest included", git("show feature:x.ts").includes("x4 held") && git("show feature:x.ts").includes("x8 second") && git("show feature:y.ts").includes("y9 third"));
-  check(S, "...and the checkout with it", readFileSync(join(repo, "x.ts"), "utf8").includes("x4 held") && sh("git status --porcelain", repo).trim() === "");
+  check(S, "...and the checkout, on the branch, with it", readFileSync(join(repo, "x.ts"), "utf8").includes("x4 held") && sh("git status --porcelain", repo).trim() === "");
   const steps = (await page.locator(".commit-bar .commit-step").allInnerTexts()).map((text) => text.replace(/\s+/g, " ").trim());
   check(S, "the page is rebuilt: its commit bar has the new commit", steps.some((text) => text.includes("between first and second")), JSON.stringify(steps));
   check(S, "nothing is left to restack in a PR alone", (await page.locator(".stack-restack").count()) === 0);
@@ -1920,7 +1937,7 @@ const scenarioR = async () => {
   const notesFile = join(ROOT, id, "notes.json");
   const server = await serve(repo, html);
   const { page, errors } = await open(server.port);
-  const held = () => sh("git for-each-ref --format='%(objectname)' refs/guided-review/hold/feature", repo).trim();
+  const held = (anchor) => keptEdits(repo, "feature", anchor);
   const shOk = (cmd) => {
     try {
       return { ok: true, out: sh(cmd, repo) };
@@ -2002,27 +2019,26 @@ const scenarioR = async () => {
   const replyTs = (args) => execFileSync(process.execPath, [`${SKILL}/reply.ts`, "--notes", notesFile, "--html", html, "--repo", repo, ...args], { cwd: repo, encoding: "utf8", stdio: "pipe" });
   replyTs(["--path", "x.ts", "--line", "4", "--text", "x4 says hello now", "--edited", "x.ts"]);
   const answer = JSON.parse(readFileSync(notesFile, "utf8"))["x.ts"].find((note) => note.line === 4).messages.at(-1).text;
-  check(S, "a reply naming edited files lists each as a link to it in the held edits", answer.includes("**Edited**") && answer.includes("[`x.ts`](?review=") && answer.includes("commit=held%3Afeature&file=x.ts"), answer);
+  check(S, "a reply naming edited files lists each as a link to it in the held edits", answer.includes("**Edited**") && answer.includes("[`x.ts`](?review=") && answer.includes(`commit=held%3A${first}%3Afeature&file=x.ts`), answer);
   const fileLink = page.locator(".note-zone .md-file-link", { hasText: "x.ts" });
   const linked = await until(async () => ((await fileLink.count()) > 0 ? true : undefined));
   check(S, "...which the page shows as a link to the file in the review", linked === true);
   await page.evaluate(() => (window.__beforeLink = true));
   await fileLink.first().click();
   const landed = await until(async () => ((await page.locator(".commit-bar .commit-step.is-current", { hasText: "review edits" }).count()) === 1 ? true : undefined));
-  check(S, "...and following it reads the file on the held edits' stop", landed === true && new URL(page.url()).searchParams.get("commit") === "held:feature" && new URL(page.url()).searchParams.get("file") === "x.ts", page.url());
+  check(S, "...and following it reads the file on the held edits' stop", landed === true && new URL(page.url()).searchParams.get("commit") === `held:${first}:feature` && new URL(page.url()).searchParams.get("file") === "x.ts", page.url());
   check(S, "...in place, without reloading the page", await page.evaluate(() => window.__beforeLink === true));
 
-  // a note on another commit can't be acted on while edits are held elsewhere
+  // a note on another commit is acted on there too: each commit's edits are its own
   await page.locator(".commit-bar .commit-step", { hasText: second.slice(0, 7) }).click();
   await sleep(1500);
   await writeNote(`${second}:x.ts`, 8, "and x8 too");
-  // one place per PR: on another commit of it, nothing is folded
-  const beforeOther = held();
+  const beforeOther = held(first);
   sh(`git checkout -q --detach ${second}`, repo);
   writeFileSync(join(repo, "x.ts"), nine("x", { 2: "x2 first", 8: "x8 too" }));
-  await sleep(3000);
-  check(S, "edits on another commit, with review edits after a different one, aren't folded", held() === beforeOther && git("rev-parse HEAD") === second && sh("git status --porcelain", repo).includes("x.ts"));
-  sh("git checkout -q -- . && git checkout -q feature", repo);
+  const otherKept = await until(() => held(second) || undefined, 8_000);
+  check(S, "edits made on another commit's checkout are kept as that commit's own, the first commit's untouched", otherKept !== undefined && git(`show ${otherKept}:x.ts`).includes("x8 too") && held(first) === beforeOther, `${held()} | ${sh("git status --porcelain", repo)}`);
+  sh(`git checkout -q --force feature`, repo);
 
   // the checked-out PR read whole: the edit is the disk's
   await page.goto(`http://127.0.0.1:${server.port}/`);
@@ -2212,7 +2228,7 @@ const scenarioT = async () => {
   });
   check(S, "the hunk read is marked previously ticked, the one changed since so", JSON.stringify(labels) === '["previously ticked","changes since ticked"]', JSON.stringify(labels));
   check(S, "...its gutter too, hunk by hunk", (await row("a.ts").locator(".tick-edge-prev").count()) >= 1 && (await row("a.ts").locator(".tick-edge-since").count()) >= 1);
-  check(S, "the sidebar pill stands out", (await page.locator('.tree-file.is-ticked.is-changed').count()) === 1);
+  check(S, "in the sidebar it is half read, a whole row again rather than a pill", (await page.locator(".tree-file.is-changed:not(.is-ticked)").count()) === 1);
 
   // comments out of sight
   const token = readFileSync(join(ROOT, id, "token"), "utf8").trim();
@@ -3066,8 +3082,8 @@ const scenarioAB = async () => {
   const back = await until(async () => ((await hint()).startsWith("editable — hover a line") ? true : undefined), 10_000);
   check(S, "...and switching back saves to disk again, still in place", back === true && (await page.evaluate(() => window.__samePage === true)), await hint());
 
-  // 5. an edit not saved yet, which the switch would send somewhere else:
-  // asked first, not taken
+  // 5. an edit not saved yet, which the switch sends somewhere else: taken
+  // in place all the same, the edit kept, and saved where it goes now
   const refuse = (route) => route.abort();
   await page.route("**/save?*", refuse);
   await page.evaluate(() => {
@@ -3078,10 +3094,16 @@ const scenarioAB = async () => {
   await page.keyboard.type("// unsaved\n");
   await sleep(1500);
   sh("git checkout -q main", repo);
-  const asked = await until(async () => (await toasts(page)).find((text) => text.includes("checkout switched to main")), 10_000);
-  check(S, "a switch that would move where an unsaved edit goes asks first", asked !== undefined && (await page.evaluate(() => window.__samePage === true)), JSON.stringify(await toasts(page)));
-  check(S, "...keeping the edit, and where it goes, until then", (await model(page, "modified", "b.ts"))?.startsWith("// unsaved") === true && (await hint()).startsWith("editable — hover a line"), await hint());
+  const movedOn = await until(async () => ((await hint()).includes("review edits") ? true : undefined), 10_000);
+  check(S, "a switch that moves where an unsaved edit goes is taken in place, asking nothing", movedOn === true && (await page.evaluate(() => window.__samePage === true)) && !(await toasts(page)).some((text) => /reload/i.test(text)), JSON.stringify(await toasts(page)));
+  check(S, "...keeping the edit", (await model(page, "modified", "b.ts"))?.startsWith("// unsaved") === true, JSON.stringify((await model(page, "modified", "b.ts"))?.slice(0, 20)));
+  // the server answering again: the edit goes where its row saves now
   await page.unroute("**/save?*", refuse);
+  const savedThere = await until(() => {
+    const at = keptEdits(repo, "feature");
+    return at !== "" && sh(`git show ${at.split(" ")[0]}:b.ts`, repo).startsWith("// unsaved") ? true : undefined;
+  }, 10_000);
+  check(S, "...and saving it where it goes now, the PR's review edits, once the server answers", savedThere === true, keptEdits(repo, "feature"));
   sh("git checkout -q -f feature", repo);
   // the saves refused above are the browser logging what it was told
   const unexpected = errors.filter((error) => !error.includes("net::ERR_FAILED"));
@@ -4077,7 +4099,278 @@ const scenarioAK = async () => {
   server.stop();
 };
 
-const scenarios = { AK: scenarioAK, AJ: scenarioAJ, AI: scenarioAI, AH: scenarioAH, AG: scenarioAG, AF: scenarioAF, AE: scenarioAE, AD: scenarioAD, AC: scenarioAC, AB: scenarioAB, AA: scenarioAA, Z: scenarioZ, Y: scenarioY, X: scenarioX, W: scenarioW, V: scenarioV, U: scenarioU, T: scenarioT, S: scenarioS, R: scenarioR, Q: scenarioQ, P: scenarioP, O: scenarioO, N: scenarioN, M: scenarioM, L: scenarioL, K: scenarioK, J: scenarioJ, I: scenarioI, H: scenarioH, G: scenarioG, A: scenarioA, B: scenarioB, C: scenarioC, D: scenarioD, E: scenarioE, F: scenarioF };
+/* ---- AL: editing is never refused - a save merges with what changed under
+   it, only a same-line clash asks; a server restart's new token is picked up
+   without a word; nothing the page doesn't edit goes into review edits; a
+   file read then changed is a whole row again, from the first paint ------- */
+const scenarioAL = async () => {
+  const S = "AL";
+  const repo = fresh("repo-al");
+  gitInit(repo);
+  const git = (cmd) => sh(`git ${cmd}`, repo).trim();
+  const nine = (prefix, change = {}) => Array.from({ length: 9 }, (_, index) => change[index + 1] ?? `${prefix}${index + 1}`).join("\n") + "\n";
+  write(repo, { "m.ts": nine("m"), "n.ts": nine("n") });
+  sh("git add -A && git commit -qm base && git checkout -qb feature", repo);
+  write(repo, { "m.ts": nine("m", { 1: "m1 first" }), "n.ts": nine("n", { 1: "n1 first" }) });
+  sh("git commit -qam first", repo);
+  const first = git("rev-parse HEAD");
+  write(repo, { "m.ts": nine("m", { 1: "m1 first", 9: "m9 second" }) });
+  sh("git commit -qam second", repo);
+  const { html } = build(
+    repo,
+    "al",
+    { meta: { title: "AL" }, groups: [{ title: "Both", items: [{ path: "m.ts", status: "M" }, { path: "n.ts", status: "M" }] }] },
+    `--mode pr --base main --head HEAD --id al-${Date.now()}`,
+  );
+  const server = await serve(repo, html);
+  const { page, errors } = await open(server.port);
+  const everyToast = [];
+  page.on("console", () => {});
+  const keepToasts = async (on) => everyToast.push(...(await toasts(on)));
+  /** puts the cursor at the end of a line of a row's editor and types there */
+  const typeAt = async (on, key, line, text) => {
+    const path = key.slice(key.lastIndexOf(":") + 1);
+    const toggle = on.locator(`.row[data-path="${path}"] .diff-toggle`).first();
+    if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
+    await until(() => model(on, "modified", key));
+    await on.evaluate(
+      ([key, line]) => {
+        const editor = window.monaco.editor.getEditors().find((candidate) => decodeURIComponent(candidate.getModel()?.uri.toString() ?? "") === `inmemory://review/modified/${key}`);
+        editor.setPosition({ lineNumber: line, column: editor.getModel().getLineMaxColumn(line) });
+        editor.focus();
+      },
+      [key, line],
+    );
+    await on.keyboard.type(text);
+  };
+  const disk = (path) => readFileSync(join(repo, path), "utf8");
+
+  /** one part of the scenario: one that throws - on an older page, say -
+      fails here and lets the parts after it run */
+  const part = async (name, body) => {
+    try {
+      await body();
+    } catch (error) {
+      check(S, `${name}: ran to the end`, false, String(error?.message ?? error).split("\n")[0]);
+    }
+  };
+
+  // ---- a save to a file changed on disk since: merged, never refused
+  await part("a save to a file changed on disk since: merged, never refuse", async () => {
+    await typeAt(page, "m.ts", 3, " mine");
+    writeFileSync(join(repo, "m.ts"), disk("m.ts").replace("m7\n", "m7 theirs\n"));
+    const merged = await until(() => (disk("m.ts").includes("m3 mine") && disk("m.ts").includes("m7 theirs") ? true : undefined), 8_000);
+    check(S, "a save to a file changed on disk since is merged with that change", merged === true, disk("m.ts"));
+    const shown = await until(async () => ((await model(page, "modified", "m.ts"))?.includes("m7 theirs") ? true : undefined), 6_000);
+    check(S, "...and the editor shows the merged file", shown === true, JSON.stringify(await model(page, "modified", "m.ts")));
+    await keepToasts(page);
+    check(S, "...with no question asked", !everyToast.some((text) => text.includes("m.ts") && !text.includes("updated")), JSON.stringify(everyToast));
+    // whatever an older page asked, answered, so the rest of the scenario runs
+    await page.locator(".toast button", { hasText: /Overwrite on disk|Keep mine/ }).first().click({ timeout: 2_000 }).catch(() => undefined);
+    sh("git checkout -q -- m.ts", repo);
+    await sleep(2500);
+  });
+
+  // ---- the same lines changed on both sides: the reader picks
+  await part("the same lines changed on both sides: the reader picks", async () => {
+    await typeAt(page, "m.ts", 5, " mine");
+    writeFileSync(join(repo, "m.ts"), disk("m.ts").replace("m5\n", "m5 theirs\n"));
+    const asked = await until(async () => ((await toasts(page)).some((text) => text.includes("Which should it be")) ? true : undefined), 8_000);
+    check(S, "a save clashing with a change on the same lines asks which to keep", asked === true, JSON.stringify(await toasts(page)));
+    await page.locator(".toast button", { hasText: /Keep mine|Overwrite on disk/ }).first().click({ timeout: 5_000 }).catch(() => undefined);
+    const kept = await until(() => (disk("m.ts").includes("m5 mine\n") && !disk("m.ts").includes("m5 theirs") ? true : undefined), 6_000);
+    check(S, "...and Keep mine writes the edit over it", kept === true, disk("m.ts"));
+  });
+
+  // ---- a server restart's new token: picked up, the save goes through
+  await part("a server restart's new token: picked up, the save goes throu", async () => {
+    await page.evaluate(() => {
+      window.__reviewServer.token = "from-a-server-that-restarted";
+    });
+    await typeAt(page, "n.ts", 4, " after restart");
+    const landed = await until(() => (disk("n.ts").includes("n4 after restart") ? true : undefined), 8_000);
+    check(S, "a page holding a stale token saves anyway, taking the server's token", landed === true && (await page.evaluate(() => window.__reviewServer.token)) !== "from-a-server-that-restarted", disk("n.ts"));
+    await keepToasts(page);
+    check(S, "...without a word about it", !everyToast.some((text) => /token|reload/i.test(text)), JSON.stringify(everyToast));
+    sh("git checkout -q -- m.ts n.ts", repo);
+    await sleep(2500);
+  });
+
+  // ---- a page that never heard of edits kept since: its save merges with them
+  await part("a page that never heard of edits kept since: its save merges", async () => {
+    await page.locator(".commit-bar .commit-step", { hasText: first.slice(0, 7) }).click();
+    await sleep(1500);
+    const behind = await browser.newPage({ viewport: { width: 1400, height: 900 } });
+    await behind.goto(`http://127.0.0.1:${server.port}/?commit=${first}`);
+    await behind.waitForSelector(".row", { state: "attached" });
+    await sleep(1500);
+    // this one hears nothing more: what it shows is what it loaded
+    await behind.route("**/state*", (route) => route.abort());
+    await typeAt(page, `${first}:n.ts`, 2, " here");
+    const keptHere = await until(() => keptEdits(repo, "feature", first) || undefined);
+    check(S, "an edit to a commit is kept as that commit's review edits", keptHere !== undefined && git(`show ${keptHere}:n.ts`).includes("n2 here"));
+    await typeAt(behind, `${first}:n.ts`, 8, " there");
+    const both = await until(() => {
+      const at = keptEdits(repo, "feature", first);
+      return at !== "" && git(`show ${at}:n.ts`).includes("n2 here") && git(`show ${at}:n.ts`).includes("n8 there") ? true : undefined;
+    }, 8_000);
+    check(S, "a page that never saw edits kept since saves into them, merged, not refused", both === true, git(`show ${keptEdits(repo, "feature", first) || first}:n.ts`));
+    await keepToasts(behind);
+    check(S, "...without a word of refusal", !everyToast.some((text) => /isn't saved|not saved|refused|reload/i.test(text)), JSON.stringify(everyToast));
+    await behind.close();
+    check(S, "saving into review edits leaves the checkout where it was", git("rev-parse --abbrev-ref HEAD") === "feature" && sh("git status --porcelain", repo).trim() === "", sh("git status --porcelain", repo));
+  });
+
+  // ---- an agent's checkout on those edits: what it changes goes in, a tool's leftovers don't
+  await part("an agent's checkout on those edits: what it changes goes in,", async () => {
+    sh(`git checkout -q --detach ${keptEdits(repo, "feature", first)}`, repo);
+    mkdirSync(join(repo, ".temp"), { recursive: true });
+    writeFileSync(join(repo, ".temp", "cli-latest"), "v1\n");
+    writeFileSync(join(repo, "n.ts"), disk("n.ts").replace("n6\n", "n6 by the agent\n"));
+    const folded = await until(() => {
+      const at = keptEdits(repo, "feature", first);
+      return at !== "" && git(`show ${at}:n.ts`).includes("n6 by the agent") ? at : undefined;
+    }, 8_000);
+    check(S, "a change made in a checkout on the review edits goes into them", folded !== undefined);
+    check(S, "...but an untracked file never does", folded !== undefined && sh(`git ls-tree -r --name-only ${folded}`, repo).split("\n").every((path) => !path.startsWith(".temp")), folded === undefined ? "" : sh(`git ls-tree -r --name-only ${folded}`, repo));
+    sh("git checkout -q --force feature", repo);
+    sh("rm -r .temp", repo);
+  });
+
+  // ---- read, then changed since: half read, a whole row - from the first paint
+  await part("read, then changed since: half read, a whole row - from the ", async () => {
+    await page.goto(`http://127.0.0.1:${server.port}/`);
+    await page.waitForSelector(".row", { state: "attached" });
+    await sleep(1500);
+    const treeFile = page.locator('.tree[role=tree] .tree-file[aria-label="m.ts"]');
+    await treeFile.locator("input.tick").click();
+    await sleep(600);
+    check(S, "a read file is a pill in the contents", ((await treeFile.getAttribute("class")) ?? "").includes("is-ticked"));
+    writeFileSync(join(repo, "m.ts"), disk("m.ts").replace("m2\n", "m2 changed after reading\n"));
+    const unpilled = await until(async () => {
+      const classes = (await treeFile.getAttribute("class")) ?? "";
+      return classes.includes("is-changed") && !classes.includes("is-ticked") ? true : undefined;
+    }, 8_000);
+    check(S, "...and changed since it was read, a whole row again, marked half", unpilled === true, await treeFile.getAttribute("class"));
+    // what the contents first draws, on a fresh load, of a file read then changed
+    await page.addInitScript(() => {
+      window.__firstSeen = undefined;
+      new MutationObserver(() => {
+        const found = document.querySelector('.tree[role=tree] .tree-file[aria-label="m.ts"]');
+        if (found !== null && window.__firstSeen === undefined) {
+          window.__firstSeen = found.className;
+        }
+      }).observe(document, { subtree: true, childList: true });
+    });
+    const tickWrites = [];
+    const countTickWrites = (request) => {
+      if (request.method() === "POST" && new URL(request.url()).pathname === "/ticks") tickWrites.push(request.url());
+    };
+    page.on("request", countTickWrites);
+    await page.reload();
+    await page.waitForSelector(".row", { state: "attached" });
+    await sleep(2500);
+    const firstSeen = await page.evaluate(() => window.__firstSeen ?? "");
+    check(S, "a fresh load first draws a file read then changed as half read, never as read", firstSeen.includes("is-changed") && !firstSeen.includes("is-ticked"), firstSeen);
+    await sleep(2500);
+    page.off("request", countTickWrites);
+    check(S, "loading a review writes no ticks", tickWrites.length === 0, `${tickWrites.length} writes`);
+  });
+
+  // ---- a server slow to answer the poll: never two polls out at once
+  await part("a server slow to answer the poll: never two polls out at onc", async () => {
+    let out = 0;
+    let most = 0;
+    await page.route("**/state*", async (route) => {
+      out += 1;
+      most = Math.max(most, out);
+      await sleep(3_000);
+      await route.continue().catch(() => undefined);
+      out -= 1;
+    });
+    await sleep(9_000);
+    await page.unroute("**/state*");
+    check(S, "the poll never runs twice at once", most === 1, `${most} at once`);
+    sh("git checkout -q -- m.ts", repo);
+  });
+
+  // ---- an editor going away with an edit not yet saved: saved all the same
+  await part("an editor going away with an edit not yet saved", async () => {
+    await page.goto(`http://127.0.0.1:${server.port}/`);
+    await page.waitForSelector(".row", { state: "attached" });
+    await sleep(1500);
+    await openDiff(page, "n.ts");
+    const blockSaves = (route) => route.abort();
+    await page.route("**/save?*", blockSaves);
+    await typeAt(page, "n.ts", 3, " typed then left");
+    await sleep(800);
+    // reading one commit instead: every row of the whole PR goes
+    await page.locator(".commit-bar .commit-step", { hasText: first.slice(0, 7) }).click();
+    await sleep(1500);
+    await page.unroute("**/save?*", blockSaves);
+    const landed = await until(() => (disk("n.ts").includes("n3 typed then left") ? true : undefined), 10_000);
+    check(S, "an edit whose editor goes away before it is saved is saved anyway", landed === true, disk("n.ts"));
+    sh("git checkout -q -- n.ts", repo);
+    await sleep(2500);
+  });
+
+  // ---- a reload: the page comes back as the reader left it
+  await part("a reload: the page comes back as the reader left it", async () => {
+    await page.goto(`http://127.0.0.1:${server.port}/`);
+    await page.waitForSelector(".row", { state: "attached" });
+    await sleep(1500);
+    await untickAll(page);
+    await page.locator('.row[data-path="n.ts"] .caret').first().click();
+    await sleep(600);
+    const before = await page.locator('.row[data-path="n.ts"] .caret').first().getAttribute("aria-expanded");
+    await page.reload();
+    await page.waitForSelector(".row", { state: "attached" });
+    await sleep(2000);
+    const after = await page.locator('.row[data-path="n.ts"] .caret').first().getAttribute("aria-expanded");
+    check(S, "a reload keeps a file the reader folded folded", before === "false" && after === "false", `${before} -> ${after}`);
+  });
+
+  // ---- the page's own code updated under it: taken in by itself, nothing typed lost
+  await part("the page's own code updated under it: taken in by itself, no", async () => {
+    await page.evaluate(() => (window.__oldCode = true));
+    writeFileSync(html, readFileSync(html, "utf8").replace('<script type="module">', '<script type="module">/* a newer page */'));
+    // the reader moving about the page: never taken in under them
+    for (let step = 0; step < 6; step += 1) {
+      await page.mouse.move(300 + step * 20, 400);
+      await sleep(1_000);
+    }
+    check(S, "a page whose code is updated under it waits while the reader is using it", await page.evaluate(() => window.__oldCode === true).catch(() => false));
+    const caret = page.locator('.row[data-path="n.ts"] .caret').first();
+    if ((await caret.getAttribute("aria-expanded")) === "false") await caret.click();
+    await openDiff(page, "n.ts");
+    const blockSaves = (route) => route.abort();
+    await page.route("**/save?*", blockSaves);
+    await typeAt(page, "n.ts", 7, " before the update");
+    // the reader gone to another tab
+    await page.evaluate(() => {
+      Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await sleep(6_000);
+    check(S, "...and while an edit can't be saved, the reader away or not", await page.evaluate(() => window.__oldCode === true).catch(() => false));
+    await keepToasts(page);
+    await page.unroute("**/save?*", blockSaves);
+    const updated = await until(async () => ((await page.evaluate(() => window.__oldCode === true).catch(() => true)) ? undefined : true), 15_000);
+    check(S, "...then, the reader away and every edit saved, takes the new code in by itself", updated === true);
+    check(S, "...with the edit saved first", disk("n.ts").includes("n7 before the update"), disk("n.ts"));
+    await page.waitForSelector(".row", { state: "attached" });
+    sh("git checkout -q -- n.ts", repo);
+  });
+
+  await keepToasts(page);
+  check(S, "nothing in all this told the reader to reload", !everyToast.some((text) => /reload/i.test(text)), JSON.stringify(everyToast));
+  const unexpected = errors.filter((error) => !error.includes("status of 409") && !error.includes("status of 403") && !error.includes("net::ERR_FAILED"));
+  check(S, "no page errors", unexpected.length === 0, unexpected.slice(0, 3).join(" | "));
+  await page.close();
+  server.stop();
+};
+
+const scenarios = { AL: scenarioAL, AK: scenarioAK, AJ: scenarioAJ, AI: scenarioAI, AH: scenarioAH, AG: scenarioAG, AF: scenarioAF, AE: scenarioAE, AD: scenarioAD, AC: scenarioAC, AB: scenarioAB, AA: scenarioAA, Z: scenarioZ, Y: scenarioY, X: scenarioX, W: scenarioW, V: scenarioV, U: scenarioU, T: scenarioT, S: scenarioS, R: scenarioR, Q: scenarioQ, P: scenarioP, O: scenarioO, N: scenarioN, M: scenarioM, L: scenarioL, K: scenarioK, J: scenarioJ, I: scenarioI, H: scenarioH, G: scenarioG, A: scenarioA, B: scenarioB, C: scenarioC, D: scenarioD, E: scenarioE, F: scenarioF };
 try {
   browser = await chromium.launch();
 } catch (error) {

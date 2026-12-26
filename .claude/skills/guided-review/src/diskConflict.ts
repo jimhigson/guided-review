@@ -1,11 +1,10 @@
-/* the one flow for "the file being edited here changed on disk too" - reached
-   either when the poll notices it, or when a save collides with it. Reload
-   local discards the edit in favour of what's on disk; overwrite on disk
-   keeps the edit and adopts disk's sha, so the next save lands cleanly.
-   At most one toast per path: the same sha seen again is a no-op, but a
-   disk that has moved on again (eg the file is being edited outside this
-   page too) replaces the still-unresolved toast rather than stacking
-   another one beside it. */
+/* the one flow for "the file being edited here changed where it saves too,
+   on the same lines" - reached either when the poll notices it, or when a
+   save comes back as a clash the server couldn't merge. "Use theirs" takes
+   the file as it is now, dropping the edit; "Keep mine" writes the edit over
+   it. At most one toast per path: the same sha seen again is a no-op, but a
+   file that moved on again (eg being edited outside this page too) replaces
+   the still-unresolved toast rather than stacking another one beside it. */
 
 import { type FileFromDisk } from "./liveEditors.ts";
 import { dismissToast, toast } from "./stores.ts";
@@ -21,6 +20,7 @@ export const notifyDiskConflict = (
   path: string,
   fresh: FileFromDisk,
   editor: ConflictResolver,
+  where = "on disk",
 ): void => {
   const existing = activeConflicts.get(path);
   if (existing?.sha === fresh.sha) {
@@ -32,16 +32,16 @@ export const notifyDiskConflict = (
 
   const resolved = () => activeConflicts.delete(path);
 
-  const toastId = toast(`${path} edited locally, changed on disk`, "warn", [
+  const toastId = toast(`${path}: you and a change made ${where} since both edited the same lines. Which should it be?`, "warn", [
     {
-      label: "Reload local",
+      label: "Use theirs",
       onClick() {
         editor.applyFromDisk(fresh);
         resolved();
       },
     },
     {
-      label: "Overwrite on disk",
+      label: "Keep mine",
       onClick() {
         editor.overwriteDiskWith(fresh);
         resolved();

@@ -19,7 +19,7 @@ import { join, relative, resolve } from "node:path";
 import { forkBaseOf } from "./forkPoint.ts";
 import { nameOfCommit, pushStateOf, isBehindHere } from "./reviewAssembly.ts";
 import { parseNameStatus, type ScopeFile, scopeFiles, untrackedFiles } from "./scopeFiles.ts";
-import { heldOn, renamesBetween, staleAbove, subjectOf } from "./stackEdit.ts";
+import { carryHold, holdsOn, onBranch, renamesBetween, rewrittenAs, staleAbove, subjectOf } from "./stackEdit.ts";
 import { isImagePath } from "./src/imagePaths.ts";
 import { changeIdOf } from "./src/sinceTicked.ts";
 import { type EditIndex, type PushState, type ReviewStop, stagedRef, tickKey, workingRef } from "./src/ReviewPayload.ts";
@@ -95,6 +95,10 @@ export type HeldNow = {
   subject: string;
   tip: boolean;
   files: { path: string; status: string; from?: string }[];
+  /** made on a version of the commit the PR no longer has - rewritten or
+      dropped since - and not carried onto what it became: what that is,
+      where it is known, and the files where the two edit the same lines */
+  stranded?: { rewrittenAs?: string; clash: string[] };
 };
 
 export type ReviewEdits = { branch: string; anchor: string; tip: boolean };
@@ -215,8 +219,8 @@ export class RepoReader {
     const tipOf = (branch: string): boolean => gitOut(this.repo, "rev-parse", `refs/heads/${branch}`) === head;
     const layers = this.layers();
     for (const branch of layers) {
-      const held = heldOn(this.repo, branch);
-      if (held?.commit === head) {
+      const held = holdsOn(this.repo, branch).find((each) => each.commit === head);
+      if (held !== undefined) {
         return { branch, anchor: held.anchor, tip: gitOut(this.repo, "rev-parse", `refs/heads/${branch}`) === held.anchor };
       }
     }
@@ -227,10 +231,8 @@ export class RepoReader {
     if (branch === undefined || !layers.includes(branch)) {
       return undefined;
     }
-    const held = heldOn(this.repo, branch);
-    // review edits made after another commit of it are the PR's one place
-    // for edits: this checkout isn't on them
-    return held !== undefined && held.anchor !== head ? undefined : { branch, anchor: head, tip: tipOf(branch) };
+    // edits kept at other commits of the PR are theirs: this one starts its own
+    return { branch, anchor: head, tip: tipOf(branch) };
   }
 
   /** the review the served checkout is - the only one allowed to save back,
@@ -261,7 +263,7 @@ export class RepoReader {
       const own = carried.find((review) => review.head === editing.branch);
       return own !== undefined && editing.tip ?
           { reviewId: own.reviewId }
-        : { reason: `the checkout is on the review edits of ${editing.branch}, after ${editing.anchor.slice(0, 9)}` };
+        : { reason: `the checkout is on ${editing.branch}'s edits at an earlier commit, ${editing.anchor.slice(0, 7)} - not the PR as a whole` };
     }
     const branch = gitOut(this.repo, "rev-parse", "--abbrev-ref", "HEAD");
     const byName = carried.find((review) => review.head === branch);
@@ -326,15 +328,12 @@ export class RepoReader {
     return Object.entries(pushes).flatMap(([branch, state]) => (isBehindHere(state) ? [branch] : []));
   }
 
-  /** every PR's held edits, with what the page needs to show them */
+  /** every PR's kept edits, one set per commit they were made at, with
+      what the page needs to show them */
   holds(): HeldNow[] {
-    return this.layers().flatMap((branch) => {
-      const held = heldOn(this.repo, branch);
-      if (held === undefined) {
-        return [];
-      }
-      return [
-        {
+    return this.layers().flatMap((branch) =>
+      holdsOn(this.repo, branch).map((held) => {
+        const kept: HeldNow = {
           branch,
           anchor: held.anchor,
           commit: held.commit,
@@ -342,9 +341,21 @@ export class RepoReader {
           subject: subjectOf(this.repo, held.anchor),
           tip: gitOut(this.repo, "rev-parse", `refs/heads/${branch}`) === held.anchor,
           files: renamesBetween(this.repo, held.anchor, held.commit),
-        },
-      ];
-    });
+        };
+        if (gitOut(this.repo, "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`) === undefined || onBranch(this.repo, held.anchor, branch)) {
+          return kept;
+        }
+        const became = rewrittenAs(this.repo, held.anchor, branch);
+        const carried = became === undefined ? undefined : carryHold(this.repo, held, became);
+        return {
+          ...kept,
+          stranded: {
+            ...(became === undefined ? {} : { rewrittenAs: became }),
+            clash: carried !== undefined && "clash" in carried ? carried.clash : [],
+          },
+        };
+      }),
+    );
   }
 
   /** the PRs left on an older head of the one below */

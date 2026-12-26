@@ -24,7 +24,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
-import { type Conflict, heldOn, recordResolution, setUpResolution, staleAbove } from "./stackEdit.ts";
+import { type Conflict, holdsOn, onBranch, recordResolution, setUpResolution, staleAbove } from "./stackEdit.ts";
 
 const { positionals, values } = parseArgs({
   allowPositionals: true,
@@ -55,8 +55,10 @@ const lastConflict = (): (Conflict & { doing: string }) | undefined =>
 
 if (command === "status") {
   for (const branch of layers()) {
-    const held = heldOn(repo, branch);
-    console.log(`${branch}${held === undefined ? "" : `  edits held after ${held.anchor.slice(0, 9)}`}`);
+    const kept = holdsOn(repo, branch).map(
+      (held) => `review edits at ${held.anchor.slice(0, 9)}${onBranch(repo, held.anchor, branch) ? "" : " (an older version of a commit)"}`,
+    );
+    console.log(`${branch}${kept.length === 0 ? "" : `  ${kept.join(", ")}`}`);
   }
   const stale = staleAbove(repo, layers());
   console.log(stale.length === 0 ? "nothing to restack" : `to restack: ${stale.join(", ")}`);

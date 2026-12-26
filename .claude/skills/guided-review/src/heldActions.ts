@@ -1,51 +1,70 @@
-/* what can become of held edits, and of the PRs above a PR that moved:
-   each asks the server, then reloads - the branches have moved, and the
-   page has been rebuilt to show them where they are now */
+/* what can become of a PR's review edits, and of the PRs above a PR that
+   moved. Whatever is typed and not saved yet is saved first - committing
+   takes it along, and nothing is lost to a question about it. Then the
+   server does it, and the page shows the branches where they are now. One
+   at a time: while one runs, the others wait (busy) */
 
 import { reloadForOwnChange } from "./checkoutSync.ts";
 import { liveEditors } from "./liveEditors.ts";
 import { reviewId, server } from "./payload.ts";
-import { toast } from "./stores.ts";
+import { makeStore, toast } from "./stores.ts";
 
-/** whether to go ahead, when an editor holds something not saved yet */
-const unsavedOk = (doing: string): boolean => {
-  const dirty = [...liveEditors.values()].some((editor) => editor.isDirty());
-  return !dirty || window.confirm(`An editor has changes not saved yet, lost on ${doing}. Go ahead?`);
-};
+/** which of these is under way - its buttons show it, and the rest wait */
+export const heldBusyStore = makeStore<string | undefined>(undefined);
 
-const ask = async (path: string, body: unknown, doing: string): Promise<void> => {
-  if (server === undefined || !unsavedOk(doing)) {
+const run = async (busyKey: string, path: string, body: unknown, what: string): Promise<void> => {
+  if (server === undefined || heldBusyStore.get() !== undefined) {
     return;
   }
-  // replaying and rebuilding the page can take a few seconds
-  toast(`${doing}…`);
-  const response = await fetch(`${path}?review=${encodeURIComponent(reviewId)}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "X-Review-Token": server.token },
-    body: JSON.stringify(body),
-  }).catch(() => undefined);
-  const result =
-    response === undefined ? { error: "the review server didn't answer" }
-    : ((await response.json().catch(() => ({}))) as { error?: string; conflict?: string });
-  if (response?.ok === true && result.conflict === undefined) {
-    reloadForOwnChange();
-    return;
+  heldBusyStore.set(busyKey);
+  let moving = false;
+  try {
+    const saved = await Promise.all([...liveEditors.values()].map((editor) => editor.saveNow()));
+    if (saved.includes(false)) {
+      toast(`${what} waited: an edit isn't saved yet (its file says why). Press it again once that's saved.`, "warn");
+      return;
+    }
+    const response = await fetch(`${path}?review=${encodeURIComponent(reviewId)}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Review-Token": server.token },
+      body: JSON.stringify(body),
+    }).catch(() => undefined);
+    const result =
+      response === undefined ? { error: "the review server isn't answering" }
+      : ((await response.json().catch(() => ({}))) as { error?: string; conflict?: string; files?: string[] });
+    if (response?.ok === true && result.conflict === undefined) {
+      // the branches moved: the page comes back up showing them - nothing
+      // is unsaved, so nothing is lost
+      moving = true;
+      reloadForOwnChange();
+      return;
+    }
+    toast(
+      result.conflict !== undefined ?
+        `${what} stopped on a conflict, before anything moved: a later commit changes the same lines${
+          result.files === undefined || result.files.length === 0 ? "" : ` in ${result.files.join(", ")}`
+        }. The agent has been asked to resolve it - its note is on that file.`
+      : `${what} didn't happen: ${result.error ?? "the review server gave no reason"}`,
+      "warn",
+    );
+  } finally {
+    if (!moving) {
+      heldBusyStore.set(undefined);
+    }
   }
-  toast(
-    result.conflict !== undefined ?
-      `${doing} hit a conflict, so nothing moved - the agent has been asked to resolve it (see its note)`
-    : `couldn't finish ${doing}: ${result.error ?? "unknown error"}`,
-    "warn",
-  );
 };
 
-export const commitHeld = (branch: string, message: string): Promise<void> =>
-  ask("/held/commit", { branch, mode: "new", message }, "committing the held edits");
+const keyOf = (doing: string, branch: string, anchor: string): string => `${doing} ${branch} ${anchor}`;
 
-export const amendHeld = (branch: string): Promise<void> =>
-  ask("/held/commit", { branch, mode: "amend" }, "amending the held edits");
+export const commitHeld = (branch: string, anchor: string, message: string): Promise<void> =>
+  run(keyOf("commit", branch, anchor), "/held/commit", { branch, anchor, mode: "new", message }, "The new commit");
 
-export const discardHeld = (branch: string): Promise<void> =>
-  ask("/held/discard", { branch }, "discarding the held edits");
+export const amendHeld = (branch: string, anchor: string): Promise<void> =>
+  run(keyOf("amend", branch, anchor), "/held/commit", { branch, anchor, mode: "amend" }, `Amending ${anchor.slice(0, 7)}`);
 
-export const restack = (): Promise<void> => ask("/restack", {}, "rebasing upstack");
+export const discardHeld = (branch: string, anchor: string): Promise<void> =>
+  run(keyOf("discard", branch, anchor), "/held/discard", { branch, anchor }, "Discarding the edits");
+
+export const restack = (): Promise<void> => run("restack", "/restack", {}, "Rebasing upstack");
+
+export const busyKeyOf = keyOf;

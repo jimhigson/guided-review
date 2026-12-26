@@ -77,12 +77,35 @@ export type HeldEdits = {
   /** held against the PR's last commit, so its whole-PR rows show them */
   tip: boolean;
   files: { path: string; status: string; from?: string }[];
+  /** made on a version of the commit the PR no longer has - rewritten or
+      dropped since - and not carried onto what it became: what that is,
+      where known, and the files where the two edit the same lines */
+  stranded?: { rewrittenAs?: string; clash: string[] };
 };
 
-/** where a PR's held edits are read on the commit bar */
-export const heldKey = (branch: string): string => `held:${branch}`;
+/** where a PR's edits made at one of its commits are read on the commit bar
+    - a PR can have edits at any number of its commits. ':' can't be in a
+    branch name, so the two come apart again */
+export const heldKey = (branch: string, anchor: string): string => `held:${anchor}:${branch}`;
 
 export const isHeldKey = (key: string | undefined): boolean => key?.startsWith("held:") === true;
+
+/** a held key's branch and commit - a page from before edits were kept per
+    commit named the branch alone */
+export const parseHeldKey = (key: string): { branch: string; anchor?: string } | undefined => {
+  if (!isHeldKey(key)) {
+    return undefined;
+  }
+  const rest = key.slice("held:".length);
+  const keyed = /^(?<anchor>[0-9a-f]{40}):(?<branch>.+)$/.exec(rest)?.groups;
+  return keyed?.anchor !== undefined && keyed.branch !== undefined ? { branch: keyed.branch, anchor: keyed.anchor } : { branch: rest };
+};
+
+/** the kept edits a held key names, of those listed */
+export const heldOfKey = <Held extends { branch: string; anchor: string }>(holds: readonly Held[], key: string): Held | undefined => {
+  const named = parseHeldKey(key);
+  return named === undefined ? undefined : holds.find((held) => held.branch === named.branch && (named.anchor === undefined || held.anchor === named.anchor));
+};
 
 /** one commit of a PR, as its own thing to read */
 /** one side of a diff, named the way git names it - a branch, a tag, or
@@ -279,6 +302,9 @@ export type PushState = {
 };
 
 export type ShellReview = {
+  /** the PR being read left the stack since the page loaded: it stays in
+      view, saying so, until another is picked (the page sets this) */
+  leftStack?: boolean;
   /** what identifies this review in the page - its block id, the url it
       records, what the stack bar switches to. A PR's number as a string, or a
       local stack branch's name as a slug: a stack of branches nobody has
@@ -441,6 +467,10 @@ export const tickKey = (path: string, commit: string | undefined): string =>
 /** what serve.ts injects into the page; absent when the page is just a file */
 export type ReviewServer = {
   token: string;
+  /** which page code the server served this page with - a hash of its
+      script. The poll says which it serves now; a page whose code is older
+      takes the new code in itself (selfUpdate.ts) */
+  client?: string;
   /** the review whose head branch the served checkout has on disk - the only
       one whose editors may save back; absent when no carried review matches */
   editableReviewId?: string;
@@ -475,3 +505,9 @@ export type RebuildProgress = {
   /** every review done: the page itself being put together */
   page: boolean;
 };
+
+/** what the stack is, to see it changed: its PRs, in order, each at the
+    commit it was built at - the server says it each poll, and the page
+    takes in a stack that says something else */
+export const stackSignature = (reviews: readonly { key?: string; label: string; headSha?: string }[]): string =>
+  reviews.map((review) => `${review.key ?? review.label}@${review.headSha ?? ""}`).join(" ");

@@ -162,6 +162,9 @@ export const loadTicks = async (fetched?: ServedTicks): Promise<Set<string>> => 
     return startingTicks(localTicks());
   }
   const read = fetched ?? (await fetchTicks(reviewId));
+  // what the file says, as the poll will say it - entries, sha and all - so
+  // the first poll sees nothing new and writes nothing back
+  lastFromServer = ticksSignature(read.ticked);
   return startingTicks({ ticked: takeEntries(read.ticked), fresh: read.fresh });
 };
 
@@ -267,7 +270,13 @@ const queuedTicks = new Map<string, TickEntry[]>();
 
 export const ticksAreInFlight = (): boolean => ticksInFlight > 0;
 
+/** how many tick writes have been started - a poll asked before one began
+    answers with the file as it was before it, and mustn't be taken */
+let ticksWritten = 0;
+export const tickWritesStarted = (): number => ticksWritten;
+
 const postTicks = async (forReview: string): Promise<void> => {
+  ticksWritten += 1;
   const ticked = queuedTicks.get(forReview) ?? [];
   queuedTicks.delete(forReview);
   const response = await fetch(`/ticks?review=${encodeURIComponent(forReview)}`, {
@@ -277,7 +286,7 @@ const postTicks = async (forReview: string): Promise<void> => {
   }).catch(() => undefined);
   ticksInFlight -= 1;
   if (response?.ok !== true) {
-    toast("ticks not saved — the review server isn't answering", "warn");
+    toast("Ticks aren't saved yet - the review server isn't answering. They're kept here and saved with the next tick.", "warn");
     return;
   }
   if (forReview === reviewId) {

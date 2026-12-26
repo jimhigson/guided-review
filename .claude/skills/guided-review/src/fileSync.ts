@@ -6,7 +6,6 @@
    later then starts from disk, never from whatever the review was built
    from, and never hits a save conflict against a sha nobody asked about. */
 
-import { notifyDiskConflict } from "./diskConflict.ts";
 import { type FileFromDisk, liveEditors } from "./liveEditors.ts";
 import { diskSyncPaths, reviewId, server, sides, stats } from "./payload.ts";
 import { sideKey, uncommittedRef, workingRef } from "./ReviewPayload.ts";
@@ -61,7 +60,9 @@ export const reconcileFiles = async (onDisk: Record<string, string>): Promise<vo
           bumpPayloadVersion();
         }
       } else if (editor.isDirty()) {
-        notifyDiskConflict(path, fresh, editor);
+        // the reader's edit and a change on disk: the save merges them, and
+        // asks only if both changed the same lines
+        void editor.saveNow();
         continue;
       } else {
         editor.applyFromDisk(fresh);

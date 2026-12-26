@@ -7,6 +7,8 @@ import { readFileSync } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
 import { execFileSync } from "node:child_process";
 
+import { parseHeldKey } from "./src/ReviewPayload.ts";
+
 export type ShellReview = { key: string; reviewId?: string; head?: string; aggregate?: boolean; block?: unknown };
 export type Shell = { reviews: ShellReview[]; edits?: { commits: { sha: string; review: string }[] } };
 
@@ -25,7 +27,8 @@ export const reviewOfNotes = (shell: Shell, notes: string, html: string): ShellR
 };
 
 /** what the reviewer was reading when they last spoke on the note: a commit,
-    "held:<branch>", "working"/"uncommitted"/"staged", or undefined - the PR
+    "held:<commit>:<branch>" (or, from an older page, "held:<branch>"),
+    "working"/"uncommitted"/"staged", or undefined - the PR
     read whole */
 export const readingOf = (notes: string, path: string, line: number): string | undefined => {
   const thread = (JSON.parse(readFileSync(notes, "utf8")) as Record<string, { line?: number; messages?: { from?: string; commit?: string }[] }[]>)[path]?.find(
@@ -55,7 +58,7 @@ export const editPlaceOf = (repo: string, shell: Shell, review: ShellReview, rea
     throw new Error("the note was written reading what is staged, which isn't edited from the page - edit under working, on disk");
   }
   const branch =
-    reading?.startsWith("held:") === true ? reading.slice("held:".length)
+    reading?.startsWith("held:") === true ? (parseHeldKey(reading)?.branch ?? review.head)
     : reading !== undefined && !onDisk ?
       (shell.reviews.find((candidate) => candidate.key === shell.edits?.commits.find((commit) => commit.sha === reading)?.review)?.head ?? review.head)
     : review.head;
@@ -78,7 +81,13 @@ export const editLink = (shell: Shell, review: ShellReview, place: EditPlace, pa
     // the PR the hold is on, where the page carries its review
     const own = shell.reviews.find((candidate) => candidate.head === place.branch && candidate.aggregate !== true && candidate.block !== undefined);
     params.set("review", (own ?? review).key);
-    params.set("commit", `held:${place.branch}`);
+    // the commit the edits were made at, where the note says - a commit it
+    // was read at, or the edits' own stop; otherwise the PR's edits by name
+    const anchor =
+      place.reading !== undefined && /^[0-9a-f]{40}$/.test(place.reading) ? place.reading
+      : place.reading === undefined ? undefined
+      : parseHeldKey(place.reading)?.anchor;
+    params.set("commit", anchor === undefined ? `held:${place.branch}` : `held:${anchor}:${place.branch}`);
   }
   params.set("file", path);
   return `?${params.toString()}`;
