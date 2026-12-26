@@ -198,15 +198,16 @@ const pollState = async (): Promise<void> => {
     takeServerChanged(state.changed);
   }
   followRebuildProgress(state.rebuild);
-  // what moves the page waits while the reader is using it: the next poll
-  // takes it in once they pause
+  // what moves the page's rows waits while the reader is using it: the next
+  // poll takes it in once they pause. Where edits save to - the checkout,
+  // review edits - never waits: a save must go where it belongs now
   if (!readerBusy()) {
     await followBuild(state.build);
     await followScope(state.scope);
     await followStops(state.stops);
-    await followHolds(state.holds, state.stale);
-    followCheckout(state.checkout, state.stack);
   }
+  await followHolds(state.holds, state.stale);
+  followCheckout(state.checkout, state.stack);
   followUnpushed(state.unpushed, state.pushes);
   // with the rows now as the disk has them, every ticked file is checked
   // against what it was ticked of - it may have changed while no page was

@@ -62,7 +62,7 @@ export const Group = memo(function Group({ group, index, files, open, state }: G
           onTick={(on) => state.actions.tickGroup(index, on)}
         />
         <span class="group-title">
-          Chapter {index + 1}: {group.title}
+          {group.live === true ? group.title : `Chapter ${index + 1}: ${group.title}`}
         </span>
         <span class="group-count">
           {done}/{files.length} files

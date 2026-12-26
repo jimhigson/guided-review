@@ -680,7 +680,7 @@ the working tree, a file newly changed, a rename, and the server printing
   where it reads best, with a note like every other item.
 - **If no chapter fits, create one** with a title and a blurb, at the point
   in the reading order where it belongs. Don't just add it at the end.
-- **Never leave it in "Changed since this review was written".** That
+- **Never leave it in "CATCH ALL".** That
   chapter is only a holding place until you place the file.
 - **A file left out on purpose** (a lockfile, generated code) goes in
   `leftOut`, not in a chapter.
@@ -851,8 +851,8 @@ others degrade safely to read-only-with-notes.
   or a per-commit reading.
 - **The file list:** the server compares the scope as it is now with the
   reading order. A file that came into scope since the build (new,
-  newly changed, or renamed) gets a row in a last chapter, "Changed since
-  this review was written", with a live diff. The server prints `new in
+  newly changed, or renamed) gets a row in a last chapter, "CATCH ALL",
+  with no chapter number, and a live diff. The server prints `new in
   scope: <path> - not in the reading order` for each one. When you see that,
   place the file in its chapter, or a new one if none fits (see "A file new
   to the PR goes in its chapter" in section 7). Files that were
@@ -1688,6 +1688,18 @@ diffs stay in `ui-monospace`.
   written while reading it (their first message's `commit`).
   The bar lives inside `header.top`, so the measured `--header-height` — and
   everything sticky under it — already accounts for it.
+- **One chapter at a time, reading by chapter.** With the contents on
+  "chapters", the main pane shows only the chapter being read, with the
+  chapters before and after it as buttons underneath. Going to a file in
+  another chapter, from the contents, a link or Space, shows that chapter.
+  On "fs tree" or "diff size" every file is on the page, as before. The e2e
+  scenarios read across chapters, so their pages set
+  `localStorage.guidedReviewAllChapters = "1"`; `readerPage` opens one as a
+  reader has it (scenario AQ).
+- **A ticked file is a pill only when nothing is left to do with it**: not
+  changed since it was read, and no thread on it still open, whether it waits
+  for the reader or for an answer to them. Otherwise it's a whole row, still
+  ticked.
 - **A contents sidebar**, sticky beside the reading order: every group and
   every file as a tree, each with its own checkbox and `done/total`, the file
   ticks and the row ticks being the same state. Its three views - chapters,

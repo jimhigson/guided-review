@@ -2999,3 +2999,22 @@ button.busy-button.is-busy { cursor: progress; }
   margin-inline-end: 0.35em;
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ink-soft) 35%, transparent);
 }
+
+/* reading by chapter, one at a time: the chapters either side, under it */
+.chapter-nav {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  margin: 2rem 0 1rem;
+}
+.chapter-nav button {
+  font: inherit;
+  color: var(--accent);
+  background: none;
+  border: 1px solid var(--rule);
+  border-radius: 4px;
+  padding: 0.5rem 0.9rem;
+  cursor: pointer;
+}
+.chapter-nav button:hover { border-color: var(--accent); }
+.chapter-nav-next { margin-inline-start: auto; }

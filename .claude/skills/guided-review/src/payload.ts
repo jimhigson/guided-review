@@ -322,7 +322,7 @@ selectReview(
   ),
 );
 
-export const liveChapterTitle = "Changed since this review was written";
+export const liveChapterTitle = "CATCH ALL";
 
 /** the served review's commit bar, as the server last listed it */
 export let stops: ReviewStop[] = [];

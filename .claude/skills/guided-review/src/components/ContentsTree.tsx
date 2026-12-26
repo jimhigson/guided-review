@@ -9,7 +9,7 @@ import { useTree } from "@headless-tree/react";
 import { type ComponentChildren, type VNode } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 
-import { threadsOfFiles } from "../commentCounts.ts";
+import { hasOpenThread, threadsOfFiles } from "../commentCounts.ts";
 import { githubStore } from "../github.ts";
 import { notesStore } from "../notes.ts";
 import { files as reviewFiles, tickKeyOf } from "../payload.ts";
@@ -396,7 +396,13 @@ export const ContentsTree = ({ state, nodes, label, as: Container, rootClass }: 
     half read: with the rest, a whole row */
 export const readFirst = (state: ReadingState, list: ContentsNode[]): ContentsNode[] => {
   const changed = changedSinceRead.get();
+  const notes = notesStore.get();
+  const github = githubStore.get();
+  // as the pills are: read, not changed since, and no question open on it
   const ticked = (node: ContentsNode): boolean =>
-    node.kind === "file" && state.ticked.has(tickKeyOf(node.file)) && !changed.has(tickKeyOf(node.file));
+    node.kind === "file" &&
+    state.ticked.has(tickKeyOf(node.file)) &&
+    !changed.has(tickKeyOf(node.file)) &&
+    !hasOpenThread(notes[node.file.path] ?? [], github, node.file.path);
   return [...list.filter(ticked), ...list.filter((node) => !ticked(node))];
 };
