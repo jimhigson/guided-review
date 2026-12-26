@@ -192,19 +192,26 @@ export const markChangedSinceRead = (key: string): void => {
     clearChangedSinceRead(key);
     return;
   }
-  if (now !== undefined && now === was) {
-    clearChangedSinceRead(key);
-    return;
-  }
-  if (now === undefined || changedSinceRead.get().has(key)) {
-    return;
-  }
-  if (was === undefined) {
+  if (now !== undefined && was === undefined) {
     // ticked before ticks said what of: take it as of what is here now
     readAs.set(key, now);
-    return;
   }
-  changedSinceRead.set(new Set([...changedSinceRead.get(), key]));
+  // whether it changed since is the server's call (takeServerChanged)
+};
+
+/** when each file was read again here - the server's word on it, asked
+    before that landed, is about the read before */
+const readHere = new Map<string, number>();
+
+/** which ticked files changed since they were read, as the server judged
+    it: what the page draws, and the only place it comes from */
+export const takeServerChanged = (keys: readonly string[]): void => {
+  const settled = Date.now() - 6_000;
+  const next = new Set(keys.filter((key) => current.has(key) && (readHere.get(key) ?? 0) < settled));
+  const was = changedSinceRead.get();
+  if (next.size !== was.size || [...next].some((key) => !was.has(key))) {
+    changedSinceRead.set(next);
+  }
 };
 
 /** what is read now is the file as it is: its changes since are read too */
@@ -214,6 +221,7 @@ export const markReadAgain = (key: string): void => {
     return;
   }
   readAs.set(key, now);
+  readHere.set(key, Date.now());
   keepTicked(now, key);
   clearChangedSinceRead(key);
   saveTicks(current);

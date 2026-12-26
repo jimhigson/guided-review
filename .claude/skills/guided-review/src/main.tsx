@@ -56,8 +56,7 @@ import {
   type TickEntry,
   ticksAreInFlight,
   tickWritesStarted,
-  ticksSignature,
-} from "./ticks.ts";
+  ticksSignature, takeServerChanged } from "./ticks.ts";
 import "./page.css";
 
 /* ---- the page follows the working tree ------------------------------------
@@ -65,6 +64,7 @@ import "./page.css";
    diff and in the note's own thread */
 
 type ServerState = {
+  changed?: string[] | null;
   /** which page code the server serves now */
   client?: string;
   notes: Notes;
@@ -192,6 +192,11 @@ const pollState = async (): Promise<void> => {
   }
 
   await reconcileFiles(state.files);
+  // which reads changed since, with the rows' text now as the server judged
+  // it - drawn against the text it was judged of
+  if (Array.isArray(state.changed) && reviewId === polledFor) {
+    takeServerChanged(state.changed);
+  }
   followRebuildProgress(state.rebuild);
   // what moves the page waits while the reader is using it: the next poll
   // takes it in once they pause
@@ -321,7 +326,10 @@ const main = async (): Promise<void> => {
   // without it, a chapter would show read and then, a moment later, half
   // read. Not waited on for long: a server slow to answer still gets a page
   if (server !== undefined) {
-    await Promise.race([pollState(), new Promise((resolve) => setTimeout(resolve, 1_000))]);
+    // waited for, so the first paint is right: the files in scope now and
+    // which reads are half. Only a server that doesn't answer at all gets a
+    // page drawn from the build alone
+    await Promise.race([pollState(), new Promise((resolve) => setTimeout(resolve, 15_000))]);
   }
   mountApp(root, initialTicks);
 

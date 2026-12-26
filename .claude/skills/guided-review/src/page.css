@@ -213,6 +213,7 @@ header.top {
 
 .track {
   flex: 1;
+  display: flex;
   height: 8px;
   background: var(--rule);
   overflow: hidden;
@@ -223,6 +224,9 @@ header.top {
   background: var(--accent);
   transition: width 160ms ease-out;
 }
+
+/* read, then changed since: the half-read colour */
+.fill-half { background: var(--mod); }
 
 .count {
   font-family: var(--display);

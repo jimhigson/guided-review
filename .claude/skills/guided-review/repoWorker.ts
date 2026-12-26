@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 /* Works out the checkout's state for the server (repoRead.ts), off its main
  * thread: what it takes is dozens of git commands for a stack, and the
  * server must go on answering the page - its notes, its ticks, a switch to
@@ -54,7 +55,19 @@ const refsNow = (headText: string): string =>
     line. Without optional locks: a background read must never hold the
     index lock while the reader runs git themselves */
 const worktreeNow = (): string => {
-  const status = gitOut(repo, "--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all") ?? "";
+  // not trimmed: the first entry's status starts with a space where the
+  // index has no change (" M a.ts"), and its path is after the first three
+  let status: string;
+  try {
+    status = execFileSync("git", ["--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all"], {
+      cwd: repo,
+      encoding: "utf8",
+      maxBuffer: 512 * 1_024 * 1_024,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+  } catch {
+    status = "";
+  }
   const stamps = status
     .split("\0")
     .filter((entry) => entry.length > 3)

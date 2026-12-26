@@ -2067,6 +2067,9 @@ const handlePost = (
       respondJson(response, 200, {
         notes: store.readNotes(),
         ticked: store.readTicks(),
+        // which ticked files changed since they were read: the server's call,
+        // the page draws it
+        changed: at?.changed ?? null,
         // the PR's comments and what its CI said, where the page doesn't
         // have them as they are already - they are big, and seldom change
         ...(body.githubAt === undefined || body.githubAt !== (github?.fetchedAt ?? null) ? { github } : {}),
