@@ -417,6 +417,8 @@ export type Plan = {
   moves: Move[];
   /** every commit remade, old to new - for whatever recorded the old ones */
   replaced: Map<string, string>;
+  /** the commit the edits became - a new one, or the amended one */
+  made?: string;
   conflict?: Conflict;
   /** why it can't be done as things stand, for the reader */
   refused?: string;
@@ -493,7 +495,7 @@ export const planCommitHold = (
   const tip = refValue(repo, `refs/heads/${branch}`);
   const short = anchor.slice(0, 7);
   if (held === undefined) {
-    return { moves: [], replaced: new Map(), refused: `There are no edits on ${short} any more - they were committed or discarded already. Reload to see where things are.` };
+    return { moves: [], replaced: new Map(), refused: `There are no edits on ${short} any more - they were committed or discarded already.` };
   }
   if (tip === undefined) {
     return { moves: [], replaced: new Map(), refused: `There is no branch ${branch} in this checkout any more, so there's nothing to commit the edits to.` };
@@ -502,7 +504,7 @@ export const planCommitHold = (
     return {
       moves: [],
       replaced: new Map(),
-      refused: `The edits were made on ${short} "${subjectOf(repo, held.anchor)}", which isn't part of ${branch} any more - it was rewritten or dropped since. Reload to see them against what it is now.`,
+      refused: `The edits were made on ${short} "${subjectOf(repo, held.anchor)}", which isn't part of ${branch} any more - it was rewritten or dropped since.`,
     };
   }
   const replaced = new Map<string, string>();
@@ -525,7 +527,7 @@ export const planCommitHold = (
   if ("conflict" in replayed) {
     return { moves: [], replaced, conflict: replayed.conflict };
   }
-  return { moves: [{ branch, from: tip, to: replayed.tip }], replaced };
+  return { moves: [{ branch, from: tip, to: replayed.tip }], replaced, made };
 };
 
 /**
@@ -748,6 +750,92 @@ export const rewrittenAs = (repo: string, commit: string, branch: string): strin
   return matches.length === 1 ? matches[0]?.[0] : undefined;
 };
 
+/**
+ * the commits a branch had at `was` and doesn't at `now`, each matched to
+ * what it was remade as - an amend, a rebase, a reword, a fixup, made
+ * anywhere: by its change (`git patch-id`), else by its author, date and
+ * subject, else by its author and date or by its subject, where exactly one
+ * commit on each side has them. Read as the move is seen (serve.ts follows
+ * the branches as they move), so it is only ever asked of a move just made
+ */
+export const matchRewritten = (repo: string, was: string, now: string, limit = 300): Map<string, string> => {
+  const format = "%H%x00%an <%ae> %ad%x00%s";
+  const commitsIn = (range: string): { sha: string; who: string; subject: string }[] =>
+    run(repo, ["log", "-n", String(limit), "--date=raw", `--format=${format}`, range])
+      .stdout.split("\n")
+      .filter((line) => line !== "")
+      .map((line) => {
+        const [sha = "", who = "", subject = ""] = line.split("\u0000");
+        return { sha, who, subject };
+      });
+  const gone = commitsIn(`${now}..${was}`);
+  const made = commitsIn(`${was}..${now}`);
+  const matched = new Map<string, string>();
+  if (gone.length === 0 || made.length === 0) {
+    return matched;
+  }
+  const patchIds = (range: string): Map<string, string> => {
+    const log = run(repo, ["log", "-n", String(limit), "-p", "--no-color", "--no-ext-diff", "--format=commit %H", range]);
+    const ids = run(repo, ["patch-id", "--stable"], { input: log.stdout });
+    return new Map(
+      ids.stdout
+        .split("\n")
+        .filter((line) => line !== "")
+        .map((line) => {
+          const [id = "", sha = ""] = line.split(" ");
+          return [sha, id] as const;
+        }),
+    );
+  };
+  const goneIds = patchIds(`${now}..${was}`);
+  const madeIds = patchIds(`${was}..${now}`);
+  const taken = new Set<string>();
+  const left = (): typeof made => made.filter((commit) => !taken.has(commit.sha));
+  const pair = (from: string, to: string): void => {
+    matched.set(from, to);
+    taken.add(to);
+  };
+  for (const commit of gone) {
+    const id = goneIds.get(commit.sha);
+    const same = id === undefined ? undefined : left().find((other) => madeIds.get(other.sha) === id);
+    if (same !== undefined) {
+      pair(commit.sha, same.sha);
+    }
+  }
+  const unique = (by: (commit: (typeof made)[number]) => string): void => {
+    const rest = gone.filter((commit) => !matched.has(commit.sha));
+    for (const commit of rest) {
+      const mine = rest.filter((other) => by(other) === by(commit));
+      const theirs = left().filter((other) => by(other) === by(commit));
+      if (mine.length === 1 && theirs.length === 1 && theirs[0] !== undefined) {
+        pair(commit.sha, theirs[0].sha);
+      }
+    }
+  };
+  unique((commit) => `${commit.who}\u0000${commit.subject}`);
+  unique((commit) => commit.who);
+  unique((commit) => commit.subject);
+  return matched;
+};
+
+/** a commit followed through the rewrites seen of it, to the newest - one
+    still on `branch`, where one is */
+const followedOn = (repo: string, commit: string, branch: string, seen: ReadonlyMap<string, string>): string | undefined => {
+  let at = seen.get(commit);
+  for (let step = 0; at !== undefined && step < 50; step += 1) {
+    if (onBranch(repo, at, branch)) {
+      return at;
+    }
+    at = seen.get(at);
+  }
+  return undefined;
+};
+
+/** what a commit no longer on its branch became there: a rewrite the server
+    saw happen, else the commit with its author, date and subject */
+export const becameOn = (repo: string, commit: string, branch: string, seen: ReadonlyMap<string, string> = new Map()): string | undefined =>
+  followedOn(repo, commit, branch, seen) ?? rewrittenAs(repo, commit, branch);
+
 /** a PR's kept edits whose commit is no longer part of it - rewritten or
     dropped since they were made - with what it became, where that is known,
     and the files they clash with it in */
@@ -757,11 +845,19 @@ export type StrandedHold = Held & { branch: string; rewrittenAs?: string; clash:
  * edits stranded by a commit rewritten anywhere - by an agent, in a
  * terminal - carried onto what it became, where they go onto it cleanly:
  * one ref transaction per PR, the old edits backed up. What can't be carried
- * stays, and is returned, for the page to show against the old version
+ * stays, and is returned, for the page to show against the old version.
+ * `seen` is what the server saw commits rewritten as, as it happened
+ * (matchRewritten); `moved` says, by branch, which commit each carried set
+ * was made at and is now at
  */
-export const carryStranded = (repo: string, layers: string[]): { carried: string[]; stranded: StrandedHold[] } => {
+export const carryStranded = (
+  repo: string,
+  layers: string[],
+  seen: ReadonlyMap<string, string> = new Map(),
+): { carried: string[]; stranded: StrandedHold[]; moved: { branch: string; from: string; to: string }[] } => {
   const carried: string[] = [];
   const stranded: StrandedHold[] = [];
+  const moved: { branch: string; from: string; to: string }[] = [];
   for (const branch of layers) {
     if (refValue(repo, `refs/heads/${branch}`) === undefined) {
       continue;
@@ -772,7 +868,7 @@ export const carryStranded = (repo: string, layers: string[]): { carried: string
       if (onBranch(repo, held.anchor, branch)) {
         continue;
       }
-      const onto = rewrittenAs(repo, held.anchor, branch);
+      const onto = becameOn(repo, held.anchor, branch, seen);
       if (onto === undefined) {
         stranded.push({ ...held, branch, clash: [] });
         continue;
@@ -782,9 +878,14 @@ export const carryStranded = (repo: string, layers: string[]): { carried: string
     }
     const commands = carryRefs(repo, [branch], replaced);
     if (commands.length > 0) {
-      const moved = run(repo, ["update-ref", "--stdin"], { input: ["start", ...commands, "commit", ""].join("\n") });
-      if (moved.status === 0) {
+      const done = run(repo, ["update-ref", "--stdin"], { input: ["start", ...commands, "commit", ""].join("\n") });
+      if (done.status === 0) {
         carried.push(branch);
+        for (const held of left) {
+          if (refValue(repo, held.ref) !== held.commit) {
+            moved.push({ branch, from: held.anchor, to: replaced.get(held.anchor) ?? held.anchor });
+          }
+        }
       }
     }
     for (const held of left) {
@@ -795,7 +896,7 @@ export const carryStranded = (repo: string, layers: string[]): { carried: string
       }
     }
   }
-  return { carried, stranded };
+  return { carried, stranded, moved };
 };
 
 /** a conflict set up to be resolved in a scratch worktree: the new parent

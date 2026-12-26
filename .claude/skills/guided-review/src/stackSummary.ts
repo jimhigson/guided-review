@@ -1,21 +1,21 @@
 /* every other PR of the stack as its pill shows it - how much of it is read,
-   and its comment threads - in one ask of the server (GET /stack), made as
-   the stack bar comes up, after each switch, and every so often while it is
-   up, since a PR out of view is still being read and answered elsewhere.
-   The server works the counts out from what it already keeps: the page
-   never holds another PR's payload just to count its rows. A page opened
-   without a server counts from the payloads it carries (stackProgress.ts) */
+   and its comment threads - as the server's state has it (`prs`; repoSync.ts
+   takes it in), since a PR out of view is still being read and answered
+   elsewhere. The server works the counts out from what it already keeps:
+   the page never holds another PR's payload just to count its rows. A page
+   opened without a server counts from the payloads it carries
+   (stackProgress.ts) */
 
 import { useEffect } from "preact/hooks";
 
 import { type CommentThread, siblingCommentsStore, threadsOfReview } from "./commentCounts.ts";
 import { type GithubReview } from "./githubTypes.ts";
 import { type Notes } from "./notes.ts";
-import { activeReview, server, shell } from "./payload.ts";
+import { activeReview, server } from "./payload.ts";
 import { loadStackProgress, type StackProgress, stackProgressStore } from "./stackProgress.ts";
 import { makeStore } from "./stores.ts";
 
-type Summary = Record<
+export type Summary = Record<
   string,
   {
     progress: StackProgress | null;
@@ -29,17 +29,14 @@ type Summary = Record<
     view may have been built again since the page loaded it */
 export const builtHeadsStore = makeStore<Record<string, string>>({});
 
-const refreshEveryMs = 10_000;
+let taken: { summary: Summary; active: string } | undefined;
 
-export const loadStackSummary = async (): Promise<void> => {
-  if (server === undefined || shell.reviews.length < 2) {
+/** the stack's PRs as the server's state has them, taken in */
+export const followPrs = (summary: Summary | null | undefined): void => {
+  if (summary === null || summary === undefined || (taken?.summary === summary && taken.active === activeReview.key)) {
     return;
   }
-  const response = await fetch("/stack").catch(() => undefined);
-  if (response?.ok !== true) {
-    return;
-  }
-  const summary = (await response.json().catch(() => ({}))) as Summary;
+  taken = { summary, active: activeReview.key };
   const progress: Record<string, StackProgress> = {};
   const comments: Record<string, CommentThread[]> = {};
   const heads: Record<string, string> = {};
@@ -61,15 +58,12 @@ export const loadStackSummary = async (): Promise<void> => {
   }
 };
 
-/** keeps every other PR's pill up to date while the stack bar is up */
+/** a page opened without a server counts every PR's pill from the payloads
+    it carries, as the stack bar comes up */
 export const useStackSummary = (): void => {
   useEffect(() => {
     if (server === undefined) {
       void loadStackProgress();
-      return;
     }
-    void loadStackSummary();
-    const timer = setInterval(() => void loadStackSummary(), refreshEveryMs);
-    return () => clearInterval(timer);
   }, []);
 };

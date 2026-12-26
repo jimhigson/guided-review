@@ -19,7 +19,7 @@ import { dirname, join, relative, resolve } from "node:path";
 import { forkBaseOf } from "./forkPoint.ts";
 import { nameOfCommit, pushStateOf, isBehindHere } from "./reviewAssembly.ts";
 import { parseNameStatus, type ScopeFile, scopeFiles, untrackedFiles } from "./scopeFiles.ts";
-import { carryHold, holdsOn, onBranch, renamesBetween, rewrittenAs, staleAbove, subjectOf } from "./stackEdit.ts";
+import { becameOn, carryHold, countsBetween, fileAt, holdsOn, onBranch, renamesBetween, staleAbove, subjectOf } from "./stackEdit.ts";
 import { isImagePath } from "./src/imagePaths.ts";
 import { changeIdOf, hashOf } from "./src/sinceTicked.ts";
 import { type EditIndex, type PushState, type ReviewStop, stagedRef, tickKey, workingRef } from "./src/ReviewPayload.ts";
@@ -98,10 +98,16 @@ export type HeldNow = {
   /** made on a version of the commit the PR no longer has - rewritten or
       dropped since - and not carried onto what it became: what that is,
       where it is known, and the files where the two edit the same lines */
-stranded?: { rewrittenAs?: string; clash: string[] };
+  stranded?: { rewrittenAs?: string; clash: string[] };
   /** when they were last saved, seconds since the epoch */
   madeAt?: number;
+  /** each file as the rows showing it need it: what it was at the commit
+      they were made at, and what it is kept as */
+  sides?: Record<string, HeldSide>;
 };
+
+/** one kept file, both sides, and its lines added and removed */
+export type HeldSide = { before: string; after: string; sha: string; added: number; removed: number };
 
 export type ReviewEdits = { branch: string; anchor: string; tip: boolean };
 
@@ -331,8 +337,10 @@ export class RepoReader {
   }
 
   /** every PR's kept edits, one set per commit they were made at, with
-      what the page needs to show them */
-  holds(): HeldNow[] {
+      what the page needs to show them. `seen` is what the server saw
+      commits rewritten as (matchRewritten), so edits whose commit was
+      rewritten are matched to what it became */
+  holds(seen: ReadonlyMap<string, string> = new Map()): HeldNow[] {
     return this.layers().flatMap((branch) =>
       holdsOn(this.repo, branch).map((held) => {
         const kept: HeldNow = {
@@ -348,7 +356,7 @@ export class RepoReader {
         if (gitOut(this.repo, "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`) === undefined || onBranch(this.repo, held.anchor, branch)) {
           return kept;
         }
-        const became = rewrittenAs(this.repo, held.anchor, branch);
+        const became = becameOn(this.repo, held.anchor, branch, seen);
         const carried = became === undefined ? undefined : carryHold(this.repo, held, became);
         return {
           ...kept,
@@ -359,6 +367,31 @@ export class RepoReader {
         };
       }),
     );
+  }
+
+  /** a set of kept edits' files, both sides: what each was at the commit
+      they were made at, and what it is kept as - by the commit holding
+      them, which no save changes without making another */
+  #heldSides = new Map<string, Record<string, HeldSide>>();
+
+  heldSides(held: HeldNow): Record<string, HeldSide> {
+    const key = `${held.anchor} ${held.commit}`;
+    const known = this.#heldSides.get(key);
+    if (known !== undefined) {
+      return known;
+    }
+    const sides: Record<string, HeldSide> = {};
+    for (const file of held.files) {
+      const after = file.status === "D" ? "" : fileAt(this.repo, held.commit, file.path);
+      const [added, removed] = countsBetween(this.repo, held.anchor, held.commit, file.path);
+      sides[file.path] = { before: fileAt(this.repo, held.anchor, file.from ?? file.path), after, sha: sha256(after), added, removed };
+    }
+    // only the sets kept now: one saved again is another commit
+    if (this.#heldSides.size > 200) {
+      this.#heldSides.clear();
+    }
+    this.#heldSides.set(key, sides);
+    return sides;
   }
 
   /** the PRs left on an older head of the one below */

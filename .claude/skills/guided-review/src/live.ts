@@ -18,7 +18,7 @@ import { makeStore } from "./stores.ts";
 
 export type LiveView = {
   /** what every PR's page shares */
-  page: { client?: string; stack?: string; [part: string]: unknown };
+  page: { client?: string; [part: string]: unknown };
   /** each watched review's own, by review id */
   reviews: Record<string, Record<string, unknown> | undefined>;
 };
@@ -109,8 +109,18 @@ export const followLive = (follower: () => void): void => {
 
 /** one of the reader's actions, done by the server: what it said, once it
     has - status 0 where the server isn't there to say */
+/** when the page last moved the repo itself - a commit, an amend, a
+    discard, a restack, a switch - whose effect is taken in at once, the
+    reader busy or not (repoSync.ts) */
+let movedAt = 0;
+const moves = new Set(["held/commit", "held/discard", "restack", "switch", "held/save"]);
+export const movedLately = (ms: number): boolean => Date.now() - movedAt < ms;
+
 export const act = (action: string, args: Record<string, unknown>, review: string = reviewId): Promise<ActResult> =>
   new Promise((resolve) => {
+    if (moves.has(action)) {
+      movedAt = Date.now();
+    }
     if (socket?.readyState !== WebSocket.OPEN) {
       resolve({ status: 0, result: undefined });
       return;

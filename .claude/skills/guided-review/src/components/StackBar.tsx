@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "preact/hooks";
 
 import { prTip } from "../barTips.ts";
-import { adoptCheckout, checkoutStore, type CheckoutNow } from "../checkoutSync.ts";
+import { checkoutStore } from "../checkoutSync.ts";
 import { type CommentThread, useReviewComments, useSiblingComments } from "../commentCounts.ts";
 import { heldBusyStore, restack } from "../heldActions.ts";
 import { BusyButton } from "./BusyButton.tsx";
@@ -9,6 +9,7 @@ import { staleStore } from "../heldSync.ts";
 import { pushesStore, pushLabel, pushTip, unpushedStore } from "../pushState.ts";
 import { rebuildProgressStore } from "../rebuildProgress.ts";
 import { prName } from "../prName.ts";
+import { act } from "../live.ts";
 import { liveEditors } from "../liveEditors.ts";
 import { activeReview, files, holds, server, shell, tickKeyOf } from "../payload.ts";
 import { type ReadingState } from "../readingState.ts";
@@ -31,22 +32,17 @@ const switchCheckoutTo = async (branch: string): Promise<void> => {
   if (server === undefined) {
     return;
   }
-  const dirty = [...liveEditors.values()].some((editor) => editor.isDirty());
-  if (dirty && !window.confirm(`Unsaved edits are lost on switching the checkout to ${branch}. Switch anyway?`)) {
-    return;
-  }
-  const response = await fetch("/switch", {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "X-Review-Token": server.token },
-    body: JSON.stringify({ branch }),
-  }).catch(() => undefined);
-  if (response?.ok === true) {
-    // taken in where the reader is: the folds, the scroll, the notes stay
-    adoptCheckout(((await response.json()) as { checkout?: CheckoutNow | null }).checkout);
+  // whatever is typed is saved first, where it saves now; one that can't be
+  // yet saves where its row saves after the switch, merged with what is there
+  await Promise.all([...liveEditors.values()].map((editor) => editor.saveNow()));
+  const done = await act("switch", { branch });
+  if (done.status === 200) {
+    // the checkout comes as the server's state, before this answer: taken in
+    // where the reader is - the folds, the scroll, the notes stay
     toast(`checked out ${branch}`, "done");
     return;
   }
-  const said = response === undefined ? "the review server didn't answer" : ((await response.json()) as { error?: string }).error;
+  const said = done.status === 0 ? "the review server didn't answer" : (done.result as { error?: string } | undefined)?.error;
   toast(`couldn't switch to ${branch}: ${said ?? "unknown error"}`, "warn");
 };
 

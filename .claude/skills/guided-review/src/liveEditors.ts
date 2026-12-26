@@ -35,6 +35,9 @@ export type LiveEditor = {
       branch's own content - in place of the disk's; one now saved to disk
       keeps what it has, until the poll says what the disk holds */
   retarget: (committed: { after: string; sha: string; counts: [number, number] } | undefined) => void;
+  /** the row's commit was rewritten: the same editor, under its new key
+      (rewrites.ts) */
+  rekey: (nextKey: string, nextCommit: string | undefined) => void;
 };
 
 export const liveEditors = new Map<string, LiveEditor>();

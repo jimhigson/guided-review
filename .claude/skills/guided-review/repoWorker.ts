@@ -27,6 +27,7 @@ import {
   type StoreLike,
 } from "./repoRead.ts";
 import { type RepoSnapshot, type SnapshotAsk, type StoreSnapshot } from "./repoSnapshots.ts";
+import { matchRewritten } from "./stackEdit.ts";
 
 const reader = new RepoReader((workerData as { repo: string }).repo);
 const repo = reader.repo;
@@ -78,6 +79,38 @@ const worktreeNow = (): string => {
 
 type Global = Omit<RepoSnapshot, "stores" | "at" | "tookMs" | "headFile" | "headText">;
 
+/* every commit of a PR's branch seen rewritten since the server started, old
+   to new: as each branch moves - an amend, a rebase, a reword, anywhere -
+   the commits it no longer has are matched to what they became. Kept for
+   the page to carry what it was reading across the rewrite, and for edits
+   kept on a rewritten commit to move with it. The newest thousand */
+const rewrites = new Map<string, string>();
+const keptRewrites = 1_000;
+
+/** what the branches' moves since the last look rewrote */
+const followMoves = (before: Record<string, string> | undefined, now: Map<string, string>): void => {
+  if (before === undefined) {
+    return;
+  }
+  for (const branch of reader.layers()) {
+    const was = before[branch];
+    const is = now.get(branch);
+    if (was === undefined || is === undefined || was === is || gitOut(repo, "merge-base", "--is-ancestor", was, is) !== undefined) {
+      continue;
+    }
+    for (const [old, made] of matchRewritten(repo, was, is)) {
+      rewrites.delete(old);
+      rewrites.set(old, made);
+    }
+  }
+  for (const old of rewrites.keys()) {
+    if (rewrites.size <= keptRewrites) {
+      break;
+    }
+    rewrites.delete(old);
+  }
+};
+
 const cache: {
   refsKey: string;
   shellVersion: number;
@@ -124,6 +157,8 @@ const snapshot = (ask: SnapshotAsk): RepoSnapshot => {
   if (refsMoved) {
     const editable = reader.editable();
     const pushes = reader.pushes();
+    const heads = reader.heads();
+    followMoves(cache.global?.heads, heads);
     cache.global = {
       editable,
       reviewEdits: reader.reviewEditsAt() ?? null,
@@ -131,9 +166,10 @@ const snapshot = (ask: SnapshotAsk): RepoSnapshot => {
       mid: reader.midOperation(),
       pushes,
       unpushed: RepoReader.unpushedOf(pushes),
-      holds: reader.holds(),
+      holds: reader.holds(rewrites).map((held) => ({ ...held, sides: reader.heldSides(held) })),
       stale: reader.stale(),
-      heads: Object.fromEntries(reader.heads()),
+      heads: Object.fromEntries(heads),
+      rewrites: Object.fromEntries(rewrites),
     };
     cache.perStore.clear();
     for (const store of stores) {

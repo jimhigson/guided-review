@@ -149,11 +149,16 @@ export const MonacoDiff = ({
       controls.current = undefined;
     };
     // the status is told to the editor below rather than rebuilding it: a
-    // file whose status changes keeps its editor, cursor, undo and all
-  }, [path, fileKey, commit, setCounts, embedded]);
+    // file whose status changes keeps its editor, cursor, undo and all. So
+    // is the row's commit being rewritten: the row is the same one (its id
+    // is the commit's first name, rewrites.ts), reading what it became
+  }, [path, setCounts, embedded]);
   useEffect(() => {
     controls.current?.restatus(fileStatus);
   }, [fileStatus]);
+  useEffect(() => {
+    controls.current?.rekey(fileKey, commit);
+  }, [fileKey, commit]);
 
   if (!embedded) {
     return (

@@ -9,7 +9,6 @@
    kept across it (readingPlace.ts), and the url keeps the PR, commit and
    file. */
 
-import { reloadForOwnChange } from "./checkoutSync.ts";
 import { liveStore } from "./live.ts";
 import { liveEditors } from "./liveEditors.ts";
 import { server } from "./payload.ts";
@@ -46,7 +45,7 @@ const followClient = async (client: string | null | undefined): Promise<void> =>
     updating = false;
     return;
   }
-  reloadForOwnChange();
+  window.location.reload();
 };
 
 // which code the server serves comes over the socket; taken in once the

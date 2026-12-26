@@ -49,6 +49,9 @@ export type RepoSnapshot = {
   stale: string[];
   /** every local branch's head */
   heads: Record<string, string>;
+  /** every commit of a PR seen rewritten since the server started, old to
+      new (repoWorker.ts followMoves) */
+  rewrites: Record<string, string>;
   stores: Record<string, StoreSnapshot>;
   /** when it was worked out, and how long that took */
   at: number;
@@ -141,6 +144,14 @@ export class RepoSnapshots {
       own write - so the next ask waits for one worked out after it */
   invalidate(): void {
     this.#invalidatedAt = performance.now();
+  }
+
+  /** reviews a page is reading now: snapshots work out their commit bars */
+  want(ids: Iterable<string>): void {
+    const now = Date.now();
+    for (const id of ids) {
+      this.#wanted.set(id, now);
+    }
   }
 
   get latest(): RepoSnapshot | undefined {

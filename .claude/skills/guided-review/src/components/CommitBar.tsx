@@ -5,6 +5,7 @@ import { commitTip, prTip } from "../barTips.ts";
 import { activeReview, commits, holds, selectedCommit, shell, stops } from "../payload.ts";
 import { heldKey, isHeldKey, stagedRef, uncommittedRef, workingRef } from "../ReviewPayload.ts";
 import { selectCommitAndRemount } from "../reviewSwitch.ts";
+import { identitiesOf } from "../rewrites.ts";
 import { checkoutStore } from "../checkoutSync.ts";
 import { threadsOfCommit } from "../commentCounts.ts";
 import { isNotRebased, staleStore } from "../heldSync.ts";
@@ -58,6 +59,9 @@ export const CommitBar = () => {
     head === null || checkedOut === null || commits.some((commit) => isHead(commit.sha)) ?
       undefined
     : commits.filter((commit) => !local(commit.sha) && branchOf(commit.sha) === checkedOut).at(-1)?.sha;
+  // each pill by its commit's identity: one rewritten under the page is the
+  // same pill (rewrites.ts)
+  const named = identitiesOf(commits.map((commit) => commit.sha));
 
   return (
     <nav class="commit-bar bar-scrolls" aria-label="Commits in this PR" ref={bar}>
@@ -90,7 +94,7 @@ export const CommitBar = () => {
               ),
             );
         return (
-          <Fragment key={commit.sha}>
+          <Fragment key={named.get(commit.sha) ?? commit.sha}>
           <span class="commit-pill">
             <button
               type="button"
