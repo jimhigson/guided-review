@@ -31,7 +31,14 @@ export type FolderHead = {
 
 /** one entry of a contents view - a file, or something holding files */
 export type ContentsNode =
-  | { kind: "file"; id: string; file: ReviewFile; showDir: boolean }
+  | {
+      kind: "file";
+      id: string;
+      file: ReviewFile;
+      showDir: boolean;
+      /** its pill's directories, where its name alone is another's too */
+      pillDir?: string;
+    }
   | {
       kind: "folder";
       id: string;
@@ -309,6 +316,7 @@ export const ContentsTree = ({ state, nodes, label, as: Container, rootClass }: 
           state={state}
           notes={notes[node.file.path] ?? []}
           showDir={node.showDir}
+          pillDir={node.pillDir}
           item={{
             props: item.getProps(),
             selected: item.isSelected(),

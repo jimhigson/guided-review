@@ -1,4 +1,5 @@
 import { fileHref } from "../fileHref.ts";
+import { distinguishingDirs } from "../paths.ts";
 import { runsByPath } from "../pathRuns.ts";
 import { filesInGroup, groupKeys, groups, tickKeyOf } from "../payload.ts";
 import { type ReadingState } from "../readingState.ts";
@@ -22,7 +23,15 @@ export const GuidedOrder = ({ state }: GuidedOrderProps) => {
 
   const nodes: ContentsNode[] = groups.map((group, index) => {
     const files = filesInGroup(index);
-    const fileNode = (file: (typeof files)[number]): ContentsNode => ({ kind: "file", id: `f:${file.id}`, file, showDir: false });
+    // the chapter's own files with a name in common say where each is from
+    const pillDirs = distinguishingDirs(files.map((file) => file.path));
+    const fileNode = (file: (typeof files)[number]): ContentsNode => ({
+      kind: "file",
+      id: `f:${file.id}`,
+      file,
+      showDir: false,
+      pillDir: pillDirs.get(file.path),
+    });
     const runs = runsByPath(files).flatMap((run, runIndex): ContentsNode[] => {
       const unread = run.files.filter((file) => !isTicked(file));
       if (run.path === "") {

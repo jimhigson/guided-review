@@ -594,6 +594,32 @@ button.tree-file-link:focus-visible { outline: 2px solid var(--accent); outline-
 /* ...but the path itself is ltr, or bidi moves its leading "." to the end */
 .tree-dir > span { direction: ltr; unicode-bidi: embed; }
 
+/* a pill whose name another file in its list shares: the directories that
+   tell them apart, softer than the name and run straight into it - the name
+   keeps its width, and the directories give theirs up first, from the far
+   end. Not faint: the pill is faded already */
+.tree-pill-name {
+  display: flex;
+  align-items: baseline;
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.tree-pill-dir {
+  font-family: var(--mono);
+  font-size: 1rem;
+  color: var(--ink-soft);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex: 0 1000000 auto;
+  min-width: 0;
+  direction: rtl;
+  text-align: left;
+}
+
+.tree-pill-dir > span { direction: ltr; unicode-bidi: embed; }
+
 /* a monorepo package, named from its package.json, wherever a path starts
    inside one - the path after it reads from the package, not the repo root.
    Accent-tinted, outlined and slightly bolder than the path, so a package

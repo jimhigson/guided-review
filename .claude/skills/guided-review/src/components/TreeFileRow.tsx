@@ -31,14 +31,18 @@ export type TreeFileRowProps = {
   notes: Note[];
   /** the fs tree already shows a file's directory in its nesting, so it hides this */
   showDir: boolean;
+  /** what its pill names it by, before its filename, where another file of
+      the same list has that name too (paths.ts distinguishingDirs) */
+  pillDir?: string;
   item?: TreeItemBinding;
 };
 
 /** one file in a contents list: its tick, status/size chip, and a link that
     scrolls the reading order to it - shared by every contents view. Once
     ticked it shrinks to a pill of just the tick and name, which the list
-    flows inline with its ticked neighbours to save vertical space */
-export const TreeFileRow = ({ file, state, notes, showDir, item }: TreeFileRowProps) => {
+    flows inline with its ticked neighbours to save vertical space - named
+    by as much of its path as tells it apart from the rest of the list */
+export const TreeFileRow = ({ file, state, notes, showDir, pillDir, item }: TreeFileRowProps) => {
   const ticked = state.ticked.has(tickKeyOf(file));
   const github = useStore(githubStore);
   // read, then changed since: still a pill, but one that stands out
@@ -51,7 +55,14 @@ export const TreeFileRow = ({ file, state, notes, showDir, item }: TreeFileRowPr
           aria-hidden="true"
         />
       )}
-      <span class="tree-base">{basename(file.path)}</span>
+      {ticked && pillDir !== undefined ?
+        <span class="tree-pill-name">
+          <span class="tree-pill-dir">
+            <span>{pillDir}/</span>
+          </span>
+          <span class="tree-base">{basename(file.path)}</span>
+        </span>
+      : <span class="tree-base">{basename(file.path)}</span>}
       {showDir && !ticked && <TruncatedPathLabel class="tree-dir" path={dirname(file.path)} />}
     </>
   );

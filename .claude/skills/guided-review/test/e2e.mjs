@@ -3687,7 +3687,78 @@ const scenarioAH = async () => {
   server.stop();
 };
 
-const scenarios = { AH: scenarioAH, AG: scenarioAG, AF: scenarioAF, AE: scenarioAE, AD: scenarioAD, AC: scenarioAC, AB: scenarioAB, AA: scenarioAA, Z: scenarioZ, Y: scenarioY, X: scenarioX, W: scenarioW, V: scenarioV, U: scenarioU, T: scenarioT, S: scenarioS, R: scenarioR, Q: scenarioQ, P: scenarioP, O: scenarioO, N: scenarioN, M: scenarioM, L: scenarioL, K: scenarioK, J: scenarioJ, I: scenarioI, H: scenarioH, G: scenarioG, A: scenarioA, B: scenarioB, C: scenarioC, D: scenarioD, E: scenarioE, F: scenarioF };
+/* ── AI: a pill whose name another file shares says which one it is ──────────
+   four SKILL.md in a chapter - two told apart by their nearest directory, two
+   only by the one above that - beside a name of its own, and one more SKILL.md
+   alone in a chapter of its own */
+const scenarioAI = async () => {
+  const S = "AI";
+  const repo = fresh("repo-ai");
+  gitInit(repo);
+  write(repo, { "README.md": "ai\n" });
+  sh("git add . && git commit -qm base && git checkout -qb feature", repo);
+  const skills = [".claude/skills/fetching/SKILL.md", ".claude/skills/guided-review/SKILL.md", "a/x/SKILL.md", "b/x/SKILL.md", "solo.md"];
+  const elsewhere = ["other/SKILL.md"];
+  write(repo, Object.fromEntries([...skills, ...elsewhere].map((path) => [path, `# ${path}\n`])));
+  sh("git add . && git commit -qm files", repo);
+  const { html } = build(
+    repo,
+    "ai",
+    {
+      meta: { title: "AI" },
+      groups: [
+        { title: "Skills", items: skills.map((path) => ({ path, status: "A" })) },
+        { title: "Elsewhere", items: elsewhere.map((path) => ({ path, status: "A" })) },
+      ],
+    },
+    `--mode pr --base main --head HEAD --id ai-${Date.now()}`,
+  );
+  const server = await serve(repo, html);
+  const { page, errors } = await open(server.port);
+  const item = (path) => page.locator(`.tree[role="tree"] [role=treeitem][aria-label="${path}"]`);
+  /** what each pill reads, by its file's path */
+  const pills = () =>
+    page.locator(".tree[role=tree] .tree-file.is-ticked").evaluateAll((nodes) =>
+      Object.fromEntries(nodes.map((node) => [node.getAttribute("aria-label"), node.querySelector(".tree-file-link").textContent])),
+    );
+
+  await item(skills[0]).locator("input.tick").check();
+  await sleep(400);
+  const one = await pills();
+  check(S, "a read file whose name an unread one shares says which it is", one[skills[0]] === "fetching/SKILL.md", JSON.stringify(one));
+  check(S, "...and an unread file gets no pill directories", (await page.locator(".tree[role=tree] .tree-file:not(.is-ticked) .tree-pill-dir").count()) === 0);
+
+  for (const path of [...skills.slice(1), ...elsewhere]) {
+    // a click, not check(): the last of a chapter folds it, taking the box away
+    await item(path).locator("input.tick").click();
+    await sleep(250);
+  }
+  // a chapter read to the end folds; unfold them to see their pills
+  const folded = page.locator('.tree-group-head .caret[aria-expanded="false"]');
+  for (let left = 5; left > 0 && (await folded.count()) > 0; left--) {
+    await folded.first().click();
+    await sleep(200);
+  }
+  await sleep(300);
+  const all = await pills();
+  check(S, "read files sharing a name are told apart by the directory nearest each", all[skills[0]] === "fetching/SKILL.md" && all[skills[1]] === "guided-review/SKILL.md", JSON.stringify(all));
+  check(S, "...going up as far as it takes to tell them apart", all["a/x/SKILL.md"] === "a/x/SKILL.md" && all["b/x/SKILL.md"] === "b/x/SKILL.md", JSON.stringify(all));
+  check(S, "a pill whose name is its own is just the name", all["solo.md"] === "solo.md", JSON.stringify(all));
+  check(S, "a name another chapter shares is no clash in a chapter of its own", all["other/SKILL.md"] === "SKILL.md", JSON.stringify(all));
+  const cut = await page.locator(".tree[role=tree] .tree-pill-dir").evaluateAll((nodes) => nodes.filter((node) => node.scrollWidth > node.clientWidth + 1).map((node) => node.textContent));
+  check(S, "the directories fit in the pill, before the name", cut.length === 0 && (await page.locator(".tree[role=tree] .tree-pill-dir").count()) === 4, JSON.stringify(cut));
+
+  // the diff-size view is one list of every file
+  await page.selectOption('select[aria-label="Contents view"]', "size");
+  await page.waitForSelector('.tree-flat[role="tree"] [role=treeitem]');
+  const flat = await pills();
+  check(S, "in the diff-size view, every file of the list counts", flat["other/SKILL.md"] === "other/SKILL.md" && flat[skills[0]] === "fetching/SKILL.md" && flat["a/x/SKILL.md"] === "a/x/SKILL.md" && flat["solo.md"] === "solo.md", JSON.stringify(flat));
+  check(S, "no page errors", errors.length === 0, errors.slice(0, 3).join(" | "));
+  await page.close();
+  server.stop();
+};
+
+const scenarios = { AI: scenarioAI, AH: scenarioAH, AG: scenarioAG, AF: scenarioAF, AE: scenarioAE, AD: scenarioAD, AC: scenarioAC, AB: scenarioAB, AA: scenarioAA, Z: scenarioZ, Y: scenarioY, X: scenarioX, W: scenarioW, V: scenarioV, U: scenarioU, T: scenarioT, S: scenarioS, R: scenarioR, Q: scenarioQ, P: scenarioP, O: scenarioO, N: scenarioN, M: scenarioM, L: scenarioL, K: scenarioK, J: scenarioJ, I: scenarioI, H: scenarioH, G: scenarioG, A: scenarioA, B: scenarioB, C: scenarioC, D: scenarioD, E: scenarioE, F: scenarioF };
 try {
   browser = await chromium.launch();
 } catch (error) {

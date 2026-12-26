@@ -1625,7 +1625,13 @@ diffs stay in `ui-monospace`.
   middle-click or "open in new tab" opens it in a tab of its own; a plain
   click opens its group and the file itself and scrolls to it; a scroll-spy keeps the file
   being read highlighted, suppressed for a second after a click so an explicit
-  jump isn't overruled by the rows it travelled past. Under 60rem it becomes
+  jump isn't overruled by the rows it travelled past. A ticked file shrinks
+  to a pill of its tick and filename, gathered with the other read files at
+  the top of its list. Where another file in the same list (a chapter, or the
+  whole diff-size list) has the same filename, the pill also shows as many
+  of its directories as it takes to tell them apart, nearest the file first:
+  `fetching/SKILL.md` beside `guided-review/SKILL.md`
+  (`paths.ts` `distinguishingDirs`). Under 60rem it becomes
   an overlay that starts closed and closes again once used. **Comments stay in
   sight**: a file with notes or forge threads carries speech bubbles, one
   for each state any of its threads is in, most pressing first, each with
