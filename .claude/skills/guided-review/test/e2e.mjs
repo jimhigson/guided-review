@@ -5161,7 +5161,7 @@ const scenarioBB = async () => {
   const titles = () => page.locator("main > section.group .group-title").allInnerTexts();
   const dIn = await until(async () => (await rowInfo(page, "d.ts")) ?? undefined, 10_000);
   const last = (await titles()).at(-1) ?? "";
-  check(S, "a file that comes into scope gets a row in the last chapter", dIn !== undefined && /Changed since this review was written/.test(last), JSON.stringify(await titles()));
+  check(S, "a file that comes into scope gets a row in the last chapter, CATCH ALL", dIn !== undefined && last === "CATCH ALL", JSON.stringify(await titles()));
   check(S, "...without a word", (await toasts(page)).length === 0, JSON.stringify(await toasts(page)));
 
   // the agent places it: its row moves there, with no build
