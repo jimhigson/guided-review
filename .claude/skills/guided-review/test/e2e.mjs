@@ -4434,20 +4434,21 @@ const scenarioAL = async () => {
     check(S, "loading a review writes no ticks", tickWrites.length === 0 && readFileSync(ticksFile, "utf8") === ticksBefore, `${tickWrites.length} writes`);
   });
 
-  // ---- a server slow to answer the poll: never two polls out at once
-  await part("a server slow to answer the poll: never two polls out at onc", async () => {
-    let out = 0;
-    let most = 0;
-    await page.route("**/state*", async (route) => {
-      out += 1;
-      most = Math.max(most, out);
-      await sleep(3_000);
-      await route.continue().catch(() => undefined);
-      out -= 1;
-    });
+  // ---- a page left open: it polls nothing, what changes comes over its socket
+  await part("a page left open polls nothing", async () => {
+    const asked = [];
+    const sockets = [];
+    const countAsks = (request) => {
+      const url = new URL(request.url());
+      if (url.port === String(server.port) && request.resourceType() !== "websocket") asked.push(url.pathname);
+    };
+    const countSockets = (socket) => sockets.push(socket.url());
+    page.on("request", countAsks);
+    page.on("websocket", countSockets);
     await sleep(9_000);
-    await page.unroute("**/state*");
-    check(S, "the poll never runs twice at once", most === 1, `${most} at once`);
+    page.off("request", countAsks);
+    page.off("websocket", countSockets);
+    check(S, "a page left open asks the server for nothing, and keeps the one socket it has", asked.length === 0 && sockets.length === 0, JSON.stringify({ asked, sockets }));
     sh("git checkout -q -- m.ts", repo);
   });
 

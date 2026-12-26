@@ -47,18 +47,20 @@ const takeIn = async (): Promise<void> => {
   // labels and pills move nothing
   followUnpushed(page.unpushed, page.pushes);
   followPrs(page.prs);
-  // what moves the page - the stack, the checkout, the commit bar, review
-  // edits - waits while the reader is using it, unless the reader moved it
-  // themselves just now: taken in once they pause
-  if (readerBusy() && !movedLately(10_000) && page.holds !== undefined && reviewPart(view, "stops") !== undefined && firstTaken) {
-    clearTimeout(retry);
-    retry = setTimeout(follow, 1_000);
-    return;
-  }
+  // where an edit is saved - the stack, the checkout, commits remade, review
+  // edits - is taken in at once: one typed now goes where it will be kept
   takeRewrites(page.rewrites, selectedCommit);
   followStack(page.stack);
   await followCheckout(page.checkout);
-  await followStops(reviewPart<StopsState | null>(view, "stops"));
+  // the commit bar's stops change the rows on screen: they wait while the
+  // reader is using the page, unless the reader moved it themselves just
+  // now, and are taken in once they pause
+  if (readerBusy() && !movedLately(10_000) && firstTaken) {
+    clearTimeout(retry);
+    retry = setTimeout(follow, 1_000);
+  } else {
+    await followStops(reviewPart<StopsState | null>(view, "stops"));
+  }
   // review edits gone - committed, amended, discarded - carry the stop being
   // read on to what they became
   // (the rows' editors move with it before anything draws: all of this up

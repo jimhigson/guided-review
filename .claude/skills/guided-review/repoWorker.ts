@@ -216,9 +216,10 @@ const snapshot = (ask: SnapshotAsk): RepoSnapshot => {
       }
     }
     // its ticks judged again whenever what they are judged against moved:
-    // the build, the ticks, the refs (commits, kept edits), and the disk
-    // where the checkout is this review
-    const judgedKey = `${htmlStamp}|${mtimeOf(store.ticksFile)}|${refsKey}|${onDisk ? worktreeKey : ""}`;
+    // the build, the ticks, the refs (commits, kept edits), the disk where
+    // the checkout is this review, and where the server reads the review at
+    // - which follows a rebase a moment after the refs do (liveReviews.ts)
+    const judgedKey = `${htmlStamp}|${mtimeOf(store.ticksFile)}|${refsKey}|${onDisk ? worktreeKey : ""}|${store.baseSha}|${store.headSha ?? ""}`;
     let judged = cache.judged.get(store.id);
     if (judged?.key !== judgedKey) {
       judged = { key: judgedKey, half: reader.ticksJudged(store, contextOf(store)) };
