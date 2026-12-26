@@ -27,7 +27,7 @@ import {
   uncommittedRef,
   workingRef,
 } from "./ReviewPayload.ts";
-import { identitiesOf, rewrittenTo } from "./rewrites.ts";
+import { identitiesOf, identityOf, rewrittenTo } from "./rewrites.ts";
 import { commitKeyFromUrl, recordCommitInUrl, recordReviewInUrl, reviewKeyFromUrl } from "./urlState.ts";
 import { chapterKeysOf, groupsOfLive, type LiveChapters } from "./liveReview.ts";
 
@@ -253,11 +253,16 @@ export const pathsWithRows = (): Set<string> =>
 /** read one commit of this review, or all of them (undefined) */
 export const selectCommit = (sha: string | undefined): void => {
   selectedCommit = sha;
-  // a stop's chapters are that stop's alone: "all" is the review as written
+  // a stop's chapters are that stop's alone: "all" is the review as written.
+  // A chapter authored for a commit is the commit's by identity: renamed for
+  // what an amend made of it a moment before the commit bar is (or after),
+  // it is still the one being read
   const chosen =
     sha === undefined ?
       allGroups.filter((group) => group.stop !== true)
-    : allGroups.filter((group) => group.commit === sha);
+    : allGroups.filter(
+        (group) => group.commit === sha || (group.stop !== true && group.commit !== undefined && identityOf(group.commit) === identityOf(sha)),
+      );
   // each chapter's key: what it is, not where it sits (liveReview.ts) - the
   // commit it reads by its identity: a commit rewritten under the page is
   // the same one (rewrites.ts)
@@ -337,6 +342,20 @@ export let commitAskedFor = commitKeyFromUrl();
     once it is known, forget it was asked for */
 export const askForCommit = (sha: string | undefined): void => {
   commitAskedFor = sha;
+};
+
+/** the commit asked for, where the review's own chapters read it: come
+    with the server's build or chapters since the page was built - a commit
+    an amend remade, say - it is read now. A stop of the commit bar is
+    stopSync.ts's, once its sides are in. True where it was */
+export const readAskedCommit = (): boolean => {
+  const asked = commitAskedFor === undefined ? undefined : carriedStop(commitAskedFor);
+  if (asked === undefined || asked === selectedCommit || !allGroups.some((group) => group.commit === asked && group.stop !== true)) {
+    return false;
+  }
+  commitAskedFor = undefined;
+  selectCommit(asked);
+  return true;
 };
 
 // served, the page holds only the review it opened on - the one the server

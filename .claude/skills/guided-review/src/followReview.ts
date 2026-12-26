@@ -19,13 +19,14 @@
 
 import { takeUnderHeld } from "./heldSync.ts";
 import { liveEditors } from "./liveEditors.ts";
-import { liveStore, watchReviews } from "./live.ts";
+import { liveStore, movedLately, watchReviews } from "./live.ts";
 import { groupsOfLive, type LiveBuilt, type LiveChapters, type LiveRow, type LiveScope } from "./liveReview.ts";
 import {
   activeReview,
   activeReviewIsEditable,
   files,
   putBlock,
+  readAskedCommit,
   reviewId,
   reviewLoaded,
   server,
@@ -111,9 +112,10 @@ export const followReview = (again = false): void => {
   const was = again || taken?.review !== reviewId ? undefined : taken;
   let changed = false;
   // what moves the page - a build, the reading order, the scope - waits
-  // while the reader is using it, and goes in once they pause. A row's text
+  // while the reader is using it, and goes in once they pause, unless the
+  // reader moved it themselves just now (an amend, a switch). A row's text
   // never waits: an open editor takes it as edits, keeping the cursor
-  const hold = was !== undefined && readerBusy();
+  const hold = was !== undefined && readerBusy() && !movedLately(10_000);
   let held = false;
 
   // the build: built again since, by the server or an agent - its refs,
@@ -157,14 +159,19 @@ export const followReview = (again = false): void => {
     changed = true;
   }
 
-  let scope = part.scope as LiveScope | undefined;
+  let scope = part.scope as LiveScope | null | undefined;
   if (hold && scope !== was.scope) {
-    scope = was.scope as LiveScope | undefined;
+    scope = was.scope as LiveScope | null | undefined;
     held = true;
   }
   if (scope !== was?.scope || (was === undefined && scope !== undefined)) {
     setScopeNow(new Set(scope?.gone ?? []), new Map(Object.entries(scope?.status ?? {})));
     setLiveFiles((scope?.live ?? []).filter((file) => sides[file.path] !== undefined));
+    changed = true;
+  }
+
+  // a reload or a link reading a commit the page's build didn't have yet
+  if (readAskedCommit()) {
     changed = true;
   }
 
@@ -188,9 +195,10 @@ const markTakenIn = (): void => {
 };
 markTakenIn();
 
-/** the review in view has had its rows taken in from the server - what a
-    ticked file is checked against */
-export const rowsTaken = (): boolean => taken?.review === reviewId && taken.rows !== undefined;
+/** the review in view has had its rows and its scope taken in from the
+    server: what the first paint waits for, so it never draws a file the
+    change no longer covers (null: a review with no one scope) */
+export const rowsTaken = (): boolean => taken?.review === reviewId && taken.rows !== undefined && taken.scope !== undefined;
 
 liveStore.subscribe(() => followReview());
 

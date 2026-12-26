@@ -14,7 +14,9 @@
      that changed on disk, a stop of the commit bar read, a long file asked
      for whole, a file that came into scope. Each is set alone, so one file
      changing is that file's row changing, and nothing else.
-   - `scope`: the files the change covers now against the reading order.
+   - `scope`: the files the change covers now against the reading order -
+     null for a review with no one scope. Set once the review is first
+     followed, after its rows: a page waits for it to draw its first paint.
    - `built`: the rest of the payload, for a page switching to a review it
      doesn't carry.
 
@@ -299,36 +301,47 @@ export class LiveReviews {
         this.#takeBuild(id);
         continue;
       }
-      await this.#followGroups(id, followed);
-      await this.#followRows(id, followed);
+      await this.#followRows(id, followed, await this.#followGroups(id, followed));
     }
   }
 
-  async #followGroups(id: string, followed: Followed): Promise<void> {
+  /** the chapters of a groups json written since, to be taken in with the
+      rows they name (#followRows): a page takes in no chapter it has no
+      rows for */
+  async #followGroups(id: string, followed: Followed): Promise<LiveChapters | undefined> {
     const stamp = stampOf(followed.groupsFile);
     if (stamp === followed.groupsStamp || followed.groupsFile === undefined) {
-      return;
+      return undefined;
     }
     followed.groupsStamp = stamp;
     const groups = await this.#readGroups(followed.groupsFile);
     // half written, or not a reading order: the next look reads it again
     if (groups === undefined) {
       followed.groupsStamp = "";
-      return;
+      return undefined;
     }
     const live = liveChaptersOf(groups);
     const was = this.#hub.state.reviews[id];
     if (JSON.stringify(was?.order) !== JSON.stringify(live.order) || JSON.stringify(was?.chapters) !== JSON.stringify(live.chapters)) {
       console.log(`  the reading order changed (${followed.groupsFile}) - its chapters are taken in`);
     }
-    this.#setChapters(id, live);
+    return live;
   }
 
   /** what git and the disk say of the review's rows now, taken in where
-      they changed */
-  async #followRows(id: string, followed: Followed): Promise<void> {
+      they changed - with the chapters of a groups json written since, in
+      the same go: a commit's chapter renamed for what an amend made of it
+      comes with its rows and the move, so a page reading it never sees it
+      gone between them */
+  async #followRows(id: string, followed: Followed, chapters?: LiveChapters): Promise<void> {
     const now = await this.#source.now(id);
-    if (now === undefined || this.#followed.get(id) !== followed) {
+    if (this.#followed.get(id) !== followed) {
+      return;
+    }
+    if (now === undefined) {
+      if (chapters !== undefined) {
+        this.#setChapters(id, chapters);
+      }
       return;
     }
     const rows = this.#rowsOf(id);
@@ -359,17 +372,27 @@ export class LiveReviews {
     if (now.editable) {
       this.#readDisk(id, followed, rows, changes);
     }
-    this.#followScope(id, followed, now.scope, now.editable, rows, changes);
+    const named = chapters?.chapters ?? (this.#hub.state.reviews[id]?.chapters as LiveChapters["chapters"] | undefined) ?? {};
+    this.#followScope(id, followed, now.scope, now.editable, rows, changes, named);
     this.#followStops(followed, now.stops, rows, changes);
-    this.#readMissing(id, followed, now.editable, rows, changes);
+    this.#readMissing(id, followed, now.editable, rows, changes, named);
     this.#setRows(id, changes);
+    if (chapters !== undefined) {
+      this.#setChapters(id, chapters);
+    }
   }
 
   /** every file a commit's chapter names has a row: a commit remade since
       the build, its chapter renamed for what it became, is read now. A
       file of the whole range comes in by its scope instead (#followScope) */
-  #readMissing(id: string, followed: Followed, editable: boolean, rows: Record<string, LiveRow>, changes: Map<string, LiveRow>): void {
-    const chapters = (this.#hub.state.reviews[id]?.chapters as LiveChapters["chapters"] | undefined) ?? {};
+  #readMissing(
+    id: string,
+    followed: Followed,
+    editable: boolean,
+    rows: Record<string, LiveRow>,
+    changes: Map<string, LiveRow>,
+    chapters: LiveChapters["chapters"],
+  ): void {
     for (const chapter of Object.values(chapters)) {
       if (chapter.commit === undefined) {
         continue;
@@ -632,14 +655,14 @@ export class LiveReviews {
     editable: boolean,
     rows: Record<string, LiveRow>,
     changes: Map<string, LiveRow>,
+    chapters: LiveChapters["chapters"],
   ): void {
     // a review authored commit by commit has rows that are history: there is
     // no one scope
     if (scope === null || (followed.review.commits ?? []).length > 0) {
-      this.#hub.setReview(id, "scope", undefined);
+      this.#hub.setReview(id, "scope", null);
       return;
     }
-    const chapters = (this.#hub.state.reviews[id]?.chapters as LiveChapters["chapters"] | undefined) ?? {};
     const listed = new Set(
       Object.values(chapters)
         .filter((chapter) => chapter.commit === undefined)

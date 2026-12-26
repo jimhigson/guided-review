@@ -1745,6 +1745,8 @@ const scenarioO = async () => {
   check(S, "the authored commits are renamed to what they became", !groupsNow.includes(one2) && groupsNow.includes(git("rev-parse one~1")));
   check(S, "commits are never named after the page's own backup refs", !readFileSync(html, "utf8").includes('"name":"guided-review/'));
   await go("one", git("rev-parse one"));
+  const linked = await page.locator(".commit-bar .commit-step.is-current").innerText().catch(() => "");
+  check(S, "a page opened on a commit an amend remade, with no build since, reads that commit", linked.includes(git("rev-parse --short=7 one")), linked);
   check(S, "a tick follows its commit through the amend", await page.locator('.row[data-path="b.ts"] input.tick').first().isChecked());
   const restackLabel = await page.locator(".stack-restack").innerText().catch(() => "");
   check(S, "the PRs above are offered a rebase upstack", restackLabel === "Rebase 2 upstack", restackLabel);
