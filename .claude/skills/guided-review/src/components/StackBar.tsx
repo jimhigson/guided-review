@@ -192,11 +192,6 @@ export const StackBar = ({ state }: StackBarProps) => {
       no doubt which PR each is about */
   const labelsOf = (review: ShellReview, index: number) => (
     <>
-      {rebuilding?.layers[review.key] === "reading" && (
-        <span class="stack-rebuilding" title={`${review.label} changed - the page is reading it from git again, and takes it in when done`}>
-          rebuilding
-        </span>
-      )}
       {review.unordered === true && (
         <span
           class="stack-unordered"
@@ -259,7 +254,7 @@ export const StackBar = ({ state }: StackBarProps) => {
         <span class="stack-step" key={review.key}>
           {index > 0 && <span class="stack-arrow">→</span>}
           {review.key === active.key ?
-            <span class="stack-pr-pill is-current">
+            <span class={`stack-pr-pill is-current${rebuilding?.layers[review.key] === "reading" ? " is-updating" : ""}`}>
               {readCheckbox(review)}
               <span class="stack-pr in-pill is-current" title={prTip(review, `PR ${index + 1}/${layers.length}`)} aria-current="page">
                 <span class="stack-number">{review.label}</span>
@@ -271,7 +266,7 @@ export const StackBar = ({ state }: StackBarProps) => {
               <PrMenu review={review} />
             </span>
           : review.block !== undefined ?
-            <span class="stack-pr-pill">
+            <span class={`stack-pr-pill${rebuilding?.layers[review.key] === "reading" ? " is-updating" : ""}`}>
               {readCheckbox(review)}
               <button
                 type="button"

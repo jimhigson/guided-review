@@ -81,6 +81,8 @@ export type HeldEdits = {
       dropped since - and not carried onto what it became: what that is,
       where known, and the files where the two edit the same lines */
   stranded?: { rewrittenAs?: string; clash: string[] };
+  /** when they were last saved, seconds since the epoch */
+  madeAt?: number;
 };
 
 /** where a PR's edits made at one of its commits are read on the commit bar

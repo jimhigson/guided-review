@@ -10,6 +10,7 @@
    file. */
 
 import { reloadForOwnChange } from "./checkoutSync.ts";
+import { liveStore } from "./live.ts";
 import { liveEditors } from "./liveEditors.ts";
 import { server } from "./payload.ts";
 
@@ -32,7 +33,7 @@ const halfTyped = (): boolean =>
 /** the reader isn't using the page: it is out of sight, or untouched a while */
 const away = (): boolean => document.visibilityState === "hidden" || Date.now() - lastInput > 60_000;
 
-export const followClient = async (client: string | null | undefined): Promise<void> => {
+const followClient = async (client: string | null | undefined): Promise<void> => {
   if (server?.client === undefined || server.client === "" || client === undefined || client === null || client === "" || client === server.client) {
     return;
   }
@@ -47,3 +48,9 @@ export const followClient = async (client: string | null | undefined): Promise<v
   }
   reloadForOwnChange();
 };
+
+// which code the server serves comes over the socket; taken in once the
+// reader is away - asked again every few seconds until then
+const servedNow = (): string | undefined => liveStore.get()?.page.client;
+liveStore.subscribe(() => void followClient(servedNow()));
+setInterval(() => void followClient(servedNow()), 5_000);

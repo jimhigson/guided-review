@@ -129,11 +129,9 @@ export const followBuild = async (build: ServerBuild | undefined): Promise<void>
     for (const key of Object.keys(sides)) {
       markChangedSinceRead(key);
     }
+    // taken in without a word: what changed is there to see, and the PR's
+    // pill pulsed while it was read
     bumpPayloadVersion();
-    toast(
-      `the branch moved${build.movedBecause === "" ? "" : ` (${build.movedBecause})`} — ` +
-        `the review is rebuilt at ${build.headSha.slice(0, 9)}`,
-    );
   } finally {
     inFlight = false;
   }

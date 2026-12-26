@@ -2971,3 +2971,14 @@ ul > li.tree-file.is-ticked.is-changed { opacity: 1; border-color: var(--accent)
 /* a button whose work is under way: disabled, with a spinner before its label */
 button.busy-button.is-busy { cursor: progress; }
 .busy-spinner { margin-right: 0.35em; }
+
+/* a PR whose branch moved, while the page takes in what changed: its pill
+   pulses - the only sign of it, no banner, no toast */
+.stack-pr-pill.is-updating { animation: pill-updating 1.2s ease-in-out infinite; }
+@keyframes pill-updating {
+  0%, 100% { box-shadow: 0 0 0 0 transparent; }
+  50% { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 45%, transparent); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .stack-pr-pill.is-updating { animation: none; outline: 2px solid color-mix(in srgb, var(--accent) 45%, transparent); }
+}

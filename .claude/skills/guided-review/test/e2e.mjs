@@ -4504,7 +4504,54 @@ const scenarioAM = async () => {
   server.stop();
 };
 
-const scenarios = { AM: scenarioAM, AL: scenarioAL, AK: scenarioAK, AJ: scenarioAJ, AI: scenarioAI, AH: scenarioAH, AG: scenarioAG, AF: scenarioAF, AE: scenarioAE, AD: scenarioAD, AC: scenarioAC, AB: scenarioAB, AA: scenarioAA, Z: scenarioZ, Y: scenarioY, X: scenarioX, W: scenarioW, V: scenarioV, U: scenarioU, T: scenarioT, S: scenarioS, R: scenarioR, Q: scenarioQ, P: scenarioP, O: scenarioO, N: scenarioN, M: scenarioM, L: scenarioL, K: scenarioK, J: scenarioJ, I: scenarioI, H: scenarioH, G: scenarioG, A: scenarioA, B: scenarioB, C: scenarioC, D: scenarioD, E: scenarioE, F: scenarioF };
+/* ---- AN: one socket, and nothing said of a branch moving ------------------
+   The page has one connection to the server, a websocket, and is sent the
+   server's state over it - and then only its diffs. A branch moving under
+   the page (an agent amending) is taken in without a banner or a toast. */
+const scenarioAN = async () => {
+  const S = "AN";
+  const repo = fresh("repo-an");
+  gitInit(repo);
+  write(repo, { "a.ts": "one\n", "b.ts": "two\n" });
+  sh("git add -A && git commit -qm base && git checkout -qb feature", repo);
+  write(repo, { "a.ts": "one changed\n" });
+  sh("git commit -qam change", repo);
+  const { html } = build(repo, "an", { meta: { title: "AN" }, groups: [{ title: "All", items: [{ path: "a.ts", status: "M" }] }] }, `--mode pr --base main --head HEAD --id an-${Date.now()}`);
+  const server = await serve(repo, html);
+  const browserPage = await browser.newPage({ viewport: { width: 1400, height: 900 } });
+  const sockets = [];
+  const received = [];
+  browserPage.on("websocket", (socket) => {
+    sockets.push(socket.url());
+    socket.on("framereceived", (frame) => received.push(String(frame.payload)));
+  });
+  const errors = [];
+  browserPage.on("pageerror", (error) => errors.push(error.message));
+  await browserPage.goto(`http://127.0.0.1:${server.port}/`);
+  await browserPage.waitForSelector(".row", { state: "attached" });
+  await sleep(2500);
+  check(S, "the page has one socket to the server", sockets.length === 1 && new URL(sockets[0]).pathname === "/live", JSON.stringify(sockets));
+  const first = received[0] === undefined ? undefined : JSON.parse(received[0]);
+  check(S, "...and is sent the server's state over it first", first?.type === "state" && typeof first.state?.page?.client === "string", received[0]?.slice(0, 120));
+  check(S, "...then only diffs", received.slice(1).every((text) => JSON.parse(text).type !== "state"), String(received.length));
+
+  // an agent amending the branch under the page
+  const seen = [];
+  const watch = setInterval(async () => {
+    seen.push(...(await browserPage.locator(".toast").allInnerTexts().catch(() => [])));
+  }, 200);
+  write(repo, { "a.ts": "one changed again\n" });
+  sh("git commit -q --amend -am change", repo);
+  await sleep(8_000);
+  clearInterval(watch);
+  check(S, "a branch moving under the page shows no banner or toast about it", !seen.some((text) => /rebuil|moved/i.test(text)), JSON.stringify([...new Set(seen)]));
+  check(S, "...and the page takes it in", await until(async () => ((await browserPage.locator('.row[data-path="a.ts"]').count()) === 1 ? true : undefined), 5_000) === true);
+  check(S, "no page errors", errors.length === 0, errors.slice(0, 3).join(" | "));
+  await browserPage.close();
+  server.stop();
+};
+
+const scenarios = { AN: scenarioAN, AM: scenarioAM, AL: scenarioAL, AK: scenarioAK, AJ: scenarioAJ, AI: scenarioAI, AH: scenarioAH, AG: scenarioAG, AF: scenarioAF, AE: scenarioAE, AD: scenarioAD, AC: scenarioAC, AB: scenarioAB, AA: scenarioAA, Z: scenarioZ, Y: scenarioY, X: scenarioX, W: scenarioW, V: scenarioV, U: scenarioU, T: scenarioT, S: scenarioS, R: scenarioR, Q: scenarioQ, P: scenarioP, O: scenarioO, N: scenarioN, M: scenarioM, L: scenarioL, K: scenarioK, J: scenarioJ, I: scenarioI, H: scenarioH, G: scenarioG, A: scenarioA, B: scenarioB, C: scenarioC, D: scenarioD, E: scenarioE, F: scenarioF };
 try {
   browser = await chromium.launch();
 } catch (error) {

@@ -2,7 +2,8 @@ import { useState } from "preact/hooks";
 
 import { amendHeld, busyKeyOf, commitHeld, discardHeld, heldBusyStore } from "../heldActions.ts";
 import { holdsHere } from "../payload.ts";
-import { type HeldEdits } from "../ReviewPayload.ts";
+import { type HeldEdits, heldKey } from "../ReviewPayload.ts";
+import { selectCommitAndRemount } from "../reviewSwitch.ts";
 import { useStore } from "../stores.ts";
 import { BusyButton } from "./BusyButton.tsx";
 
@@ -28,15 +29,33 @@ const HeldRow = ({ held, many }: { held: HeldEdits; many: boolean }) => {
     </BusyButton>
   );
   if (held.stranded !== undefined) {
-    const { clash } = held.stranded;
+    const { clash, rewrittenAs } = held.stranded;
+    const when =
+      held.madeAt === undefined ? "" : ` from ${new Date(held.madeAt * 1_000).toLocaleDateString(undefined, { day: "numeric", month: "short" })}`;
+    // one line: what they are, and the two things to do. Which files clash
+    // is there on hover, for whoever wants it
     return (
       <div class="held-row is-stranded" data-anchor={held.anchor}>
-        <span class="held-what">
-          Earlier edits, {files(count)}, made on an older version of <code title={held.subject}>{held.short}</code> "{held.subject}"
-          {on}. That commit has been rewritten since
-          {clash.length > 0 ? <>, and the rewrite changes the same lines in {clash.join(", ")}</> : null}. Read them on their stop
-          in the commit bar and redo what you still want on the new version.
+        <span
+          class="held-what"
+          title={clash.length > 0 ? `The new version changes the same lines in: ${clash.join(", ")}` : undefined}
+        >
+          {rewrittenAs === undefined ?
+            <>Edits{when} to a commit no longer in this PR ({files(count)}){on}</>
+          : <>
+              Edits{when} to an older version of <code title={held.subject}>{held.short}</code> don't fit the new one ({files(count)}){on}
+            </>
+          }
         </span>
+        <button
+          type="button"
+          class="held-action"
+          title="Read them, as they changed the version they were made on"
+          disabled={waiting}
+          onClick={() => selectCommitAndRemount(heldKey(held.branch, held.anchor))}
+        >
+          Show
+        </button>
         {discard}
       </div>
     );

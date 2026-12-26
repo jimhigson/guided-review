@@ -13,7 +13,8 @@ import { followHolds } from "./heldSync.ts";
 import { followUnpushed } from "./pushState.ts";
 import { followRebuildProgress } from "./rebuildProgress.ts";
 import { type CheckoutNow, followCheckout } from "./checkoutSync.ts";
-import { followClient } from "./selfUpdate.ts";
+import { startLive, watchReviews } from "./live.ts";
+import "./selfUpdate.ts";
 import { type HeldEdits, type PushState, type RebuildProgress, type ReviewStop, type ShellReview } from "./ReviewPayload.ts";
 import { imageStatsStore, startImageStatsSweep } from "./imageDiff/imageStats.ts";
 import { liveEditors } from "./liveEditors.ts";
@@ -200,7 +201,6 @@ const pollState = async (): Promise<void> => {
   await followStops(state.stops);
   await followHolds(state.holds, state.stale);
   followCheckout(state.checkout, state.stack);
-  void followClient(state.client);
   followUnpushed(state.unpushed, state.pushes);
   // with the rows now as the disk has them, every ticked file is checked
   // against what it was ticked of - it may have changed while no page was
@@ -221,6 +221,8 @@ const mountApp = (root: HTMLElement, initialTicks: Set<string>): void => {
 };
 
 const main = async (): Promise<void> => {
+  // the page's one connection: the server's state, and every change to it
+  startLive();
   followPageTheme();
 
   const root = document.getElementById("app");
@@ -265,6 +267,8 @@ const main = async (): Promise<void> => {
       return false;
     }
     selectReview(key);
+    // the socket sends this review's state now
+    watchReviews([reviewId]);
     ticksChecked = false;
     imageStatsStore.set({});
     if (notes !== undefined) {

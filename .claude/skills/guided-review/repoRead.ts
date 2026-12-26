@@ -98,7 +98,9 @@ export type HeldNow = {
   /** made on a version of the commit the PR no longer has - rewritten or
       dropped since - and not carried onto what it became: what that is,
       where it is known, and the files where the two edit the same lines */
-  stranded?: { rewrittenAs?: string; clash: string[] };
+stranded?: { rewrittenAs?: string; clash: string[] };
+  /** when they were last saved, seconds since the epoch */
+  madeAt?: number;
 };
 
 export type ReviewEdits = { branch: string; anchor: string; tip: boolean };
@@ -341,6 +343,7 @@ export class RepoReader {
           subject: subjectOf(this.repo, held.anchor),
           tip: gitOut(this.repo, "rev-parse", `refs/heads/${branch}`) === held.anchor,
           files: renamesBetween(this.repo, held.anchor, held.commit),
+          madeAt: Number(gitOut(this.repo, "log", "-1", "--format=%ct", held.commit) ?? "") || undefined,
         };
         if (gitOut(this.repo, "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`) === undefined || onBranch(this.repo, held.anchor, branch)) {
           return kept;

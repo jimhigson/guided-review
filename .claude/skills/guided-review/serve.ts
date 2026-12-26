@@ -28,6 +28,9 @@ import { execFile, execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+
+import { type ActionResult, LiveHub } from "./liveHub.ts";
+import { acceptSocket } from "./liveSocket.ts";
 import { dirname, extname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs, promisify } from "node:util";
@@ -2095,8 +2098,6 @@ const handlePost = (
         pushes: snapshot.pushes,
         // the reviews the page carries now - a PR joining the stack adds one
         stack: reviewPage.stackNow(),
-        // which page code is served now: an open page with older code takes it in
-        client: reviewPage.clientNow(),
         stale: snapshot.stale,
       });
     });
@@ -2242,6 +2243,44 @@ const actionsRound = (): void => {
   });
 };
 
+/** one of the page's actions, come over its socket: done as the route of
+    the same name does it, and answered with what that said */
+const runAction = (action: string, review: string | undefined, args: Record<string, unknown>): Promise<ActionResult> =>
+  new Promise((resolve) => {
+    let status = 200;
+    const response: { headersSent: boolean; writeHead: (code: number) => unknown; end: (body?: Buffer | string) => unknown } = {
+      headersSent: false,
+      writeHead(code: number) {
+        status = code;
+        response.headersSent = true;
+        return response;
+      },
+      end(body?: Buffer | string) {
+        let result: unknown;
+        try {
+          result = body === undefined ? undefined : JSON.parse(body.toString());
+        } catch {
+          result = undefined;
+        }
+        resolve({ status, result });
+        return response;
+      },
+    };
+    handlePost(reviewPage, `/${action}`, reviewPage.store(review ?? null), args, response as unknown as ServerResponse);
+  });
+
+/** the page's state, sent to every page over its one socket - see liveHub.ts */
+const liveHub = new LiveHub(runAction);
+
+/** what every PR's page shares, as it is now - set again each round, sent
+    only where it changed */
+const publishPage = (): void => {
+  liveHub.setPage("client", reviewPage.clientNow());
+  liveHub.setPage("stack", reviewPage.stackNow());
+};
+publishPage();
+setInterval(publishPage, 1_000).unref();
+
 const server = createServer((request, response) => {
   const url = new URL(request.url ?? "/", "http://localhost");
   const path = url.pathname;
@@ -2281,6 +2320,19 @@ const server = createServer((request, response) => {
     }
     handlePost(reviewPage, path, store, body, response);
   });
+});
+
+// the page's one socket: the state, and its diffs, one way; actions the other
+server.on("upgrade", (request, socket) => {
+  const url = new URL(request.url ?? "/", "http://localhost");
+  if (url.pathname !== "/live") {
+    socket.end("HTTP/1.1 404 Not Found\r\n\r\n");
+    return;
+  }
+  const live = acceptSocket(request, socket, request.headers.host ?? "");
+  if (live !== undefined) {
+    liveHub.join(live, (url.searchParams.get("reviews") ?? "").split(",").filter((id) => id !== ""));
+  }
 });
 
 // edits made in the checkout while it is on a PR's review edits are folded
