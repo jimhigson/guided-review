@@ -619,12 +619,17 @@ const scenarioE = async () => {
   writeFileSync(join(repo, touched.path), `${readFileSync(join(repo, touched.path), "utf8")}\n// touched by the e2e run\n`);
   sh("git commit -qam 'touch'", repo);
   const started = Date.now();
-  let polls = 0;
-  page.on("request", (request) => request.url().includes("/state") && polls++);
+  const asked = [];
+  page.on("request", (request) => {
+    const path = new URL(request.url()).pathname;
+    if (!path.startsWith("/vs/") && !path.startsWith("/mermaid/") && path !== "/favicon.ico") {
+      asked.push(path);
+    }
+  });
   const rebuilt = await takenIn(page, repo, 120_000);
   const took = Date.now() - started;
   check(S, "follows a commit", rebuilt === true, `${Math.round(took / 1000)}s`);
-  check(S, "the page kept polling while it followed", polls >= Math.floor(took / 2500), `${polls} polls in ${Math.round(took / 1000)}s`);
+  check(S, "...asking the server for nothing while it does: the socket brings it", asked.length === 0, JSON.stringify(asked));
   check(S, "no page errors", errors.length === 0, errors.slice(0, 3).join(" | "));
   await page.close();
   server.stop();
@@ -2518,13 +2523,6 @@ const scenarioW = async () => {
     return /^0 of \d+ read$/.test(said ?? "") ? said : undefined;
   }, 8_000);
   check(S, "...and one not read yet has one, none of it read", apiPie !== undefined, await pieSaid("api"));
-  await page.route(
-    (url) => url.pathname === "/state" && url.searchParams.get("review") === idOf.auth,
-    async (route) => {
-      await sleep(1_500);
-      await route.continue().catch(() => undefined);
-    },
-  );
   await sleep(2_200);
   await step("api").locator("button.stack-pr").click();
   await sleep(4_000);
@@ -3735,17 +3733,15 @@ const scenarioAF = async () => {
   check(S, "...which the comments replace when they come", arrived === true && (await slow.locator(".pr-talk.is-loading").count()) === 0);
   await slow.close();
 
-  // the PR's comments, its CI, the notes and the ticks are the socket's: the
-  // poll carries none of them
+  // the PR's comments, its CI, the notes and the ticks are the socket's:
+  // there is no poll to carry them
   const token = readFileSync(join(ROOT, id, "token"), "utf8").trim();
-  const polled = await (
-    await fetch(`http://127.0.0.1:${server.port}/state?review=${encodeURIComponent(id)}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "X-Review-Token": token },
-      body: JSON.stringify({ paths: [] }),
-    })
-  ).json();
-  check(S, "the poll carries no comments, CI, notes or ticks: the socket sends them", ["github", "actions", "notes", "ticked"].every((key) => !(key in polled)), JSON.stringify(Object.keys(polled)));
+  const polled = await fetch(`http://127.0.0.1:${server.port}/state?review=${encodeURIComponent(id)}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Review-Token": token },
+    body: JSON.stringify({ paths: [] }),
+  });
+  check(S, "there's no poll for comments, CI, notes or ticks: the socket sends them", polled.status === 404, String(polled.status));
 
   const counts = () => page.locator(".pr-talk-toggle .check-count").allInnerTexts();
   await until(async () => (await counts()).length > 0);
@@ -4368,8 +4364,7 @@ const scenarioAL = async () => {
     await behind.goto(`http://127.0.0.1:${server.port}/?commit=${first}`);
     await behind.waitForSelector(".row", { state: "attached" });
     await sleep(1500);
-    // this one hears nothing more: what it shows is what it loaded
-    await behind.route("**/state*", (route) => route.abort());
+    // a second page on the same commit, typed into as well
     await typeAt(page, `${first}:n.ts`, 2, " here");
     const keptHere = await until(() => keptEdits(repo, "feature", first) || undefined);
     check(S, "an edit to a commit is kept as that commit's review edits", keptHere !== undefined && git(`show ${keptHere}:n.ts`).includes("n2 here"));
@@ -4978,8 +4973,7 @@ const scenarioAO = async () => {
   const otherRequests = asked.filter((each) => !/ \/(state|vs\/.*|mermaid\/.*|favicon\.ico)$/.test(each));
   check(S, "...with no request over http: it goes up the socket", otherRequests.length === 0, JSON.stringify(otherRequests));
 
-  // with the poll gone, what an agent writes on disk still shows
-  await page.route("**/state*", (route) => route.abort());
+  // with no poll at all, what an agent writes on disk still shows
   putNotes(id, { "b.ts": [{ line: 1, messages: [{ from: "reviewer", text: "why 2?" }, { from: "agent", text: "it was asked for" }] }] });
   const bubble = await until(() => page.locator('.tree-file[aria-label="b.ts"] .note-bubble, .row[data-path="b.ts"] .note-bubble').count(), 8_000);
   check(S, "a note an agent writes on disk appears without a poll", bubble >= 1);
@@ -4989,7 +4983,6 @@ const scenarioAO = async () => {
   write(repo, { "b.ts": "const b = 2;\nconst bb = 3;\n" });
   const halfNow = await until(async () => ((await boxOf(page, "b.ts")) === "half" ? true : undefined), 8_000);
   check(S, "a read file changed on disk is half without a poll: the server judges it", halfNow === true, await boxOf(page, "b.ts"));
-  await page.unroute("**/state*");
 
   check(S, "no page errors", errors.length === 0, errors.slice(0, 3).join(" | "));
   await page.close();
