@@ -2470,6 +2470,13 @@ const followStore = (store: ReviewStore): void => {
       } else if (path === store.githubFile) {
         publishGithub(store);
       }
+    })
+    // read again once the watch is up: a file written between the first
+    // read and the watch starting would be seen by neither
+    .on("ready", () => {
+      publishNotes(store);
+      publishGithub(store);
+      void settleTicks(store);
     });
 };
 
