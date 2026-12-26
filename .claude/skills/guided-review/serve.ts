@@ -31,6 +31,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 
 import { type ActionResult, LiveHub } from "./liveHub.ts";
 import { acceptSocket } from "./liveSocket.ts";
+import { LiveReviews } from "./liveReviews.ts";
 import { dirname, extname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs, promisify } from "node:util";
@@ -91,7 +92,7 @@ import {
   saveToHold,
   type Clash,
 } from "./stackEdit.ts";
-import { type EditIndex, type PushState, type RebuildProgress, type RebuildRecipe, type ReviewStop, stackSignature, stagedRef, uncommittedRef, workingRef } from "./src/ReviewPayload.ts";
+import { type EditIndex, type PushState, type RebuildProgress, type RebuildRecipe, type ReviewPayload, type ReviewStop, stackSignature, stagedRef, uncommittedRef, workingRef } from "./src/ReviewPayload.ts";
 
 const marker = "<!--REVIEW_SERVER-->";
 const shellPattern = /<script type="application\/json" id="shell">(?<json>[\s\S]*?)<\/script>/;
@@ -763,12 +764,12 @@ class ReviewPage {
     const dir = join(dirname(this.html), store.id);
     const groups = join(dir, "rebuild-groups.json");
     const leftOut = join(dir, "rebuild-left-out.json");
-    writeFileSync(groups, JSON.stringify(this.#remapAuthored(recipe.authored, replaced), null, 2), "utf8");
+    writeFileSync(groups, JSON.stringify(this.#remapAuthored(this.#authoredNow(recipe), replaced), null, 2), "utf8");
     writeFileSync(leftOut, JSON.stringify(recipe.leftOut), "utf8");
     const build = join(dirname(fileURLToPath(import.meta.url)), "build.ts");
     const child = spawn(
       process.execPath,
-      [build, ...recipe.args, "--groups", groups, "--left-out", leftOut, "--out", this.html],
+      [build, ...recipe.args, "--groups", groups, ...(recipe.groupsFile === undefined ? [] : ["--groups-file", recipe.groupsFile]), "--left-out", leftOut, "--out", this.html],
       { cwd: this.repo, stdio: ["ignore", "ignore", "pipe"] },
     );
     let errors = "";
@@ -821,6 +822,40 @@ class ReviewPage {
       }
     }
     return { review, payload, images };
+  }
+
+  /** a carried review as the page is built now, its payload parsed, and
+      when the page was built - what liveReviews.ts reads a review in from */
+  builtReview(reviewId: string): { builtAt: number; review: ReviewPayload } | undefined {
+    this.#refreshShell();
+    const review = this.#reviews.find((candidate) => candidate.reviewId === reviewId);
+    if (review?.block === undefined) {
+      return undefined;
+    }
+    const { text, blocks, mtimeMs } = this.#indexed();
+    const range = blocks.get(review.block);
+    if (range === undefined) {
+      return undefined;
+    }
+    try {
+      return { builtAt: mtimeMs, review: JSON.parse(text.slice(text.indexOf(">", range.start) + 1, range.end - "</script>".length)) as ReviewPayload };
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** the groups json a rebuild works from: the one its reading order is
+      written in, as it is now, where it can be read - an agent may have
+      written it again since the page was built */
+  #authoredNow(recipe: RebuildRecipe): unknown {
+    if (recipe.groupsFile !== undefined && existsSync(recipe.groupsFile)) {
+      try {
+        return JSON.parse(readFileSync(recipe.groupsFile, "utf8")) as unknown;
+      } catch {
+        // half written: the one the page was built from
+      }
+    }
+    return recipe.authored;
   }
 
   /** a stop's files, both sides and their counts: a commit against its
@@ -1227,11 +1262,11 @@ class ReviewPage {
       const dir = join(dirname(this.html), this.stores()[0]?.id ?? "rebuild");
       const groups = join(dir, "rebuild-groups.json");
       const leftOut = join(dir, "rebuild-left-out.json");
-      writeFileSync(groups, JSON.stringify(this.#remapAuthored(recipe.authored, replaced), null, 2), "utf8");
+      writeFileSync(groups, JSON.stringify(this.#remapAuthored(this.#authoredNow(recipe), replaced), null, 2), "utf8");
       writeFileSync(leftOut, JSON.stringify(recipe.leftOut), "utf8");
       execFileSync(
         process.execPath,
-        [join(scripts, "build.ts"), ...recipe.args, "--groups", groups, "--left-out", leftOut, "--out", this.html],
+        [join(scripts, "build.ts"), ...recipe.args, "--groups", groups, ...(recipe.groupsFile === undefined ? [] : ["--groups-file", recipe.groupsFile]), "--left-out", leftOut, "--out", this.html],
         { cwd: this.repo, stdio: ["ignore", "ignore", "pipe"] },
       );
     }
@@ -2280,6 +2315,17 @@ const publishPage = (): void => {
 };
 publishPage();
 setInterval(publishPage, 1_000).unref();
+
+/** each review's reading order, and what it is read from, followed - see
+    liveReviews.ts */
+const liveReviews = new LiveReviews(liveHub, reviewPage.repo, (id) => reviewPage.builtReview(id));
+liveHub.onWatch = (reviews) => liveReviews.watch(reviews);
+let following: Promise<void> | undefined;
+setInterval(() => {
+  following ??= liveReviews.follow().finally(() => {
+    following = undefined;
+  });
+}, 1_000).unref();
 
 const server = createServer((request, response) => {
   const url = new URL(request.url ?? "/", "http://localhost");

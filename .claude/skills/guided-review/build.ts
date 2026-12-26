@@ -58,6 +58,8 @@ import { type ChangeSize, type RebuildRecipe, type ReviewShell, type ShellReview
 
 type Options = ReviewOptions & {
   groups: string;
+  /** where the groups json is kept, when --groups is a copy of it */
+  groupsFile?: string;
   out: string;
   repo?: string;
   stack?: string;
@@ -77,6 +79,7 @@ const usage = (): never => {
       "  --max-side-lines <n>       longer files aren't embedded, their row says so (default 2000)",
       "  --max-images <n>           image files embedded with their versions (default 100)",
       "  --left-out <json>          a rebuild's: the first build's left-out files (serve.ts passes it)",
+      "  --groups-file <json>       a rebuild's: where the groups json --groups copies is kept",
     ].join("\n"),
   );
   process.exit(1);
@@ -99,6 +102,7 @@ const parseOptions = (): Options => {
       "max-side-lines": { type: "string", default: "2000" },
       "max-images": { type: "string", default: "100" },
       "left-out": { type: "string" },
+      "groups-file": { type: "string" },
       help: { type: "boolean", default: false },
     },
   });
@@ -122,6 +126,7 @@ const parseOptions = (): Options => {
 
   return {
     groups,
+    ...(values["groups-file"] === undefined ? {} : { groupsFile: values["groups-file"] }),
     out,
     mode,
     ref: values.ref,
@@ -172,6 +177,7 @@ const recipeFor = (
       ...flag("stack", options.stack === undefined ? undefined : resolve(options.stack)),
     ],
     authored,
+    groupsFile: resolve(options.groupsFile ?? options.groups),
     leftOut,
     follow: options.stack === undefined && (authored.commits ?? []).length === 0,
   };
@@ -342,7 +348,9 @@ const main = async (): Promise<void> => {
     authored,
     `img-${options.pr ?? "0"}`,
   );
-  const { payload, imageBlocks, forge, empty, imageBytes, imagesOmitted, baseSha } = collected;
+  const { imageBlocks, forge, empty, imageBytes, imagesOmitted, baseSha } = collected;
+  // what a served page follows its reading order from
+  const payload = { ...collected.payload, groupsFile: resolve(options.groupsFile ?? options.groups) };
 
   const { siblingBlocks = [], ...built } = shellFor(repo, options, payload.id, payload.meta.title, baseSha);
   // where "View on GitHub" goes, for a PR and for each of its commits

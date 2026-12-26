@@ -278,6 +278,11 @@ export type ReviewPayload = {
       the page then leaves it off the package chips, since it tells them
       apart from nothing */
   packageScope?: string;
+  /** the groups json the reading order was written in - what a served page
+      follows, so an agent writing it again changes the chapters under an
+      open page. Absent for a review nobody wrote one for, and a page built
+      before this */
+  groupsFile?: string;
 };
 
 /**
@@ -416,6 +421,9 @@ export type RebuildRecipe = {
   args: string[];
   /** the groups json it was built from */
   authored: unknown;
+  /** where that groups json is - read again for a rebuild, so a reading
+      order written since is the one built */
+  groupsFile?: string;
   /** the files the first build found left out of the reading order -
       carried, so a file that came into scope later isn't taken for one */
   leftOut: string[];

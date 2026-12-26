@@ -14,6 +14,7 @@ import { followUnpushed } from "./pushState.ts";
 import { followRebuildProgress } from "./rebuildProgress.ts";
 import { type CheckoutNow, followCheckout } from "./checkoutSync.ts";
 import { startLive, watchReviews } from "./live.ts";
+import { followReview } from "./followReview.ts";
 import "./selfUpdate.ts";
 import { type HeldEdits, type PushState, type RebuildProgress, type ReviewStop, type ShellReview } from "./ReviewPayload.ts";
 import { imageStatsStore, startImageStatsSweep } from "./imageDiff/imageStats.ts";
@@ -269,6 +270,7 @@ const main = async (): Promise<void> => {
     selectReview(key);
     // the socket sends this review's state now
     watchReviews([reviewId]);
+    followReview(true);
     ticksChecked = false;
     imageStatsStore.set({});
     if (notes !== undefined) {

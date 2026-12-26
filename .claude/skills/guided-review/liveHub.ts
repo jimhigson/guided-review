@@ -33,6 +33,8 @@ export class LiveHub {
   #watchers = new Set<Watcher>();
   #pending = false;
   readonly #act: (action: string, review: string | undefined, args: Record<string, unknown>) => Promise<ActionResult>;
+  /** told which reviews a page is watching, so their state can be read in */
+  onWatch: (reviews: string[]) => void = () => {};
 
   constructor(act: (action: string, review: string | undefined, args: Record<string, unknown>) => Promise<ActionResult>) {
     this.#act = act;
@@ -100,6 +102,7 @@ export class LiveHub {
   join(socket: LiveSocket, reviews: string[]): void {
     const watcher: Watcher = { socket, reviews: new Set(reviews), seen: undefined, version: 0 };
     this.#watchers.add(watcher);
+    this.onWatch(reviews);
     watcher.seen = this.#viewOf(watcher);
     this.#say(watcher, { type: "state", version: 0, state: watcher.seen });
     socket.onClose(() => this.#watchers.delete(watcher));
@@ -112,6 +115,7 @@ export class LiveHub {
       }
       if (message.type === "watch") {
         watcher.reviews = new Set(message.reviews);
+        this.onWatch(message.reviews);
         this.#sendTo(watcher);
         return;
       }

@@ -269,6 +269,9 @@ const reviewOf = (
   /** what its reading order leaves out is recorded on its first build, and
       the builds after it are told it - as a PR's is, and "all"'s isn't */
   recordsLeftOut: boolean,
+  /** where its reading order is written - or will be, by whoever writes
+      it - for a served page to follow */
+  groupsFile?: string,
 ): {
   payload: ReturnType<typeof collectReview>["payload"];
   blocks: string[];
@@ -286,6 +289,9 @@ const reviewOf = (
   }
   progress({ key, label, state: "reading" });
   const collected = collectReview(repo, options, authored, imagePrefix);
+  if (groupsFile !== undefined) {
+    collected.payload.groupsFile = groupsFile;
+  }
   progress({ key, label, state: "read" });
   return {
     payload: collected.payload,
@@ -388,6 +394,7 @@ const main = async (): Promise<void> => {
       },
       authored,
       true,
+      resolve(groupsPath),
     );
     if (leftOut === undefined) {
       writeFileSync(leftOutPath, `${JSON.stringify(collected.payload.leftOut ?? [])}\n`, "utf8");

@@ -831,6 +831,15 @@ others degrade safely to read-only-with-notes.
   rebuild is the same code as a build, so nothing it works out can be left
   stale. It only applies to a single PR or working-tree review, not a stack
   or a per-commit reading.
+- **The reading order is followed too.** The server watches the groups
+  json the review was built from (`groupsFile` in the payload, an absolute
+  path). Writing it again, or running the build again with a new one at the
+  same commit, changes the chapters in every open page within a second or
+  so, with no reload: a regrouped, retitled or re-noted chapter is redrawn,
+  the others are left as they are, and a file moved to another chapter keeps
+  its tick. A stack layer's is `<dir>/<key>.groups.json`, followed even
+  before it is written. A file the reading order names that the review has
+  no row for yet waits for the next build.
 - **The file list:** the server compares the scope as it is now with the
   reading order. A file that came into scope since the build (new,
   newly changed, or renamed) gets a row in a last chapter, "Changed since
@@ -2130,6 +2139,20 @@ diffs stay in `ui-monospace`.
 - A note zone has two states: a textarea while it is being written or replied
   to, then the thread with Reply/Delete. Without that change of state, saving
   looks like it did nothing — the zone is torn down and rebuilt identically.
+- **A review's chapters are server state.** `liveReviews.ts` holds each
+  watched review's reading order as `reviews[id].chapters` (each chapter by
+  its key, `src/liveReview.ts` `chapterKeysOf`: the commit it reads and its
+  title) and `reviews[id].order`, set through `liveHub.setReview`, so one
+  changed chapter is one diff op. It reads a review in from the built
+  payload when a page first watches it (`liveHub.onWatch`), takes the
+  payload again when the html's mtime moves, and reads the groups json
+  (stat-polled each second) when it is written. After taking a build it
+  reads the groups json once more regardless, since the build may have read
+  an older one; read as the build had it, that changes nothing. The page
+  takes them in through `src/followReview.ts` → `takeChapters` in
+  `payload.ts`, and `selectCommit` keeps every chapter and file that didn't
+  change as the object it was (`inView`, `filesById`), so memoized `Group`s
+  and `Row`s redraw only for a change of their own.
 - Served, the page **polls `/state` every 2s** with the paths of its open
   editors. A file whose sha moved on disk is reloaded through `/file` (unless
   that editor has unsaved edits, which win), its counts update, and a toast

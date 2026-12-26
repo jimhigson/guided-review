@@ -4561,7 +4561,88 @@ const scenarioAN = async () => {
   server.stop();
 };
 
-const scenarios = { AN: scenarioAN, AM: scenarioAM, AL: scenarioAL, AK: scenarioAK, AJ: scenarioAJ, AI: scenarioAI, AH: scenarioAH, AG: scenarioAG, AF: scenarioAF, AE: scenarioAE, AD: scenarioAD, AC: scenarioAC, AB: scenarioAB, AA: scenarioAA, Z: scenarioZ, Y: scenarioY, X: scenarioX, W: scenarioW, V: scenarioV, U: scenarioU, T: scenarioT, S: scenarioS, R: scenarioR, Q: scenarioQ, P: scenarioP, O: scenarioO, N: scenarioN, M: scenarioM, L: scenarioL, K: scenarioK, J: scenarioJ, I: scenarioI, H: scenarioH, G: scenarioG, A: scenarioA, B: scenarioB, C: scenarioC, D: scenarioD, E: scenarioE, F: scenarioF };
+/* ---- BA: the reading order is the server's, followed live -----------------
+   the chapters an open page shows are state the server holds and sends: an
+   agent writing the reading order again - running the build again at the
+   same commit, or writing the groups json - changes them under the page,
+   which takes them in where the reader is. A chapter that didn't change is
+   drawn as it was, its editors and all */
+const scenarioBA = async () => {
+  const S = "BA";
+  const repo = fresh("repo-ba");
+  gitInit(repo);
+  write(repo, { "a.ts": "export const a = 1;\n", "b.ts": "export const b = 1;\n", "c.ts": "export const c = 1;\n" });
+  sh("git add -A && git commit -qm base && git checkout -qb feature", repo);
+  write(repo, { "a.ts": "export const a = 2;\n", "b.ts": "export const b = 2;\n", "c.ts": "export const c = 2;\n" });
+  sh("git commit -qam change", repo);
+  const id = `ba-${Date.now()}`;
+  const groupsFile = join(ROOT, "ba.json");
+  const writeGroups = (groups) => writeFileSync(groupsFile, JSON.stringify({ meta: { title: "BA" }, groups }));
+  const item = (path, note) => ({ path, status: "M", note });
+  writeGroups([
+    { title: "One", items: [item("a.ts", "a first"), item("b.ts", "b first")] },
+    { title: "Two", items: [item("c.ts", "c first")] },
+  ]);
+  const html = join(ROOT, "ba.html");
+  const buildBA = () => sh(`node ${SKILL}/build.ts --groups ${groupsFile} --out ${html} --repo . --github none --mode pr --base main --head HEAD --id ${id}`, repo);
+  buildBA();
+  const server = await serve(repo, html);
+  const { page, errors } = await open(server.port);
+  const titles = () => page.locator("main > section.group .group-title").allInnerTexts();
+  const noteOf = (path) => page.locator(`.row[data-path="${path}"] .row-summary .note`).innerText().catch(() => "");
+  await openDiff(page, "c.ts");
+  await page.locator('.row[data-path="a.ts"] input.tick').check();
+  await sleep(500);
+  // what would go, were anything drawn again from nothing
+  await page.evaluate(() => {
+    window.__notReloaded = true;
+    document.querySelector('.row[data-path="c.ts"]').dataset.marked = "1";
+    document.querySelector('.row[data-path="c.ts"] .monaco-editor').dataset.marked = "1";
+  });
+  const keptAsItWas = () =>
+    page.evaluate(() => ({
+      reloaded: window.__notReloaded !== true,
+      row: document.querySelector('.row[data-path="c.ts"]')?.dataset.marked === "1",
+      editor: document.querySelector('.row[data-path="c.ts"] .monaco-editor')?.dataset.marked === "1",
+    }));
+
+  // the build run again, the same commit, a new reading order
+  writeGroups([
+    { title: "First", items: [item("b.ts", "b rewritten")] },
+    { title: "Moved here", items: [item("a.ts", "a first")] },
+    { title: "Two", items: [item("c.ts", "c first")] },
+  ]);
+  buildBA();
+  const taken = await until(async () => JSON.stringify(await titles()) === JSON.stringify(["Chapter 1: First", "Chapter 2: Moved here", "Chapter 3: Two"]), 10_000);
+  check(S, "chapters an agent rewrites at the same commit appear in the open page", taken === true, JSON.stringify(await titles()));
+  check(S, "...a file's note as rewritten", (await noteOf("b.ts")) === "b rewritten", await noteOf("b.ts"));
+  check(S, "...a file moved to another chapter still read", (await rowInfo(page, "a.ts"))?.ticked === true);
+  const kept = await keptAsItWas();
+  check(S, "...and a chapter that didn't change is drawn as it was - no reload, its row and editor kept", !kept.reloaded && kept.row && kept.editor, JSON.stringify(kept));
+  check(S, "...the contents too", JSON.stringify(await page.locator(".sidebar .tree-group-title").allInnerTexts()) === JSON.stringify(["Chapter 1: First", "Chapter 2: Moved here", "Chapter 3: Two"]), JSON.stringify(await page.locator(".sidebar .tree-group-title").allInnerTexts()));
+
+  // the groups json written, and no build at all
+  writeGroups([
+    { title: "First", items: [item("b.ts", "b written again")] },
+    { title: "Moved here", items: [item("a.ts", "a first")] },
+    { title: "Two", items: [item("c.ts", "c first")] },
+  ]);
+  const followed = await until(async () => (await noteOf("b.ts")) === "b written again", 10_000);
+  check(S, "the groups json written again, with no build, changes the open page", followed === true, await noteOf("b.ts"));
+  const still = await keptAsItWas();
+  check(S, "...again where the reader is", !still.reloaded && still.row && still.editor, JSON.stringify(still));
+
+  // a page opened now reads the reading order as it is
+  const other = await open(server.port);
+  check(S, "a page opened since reads the reading order as it is now", (await other.page.locator(`.row[data-path="b.ts"] .row-summary .note`).innerText().catch(() => "")) === "b written again");
+  await other.page.close();
+
+  check(S, "no page errors", errors.length === 0, errors.slice(0, 3).join(" | "));
+  await page.close();
+  server.stop();
+};
+
+const scenarios = { BA: scenarioBA, AN: scenarioAN, AM: scenarioAM, AL: scenarioAL, AK: scenarioAK, AJ: scenarioAJ, AI: scenarioAI, AH: scenarioAH, AG: scenarioAG, AF: scenarioAF, AE: scenarioAE, AD: scenarioAD, AC: scenarioAC, AB: scenarioAB, AA: scenarioAA, Z: scenarioZ, Y: scenarioY, X: scenarioX, W: scenarioW, V: scenarioV, U: scenarioU, T: scenarioT, S: scenarioS, R: scenarioR, Q: scenarioQ, P: scenarioP, O: scenarioO, N: scenarioN, M: scenarioM, L: scenarioL, K: scenarioK, J: scenarioJ, I: scenarioI, H: scenarioH, G: scenarioG, A: scenarioA, B: scenarioB, C: scenarioC, D: scenarioD, E: scenarioE, F: scenarioF };
 try {
   browser = await chromium.launch();
 } catch (error) {

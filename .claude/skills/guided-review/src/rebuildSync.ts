@@ -23,6 +23,7 @@ import {
   stops,
 } from "./payload.ts";
 import { type ShellReview, type Side } from "./ReviewPayload.ts";
+import { followReview } from "./followReview.ts";
 import { resetLiveFiles } from "./scopeSync.ts";
 import { loadStopSides, resetStops } from "./stopSync.ts";
 import { resetHolds } from "./heldSync.ts";
@@ -90,6 +91,8 @@ export const followBuild = async (build: ServerBuild | undefined): Promise<void>
     const reading = selectedCommit;
     const listed = stops;
     selectReview(activeReview.key);
+    // the reading order as the server has it, over the build's
+    followReview(true);
     resetLiveFiles();
     resetStops();
     resetHolds();
