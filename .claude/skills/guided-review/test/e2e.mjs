@@ -12,7 +12,7 @@
 //   GR_E2E_BIG_REPO=<a checkout>  [GR_E2E_BIG_BRANCH=<branch>]  [GR_E2E_BIG_BASE=origin/main]
 // and is skipped without one.
 import { execFileSync, execSync, spawn } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -411,26 +411,26 @@ const scenarioA = async () => {
   await sleep(500);
   const scrollBefore = await page.evaluate(() => window.scrollY);
 
-  // 1. a commit of an unrelated file - the head moves, the review rebuilds
+  // 1. a commit of an unrelated file - the head moves, the page follows it
   write(repo, { "c.ts": "export const c = 'committed after the build';\n" });
   sh("git add c.ts && git commit -qm 'add c'", repo);
   const rebuilt1 = await takenIn(page, repo);
   check(S, "a commit is taken into the open page, without a word", rebuilt1 === true && (await saidNothingOfRebuilds(page)), JSON.stringify(await toasts(page)));
-  check(S, "server logged the rebuild", /rebuilt the review at/.test(server.log()));
+  check(S, "the server reads again only the file the commit added", /moved \(commit: add c\) - reading again c\.ts/.test(server.log()), server.log().split("\n").filter((line) => line.includes("moved")).join(" / "));
   const headNow = sh("git rev-parse HEAD", repo).trim();
-  check(S, "the html on disk is the new build", shellOf(html)[0].headSha === headNow);
+  check(S, "nothing is built again: the html on disk is as it was built", shellOf(html)[0].headSha !== headNow && !/rebuil/i.test(server.log()));
 
   const b = await rowInfo(page, "b.ts");
   const bModel = await model(page, "modified", "b.ts");
-  check(S, "uncommitted edit kept through the rebuild", bModel?.includes("added = true") === true);
-  check(S, "a read file the rebuild didn't change stays read", b?.ticked === true && !b.chips.some((chip) => chip.startsWith("Changed since")), JSON.stringify(b?.chips));
+  check(S, "uncommitted edit kept through the commit", bModel?.includes("added = true") === true);
+  check(S, "a read file the commit didn't change stays read", b?.ticked === true && !b.chips.some((chip) => chip.startsWith("Changed since")), JSON.stringify(b?.chips));
   check(S, "counts include the uncommitted edit", b?.stat?.startsWith("+2 −1"), b?.stat);
   const aModel = await model(page, "modified", "a.ts");
   const a = await rowInfo(page, "a.ts");
-  check(S, "unsaved edit kept through the rebuild", aModel?.startsWith("// unsaved thought") === true);
+  check(S, "unsaved edit kept through the commit", aModel?.startsWith("// unsaved thought") === true);
   check(S, "...and still marked unsaved", /unsaved|saving/.test(a?.status ?? ""), a?.status);
   const scrollAfter = await page.evaluate(() => window.scrollY);
-  check(S, "scroll position kept through the rebuild", Math.abs(scrollAfter - scrollBefore) < 60, `${scrollBefore} → ${scrollAfter}`);
+  check(S, "scroll position kept through the commit", Math.abs(scrollAfter - scrollBefore) < 60, `${scrollBefore} → ${scrollAfter}`);
   const c = await until(async () => (await rowInfo(page, "c.ts")) ?? undefined, 6000);
   check(S, "the committed new file is in the live chapter", c !== undefined, JSON.stringify(await rowsOf(page)));
   await page.unroute("**/save?**");
@@ -445,7 +445,7 @@ const scenarioA = async () => {
   swap(repo, "a.ts", "one = 1", "one = 111");
   sh("git commit -qam 'main moves' && git checkout -q feature && git rebase -q main && git stash pop -q", repo);
   const rebuilt2 = await until(async () => (await model(page, "original", "a.ts"))?.includes("one = 111"), 30_000);
-  check(S, "a rebase rebuilds: the before side is the new main", rebuilt2 === true);
+  check(S, "a rebase is followed: the before side is the new main", rebuilt2 === true);
   const y2 = await rowInfo(page, "y.ts");
   check(S, "moved box survives the rebase", y2?.movedLabels?.[0]?.includes("moved here from x.ts:3"), y2?.movedLabels?.[0]);
   // main moved a.ts two lines from the PR's own edit to it: both sides of the
@@ -525,7 +525,10 @@ const scenarioB = async () => {
   server.stop();
 };
 
-/* ---- C: a rebuild that fails ------------------------------------------- */
+/* ---- C: a commit after the base branch is gone -------------------------
+   nothing is built again when a branch moves, so nothing can fail to be:
+   with its base branch gone the review is read from where the base was,
+   and a commit on the branch still comes in */
 const scenarioC = async () => {
   const S = "C";
   const repo = fresh("repo-c");
@@ -534,16 +537,16 @@ const scenarioC = async () => {
   sh("git add . && git commit -qm base && git checkout -qb feature", repo);
   swap(repo, "a.ts", "one = 1", "one = 10");
   sh("git commit -qam feature", repo);
-  const { html } = build(repo, "c", { meta: { title: "C" }, groups: [{ title: "x", items: [{ path: "a.ts", status: "M" }] }] }, "--mode pr --base main --head HEAD");
+  const { html } = build(repo, "c", { meta: { title: "C" }, groups: [{ title: "x", items: [{ path: "a.ts", status: "M" }] }] }, `--mode pr --base main --head HEAD --id c-${Date.now()}`);
   const server = await serve(repo, html);
-  const { page } = await open(server.port);
+  const { page, errors } = await open(server.port);
   sh("git branch -m main gone && printf 'more\\n' > b.txt && git add b.txt && git commit -qm more", repo);
-  const warned = await until(async () => (await toasts(page)).some((t) => t.includes("couldn't rebuild")), 30_000);
-  check(S, "a failed rebuild is reported in the page", warned === true, (await toasts(page)).join(" | "));
-  await sleep(6000);
-  const attempts = (server.log().match(/rebuilding the review$/gm) ?? []).length;
-  check(S, "a failed rebuild isn't retried in a loop", attempts === 1, `${attempts} attempts`);
-  check(S, "the old build still serves", (await rowInfo(page, "a.ts")) !== null);
+  const followed = await takenIn(page, repo);
+  check(S, "a commit after the base branch is gone is still taken in, without a word", followed === true && (await toasts(page)).length === 0, JSON.stringify(await toasts(page)));
+  const b = await until(async () => (await rowInfo(page, "b.txt")) ?? undefined, 10_000);
+  check(S, "...its new file read from where the base was", b !== undefined, JSON.stringify(await rowsOf(page)));
+  check(S, "...and the file that was there still is", (await rowInfo(page, "a.ts")) !== null);
+  check(S, "no page errors", errors.length === 0, errors.slice(0, 3).join(" | "));
   await page.close();
   server.stop();
 };
@@ -596,7 +599,7 @@ const scenarioE = async () => {
   const { page, errors } = await open(server.port);
   const rows = await page.locator(".row").count();
   check(S, "page loads every row", rows === items.length, `${rows} rows`);
-  // a commit on the clone: time the rebuild while the page polls
+  // a commit on the clone: time how long the page takes to follow it
   const touched = items.find((item) => item.status !== "D" && existsSync(join(repo, item.path)));
   writeFileSync(join(repo, touched.path), `${readFileSync(join(repo, touched.path), "utf8")}\n// touched by the e2e run\n`);
   sh("git commit -qam 'touch'", repo);
@@ -605,8 +608,8 @@ const scenarioE = async () => {
   page.on("request", (request) => request.url().includes("/state") && polls++);
   const rebuilt = await takenIn(page, repo, 120_000);
   const took = Date.now() - started;
-  check(S, "rebuilds after a commit", rebuilt === true, `${Math.round(took / 1000)}s`);
-  check(S, "the page kept polling while it rebuilt", polls >= Math.floor(took / 2500), `${polls} polls in ${Math.round(took / 1000)}s`);
+  check(S, "follows a commit", rebuilt === true, `${Math.round(took / 1000)}s`);
+  check(S, "the page kept polling while it followed", polls >= Math.floor(took / 2500), `${polls} polls in ${Math.round(took / 1000)}s`);
   check(S, "no page errors", errors.length === 0, errors.slice(0, 3).join(" | "));
   await page.close();
   server.stop();
@@ -649,7 +652,7 @@ const scenarioF = async () => {
     check(S, "a commit's diff names its parent and itself", /^diff main \(\w{7}\) → feature~1 \(\w{7}\)$/.test(commitRefs.trim()), commitRefs);
     sh("printf 'x\\n' > z.txt && git add z.txt && git commit -qm later", repo);
     await sleep(5000);
-    check(S, "per-commit review doesn't rebuild", !/rebuilding the review/.test(server.log()));
+    check(S, "a per-commit review reads nothing again when its branch moves on", /moved .* - its commits followed \(0 remade\)/.test(server.log()) && !/reading again|rebuil/i.test(server.log()), server.log().split("\n").filter((line) => line.includes("moved")).join(" / "));
     check(S, "per-commit page: no errors", errors.length === 0, errors.join(" | "));
     await page.close();
     server.stop();
@@ -1863,7 +1866,7 @@ const scenarioP = async () => {
   check(S, "...with every later commit replayed, the newest included", git("show feature:x.ts").includes("x4 held") && git("show feature:x.ts").includes("x8 second") && git("show feature:y.ts").includes("y9 third"));
   check(S, "...and the checkout, on the branch, with it", readFileSync(join(repo, "x.ts"), "utf8").includes("x4 held") && sh("git status --porcelain", repo).trim() === "");
   const steps = (await page.locator(".commit-bar .commit-step").allInnerTexts()).map((text) => text.replace(/\s+/g, " ").trim());
-  check(S, "the page is rebuilt: its commit bar has the new commit", steps.some((text) => text.includes("between first and second")), JSON.stringify(steps));
+  check(S, "its commit bar has the new commit", steps.some((text) => text.includes("between first and second")), JSON.stringify(steps));
   check(S, "nothing is left to restack in a PR alone", (await page.locator(".stack-restack").count()) === 0);
   const unexpected = errors.filter((error) => !error.includes("status of 409"));
   check(S, "no page errors", unexpected.length === 0, unexpected.slice(0, 3).join(" | "));
@@ -2588,13 +2591,14 @@ const scenarioV = async () => {
 };
 
 /* ---- X: a moved branch reads again only the PRs it changed ---------------
-   a stack page is built again whenever one of its branches moves, and a
-   build keeps the page's review of every PR whose diff, reading order and
-   options are what they were: an amend low in the stack, and the rebase
-   that follows it, reads only the amended PR and "all" again. A kept review
-   is the one a fresh build would make - even where a renamed name it calls
-   gone from the branch comes back, below it, which it checks for. While a
-   rebuild runs, the page says so, and which PRs it is reading */
+   a stack built again keeps the page's review of every PR whose diff,
+   reading order and options are what they were: an amend low in the stack,
+   and the rebase that follows it, reads only the amended PR and "all" again.
+   A kept review is the one a fresh build would make - even where a renamed
+   name it calls gone from the branch comes back, below it, which it checks
+   for. Served, nothing is built again at all: the server reads again only
+   the PRs whose own diff the move changed, and their pills pulse while it
+   does - the only sign of it */
 const scenarioX = async () => {
   const S = "X";
   const repo = fresh("repo-x");
@@ -2673,62 +2677,72 @@ const scenarioX = async () => {
   const asFresh2 = sameAsFresh();
   check(S, "...the same as a fresh build", asFresh2.same, asFresh2.differ.join(", "));
 
-  // served: the move seen on the next poll, with the rebuild's progress, and
-  // the PR above's files still its own while the rebuild runs
+  // served: nothing built again - an amend low in the stack reads again
+  // only the amended PR and all, the PRs rebased onto it left untouched,
+  // and only the amended PR's pill pulses meanwhile
+  const builtAt = statSync(html).mtimeMs;
   const server = await serve(repo, html);
   const idOf = Object.fromEntries(shellOf(html).map((review) => [review.key, review.reviewId]));
-  await until(() => existsSync(join(ROOT, idOf.one, "token")));
-  const token = readFileSync(join(ROOT, idOf.one, "token"), "utf8").trim();
+  const { page, errors } = await open(server.port);
+  const frames = [];
+  page.on("websocket", (socket) => socket.on("framereceived", (frame) => frames.push(String(frame.payload))));
+  await page.goto(`http://127.0.0.1:${server.port}/?review=two`);
+  await page.waitForSelector(".row", { state: "attached" });
+  await sleep(2_000);
+  await page.evaluate(() => {
+    window.__notReloaded = true;
+  });
+  const pulsing = () =>
+    page.locator(".stack-step .stack-pr-pill.is-updating").evaluateAll((nodes) => nodes.map((node) => node.querySelector(".stack-number")?.textContent?.trim()));
+  const pulsed = new Set();
+  let watching = true;
+  const watch = (async () => {
+    while (watching) {
+      for (const label of await pulsing().catch(() => [])) pulsed.add(label);
+      await sleep(100);
+    }
+  })();
+  const mark = frames.length;
   moveOne({ "a.ts": "export const a = 3;\n", "one-new.ts": "export const n = 1;\n" });
-  const state = await (
-    await fetch(`http://127.0.0.1:${server.port}/state?review=${encodeURIComponent(idOf.two)}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "X-Review-Token": token },
-      body: JSON.stringify({ paths: [] }),
-    })
-  ).json();
-  check(
-    S,
-    "a branch moving starts a rebuild the page is told about, every PR waiting its turn",
-    state.rebuild !== null && state.rebuild?.moved?.includes("one") === true && Object.keys(state.rebuild?.layers ?? {}).sort().join() === "all,one,three,two",
-    JSON.stringify(state.rebuild),
-  );
+  const twoNow = sh("git rev-parse two", repo).trim();
+  const followed = await until(async () => ((await page.evaluate(() => document.documentElement.dataset.head)) === twoNow ? true : undefined), 20_000);
+  check(S, "the PR being read is followed when the amend below rebases it", followed === true);
   const twoScope = (await liveState(server.port, [idOf.two], (live) => live.reviews[idOf.two]?.scope !== undefined))?.reviews[idOf.two]?.scope;
   check(
     S,
-    "while it runs, a PR rebased onto the amended one doesn't take its files for its own",
+    "...and doesn't take the amended PR's files for its own",
     twoScope !== undefined && [...twoScope.live, ...twoScope.gone.map((path) => ({ path }))].every((file) => file.path !== "one-new.ts" && file.path !== "a.ts"),
     JSON.stringify(twoScope),
   );
-  const done = await until(() => /rebuilt the stack in [\d.]+s \(2 of 4 reviews unchanged, kept\)/.test(server.log()), 60_000);
-  check(S, "the served rebuild keeps the PRs it didn't change", done === true, server.log().split("\n").filter((line) => /moved|rebuilt|failed/.test(line)).join(" / "));
-
-  // what the page shows while one runs: the server's progress, as the page
-  // would be told it
-  const { page, errors } = await open(server.port);
-  await page.goto(`http://127.0.0.1:${server.port}/?review=two`);
-  await page.waitForSelector(".row", { state: "attached" });
-  const progress = { startedAt: Date.now() - 4_000, because: "commit (amend): one", moved: ["one", "two", "three"], layers: { one: "read", two: "kept", three: "reading", all: "waiting" }, page: false };
-  const polls = (url) => url.pathname === "/state";
-  await page.route(
-    polls,
-    async (route) => {
-      const response = await route.fetch();
-      await route.fulfill({ response, json: { ...(await response.json()), rebuild: progress } });
-    },
-  );
-  const pulsing = () =>
-    page.locator(".stack-step .stack-pr-pill.is-updating").evaluateAll((nodes) => nodes.map((node) => node.querySelector(".stack-number")?.textContent));
-  const marked = await until(async () => {
-    const now = await pulsing();
-    return now.length === 0 ? undefined : now;
-  }, 10_000);
-  check(S, "while a rebuild runs, the PR being read again pulses on its pill", JSON.stringify(marked) === '["three"]', JSON.stringify(marked));
+  await sleep(2_500);
+  watching = false;
+  await watch;
+  const rowOps = frames
+    .slice(mark)
+    .flatMap((frame) => {
+      const message = JSON.parse(frame);
+      return message.type === "diff" ? message.ops : [];
+    })
+    .filter((op) => op.path[0] === "reviews" && (op.path[2] === "rows" || op.path[2] === "chapters"));
+  check(S, "a PR rebased onto an amended one, its own diff as it was, is left untouched", rowOps.length === 0 && (await page.evaluate(() => window.__notReloaded)) === true, JSON.stringify(rowOps.map((op) => op.path)));
+  const moves = server.log().split("\n").filter((line) => line.includes(" moved "));
+  const readAgain = moves.filter((line) => line.includes("reading again")).map((line) => line.trim().split(" ")[0]).sort();
+  check(S, "an amend low in the stack reads again only the amended PR and all", JSON.stringify(readAgain) === '["all","one"]', moves.join(" / "));
+  check(S, "...the amended PR's pill pulses while it does, and no other", JSON.stringify([...pulsed]) === '["one"]', JSON.stringify([...pulsed]));
   const said = await page.locator(".toast").allInnerTexts();
-  check(S, "...and nothing on the page says the page is rebuilding", !said.some((text) => /rebuil|moved/i.test(text)) && (await page.getByText(/rebuilding/i).count()) === 0, JSON.stringify(said));
-  await page.unrouteAll({ behavior: "ignoreErrors" });
-  const cleared = await until(async () => ((await pulsing()).length === 0 ? true : undefined), 10_000);
-  check(S, "...until it is done", cleared === true);
+  check(S, "...and nothing on the page says so", !said.some((text) => /rebuil|moved/i.test(text)) && (await page.getByText(/rebuilding/i).count()) === 0, JSON.stringify(said));
+  check(S, "...until it is done", (await pulsing()).length === 0);
+  check(S, "nothing was built again", statSync(html).mtimeMs === builtAt && !/rebuil/i.test(server.log()));
+  // the amended PR, read now: as its branch is
+  await page.locator(".stack-step", { has: page.locator(".stack-number", { hasText: /^one$/ }) }).locator("button.stack-pr").click();
+  const aNow = await until(async () => {
+    if ((await rowInfo(page, "a.ts")) === null) return undefined;
+    await openDiff(page, "a.ts").catch(() => {});
+    return (await model(page, "modified", "a.ts"))?.includes("a = 3") ? true : undefined;
+  }, 20_000);
+  check(S, "the amended PR, read after it moved, is read as its branch is now", aNow === true, await model(page, "modified", "a.ts"));
+  const newIn = await until(async () => (await rowInfo(page, "one-new.ts")) ?? undefined, 10_000);
+  check(S, "...its new file in it too", newIn !== undefined, JSON.stringify(await rowsOf(page)));
   check(S, "no page errors", errors.length === 0, errors.slice(0, 3).join(" | "));
   await page.close();
   server.stop();
@@ -4776,7 +4790,113 @@ const scenarioBB = async () => {
   server.stop();
 };
 
-const scenarios = { BB: scenarioBB, BA: scenarioBA, AN: scenarioAN, AM: scenarioAM, AL: scenarioAL, AK: scenarioAK, AJ: scenarioAJ, AI: scenarioAI, AH: scenarioAH, AG: scenarioAG, AF: scenarioAF, AE: scenarioAE, AD: scenarioAD, AC: scenarioAC, AB: scenarioAB, AA: scenarioAA, Z: scenarioZ, Y: scenarioY, X: scenarioX, W: scenarioW, V: scenarioV, U: scenarioU, T: scenarioT, S: scenarioS, R: scenarioR, Q: scenarioQ, P: scenarioP, O: scenarioO, N: scenarioN, M: scenarioM, L: scenarioL, K: scenarioK, J: scenarioJ, I: scenarioI, H: scenarioH, G: scenarioG, A: scenarioA, B: scenarioB, C: scenarioC, D: scenarioD, E: scenarioE, F: scenarioF };
+/* ---- BC: a branch moving reads again only the files it changed ----------
+   nothing is built again when a branch moves. The server works out which
+   files' diffs the move changed - comparing the range's files before and
+   after, blob by blob - and reads only those again, as state: an amend
+   that changes one file sends that one row, its open diff updated in
+   place, and a rebase that leaves the PR's own diff as it was sends
+   nothing at all */
+const scenarioBC = async () => {
+  const S = "BC";
+  const repo = fresh("repo-bc");
+  gitInit(repo);
+  const text = (name, value) => Array.from({ length: 6 }, (_, at) => `export const ${name}${at} = ${value};\n`).join("");
+  write(repo, { "a.ts": text("a", 1), "b.ts": text("b", 1), "c.ts": text("c", 1) });
+  sh("git add -A && git commit -qm base && git checkout -qb feature", repo);
+  write(repo, { "a.ts": text("a", 2), "b.ts": text("b", 2), "c.ts": text("c", 2) });
+  sh("git commit -qam change && git checkout -q main", repo);
+  const id = `bc-${Date.now()}`;
+  const item = (path) => ({ path, status: "M", note: `${path} here` });
+  const groups = { meta: { title: "BC" }, groups: [{ title: "One", items: [item("a.ts"), item("b.ts")] }, { title: "Two", items: [item("c.ts")] }] };
+  const { html } = build(repo, "bc", groups, `--mode pr --base main --head feature --id ${id}`);
+  const builtAt = statSync(html).mtimeMs;
+  const server = await serve(repo, html);
+  const page = await browser.newPage({ viewport: { width: 1400, height: 900 } });
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  const frames = [];
+  page.on("websocket", (socket) => socket.on("framereceived", (frame) => frames.push(String(frame.payload))));
+  await page.goto(`http://127.0.0.1:${server.port}/`);
+  await page.waitForSelector(".row", { state: "attached" });
+  await sleep(1_500);
+  await openDiff(page, "a.ts");
+  await openDiff(page, "b.ts");
+  const editorOf = (path) => `.row[data-path="${path}"] .monaco-editor`;
+  await page.evaluate(([a, b]) => {
+    window.__notReloaded = true;
+    document.querySelector(a).dataset.marked = "1";
+    document.querySelector(b).dataset.marked = "1";
+  }, [editorOf("a.ts"), editorOf("b.ts")]);
+  const versionOf = (key) =>
+    page.evaluate(
+      (key) =>
+        window.monaco.editor
+          .getModels()
+          .find((m) => decodeURIComponent(m.uri.toString()) === `inmemory://review/modified/${key}`)
+          ?.getAlternativeVersionId(),
+      key,
+    );
+  const aVersion = await versionOf("a.ts");
+  const rowOpsSince = (mark) =>
+    frames
+      .slice(mark)
+      .flatMap((frame) => {
+        const message = JSON.parse(frame);
+        return message.type === "diff" ? message.ops : [];
+      })
+      .filter((op) => op.path[0] === "reviews" && (op.path[2] === "rows" || op.path.length < 3));
+  const headOf = () => page.evaluate(() => document.documentElement.dataset.head).catch(() => "");
+
+  // an amend, made in another worktree, that changes b.ts alone
+  const outside = join(ROOT, "repo-bc-outside");
+  const amend = (files) => {
+    sh(`git worktree add -q ${outside} feature`, repo);
+    write(outside, files);
+    sh("git commit -qa --amend --no-edit", outside);
+    sh(`git worktree remove --force ${outside}`, repo);
+  };
+  let mark = frames.length;
+  amend({ "b.ts": `${text("b", 2)}export const amended = 1;\n` });
+  const amended = sh("git rev-parse feature", repo).trim();
+  const followed = await until(async () => ((await headOf()) === amended ? true : undefined), 20_000);
+  check(S, "an amend is followed into the open page", followed === true, await headOf());
+  const tookB = await until(async () => (await model(page, "modified", "b.ts"))?.includes("amended = 1"), 10_000);
+  await sleep(1_500);
+  const ops = rowOpsSince(mark);
+  check(S, "an amend that changes one file reads only that file again - sent as that row alone", tookB === true && ops.length > 0 && ops.every((op) => `${op.path.join("/")}/`.startsWith(`reviews/${id}/rows/b.ts/`)), JSON.stringify(ops.map((op) => op.path)));
+  const kept = await page.evaluate(([a, b]) => ({ page: window.__notReloaded === true, a: document.querySelector(a)?.dataset.marked === "1", b: document.querySelector(b)?.dataset.marked === "1" }), [editorOf("a.ts"), editorOf("b.ts")]);
+  check(S, "...its open diff updated in place, the page and both editors kept", kept.page && kept.a && kept.b, JSON.stringify(kept));
+  check(S, "...a file the amend didn't change left exactly as it was", (await versionOf("a.ts")) === aVersion, `${aVersion} → ${await versionOf("a.ts")}`);
+  check(S, "...without a word", (await toasts(page)).length === 0, JSON.stringify(await toasts(page)));
+  check(S, "the server says what it read again", /feature moved \(commit \(amend\)[^)]*\) - reading again b\.ts/.test(server.log()), server.log().split("\n").filter((line) => line.includes("moved")).join(" / "));
+
+  // main moves on, and the PR is rebased onto it: its own diff is as it was
+  write(repo, { "z.txt": "elsewhere\n" });
+  sh("git add z.txt && git commit -qm 'main moves on'", repo);
+  mark = frames.length;
+  sh(`git worktree add -q ${outside} feature`, repo);
+  sh("git rebase -q main", outside);
+  sh(`git worktree remove --force ${outside}`, repo);
+  const rebased = sh("git rev-parse feature", repo).trim();
+  const followedAgain = await until(async () => ((await headOf()) === rebased ? true : undefined), 20_000);
+  await sleep(1_500);
+  const rebaseOps = rowOpsSince(mark);
+  check(S, "a rebase that leaves the PR's own diff as it was reads nothing again", followedAgain === true && rebaseOps.length === 0, JSON.stringify(rebaseOps.map((op) => op.path)));
+  check(S, "...and says so", /feature moved \(rebase.*\) - its own diff is as it was/.test(server.log()), server.log().split("\n").filter((line) => line.includes("moved")).join(" / "));
+  check(S, "...and z.txt, main's own, isn't taken for the PR's", (await rowInfo(page, "z.txt")) === null, JSON.stringify(await rowsOf(page)));
+
+  check(S, "nothing was built again", statSync(html).mtimeMs === builtAt && !/rebuil/i.test(server.log()), server.log().split("\n").filter((line) => /rebuil/i.test(line)).join(" / "));
+  const { page: later, errors: laterErrors } = await open(server.port);
+  await openDiff(later, "b.ts");
+  check(S, "a page opened since shows the branch as it is", (await model(later, "modified", "b.ts"))?.includes("amended = 1") === true && (await later.evaluate(() => document.documentElement.dataset.head)) === rebased);
+  check(S, "no page errors", errors.length === 0 && laterErrors.length === 0, [...errors, ...laterErrors].slice(0, 3).join(" | "));
+  await later.close();
+  await page.close();
+  server.stop();
+};
+
+const scenarios = { BC: scenarioBC, BB: scenarioBB, BA: scenarioBA, AN: scenarioAN, AM: scenarioAM, AL: scenarioAL, AK: scenarioAK, AJ: scenarioAJ, AI: scenarioAI, AH: scenarioAH, AG: scenarioAG, AF: scenarioAF, AE: scenarioAE, AD: scenarioAD, AC: scenarioAC, AB: scenarioAB, AA: scenarioAA, Z: scenarioZ, Y: scenarioY, X: scenarioX, W: scenarioW, V: scenarioV, U: scenarioU, T: scenarioT, S: scenarioS, R: scenarioR, Q: scenarioQ, P: scenarioP, O: scenarioO, N: scenarioN, M: scenarioM, L: scenarioL, K: scenarioK, J: scenarioJ, I: scenarioI, H: scenarioH, G: scenarioG, A: scenarioA, B: scenarioB, C: scenarioC, D: scenarioD, E: scenarioE, F: scenarioF };
 try {
   browser = await chromium.launch();
 } catch (error) {

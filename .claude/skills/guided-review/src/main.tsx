@@ -5,16 +5,14 @@ import { render } from "preact";
 import "./tokenRefresh.ts";
 
 import { App } from "./components/App.tsx";
-import { followBuild, type ServerBuild } from "./rebuildSync.ts";
 import { followStops, loadStopSides } from "./stopSync.ts";
 import { followHolds } from "./heldSync.ts";
 import { followUnpushed } from "./pushState.ts";
-import { followRebuildProgress } from "./rebuildProgress.ts";
 import { type CheckoutNow, followCheckout } from "./checkoutSync.ts";
 import { liveStore, startLive, watchReviews } from "./live.ts";
 import { followReview, loadReview, rowsTaken } from "./followReview.ts";
 import "./selfUpdate.ts";
-import { type HeldEdits, type PushState, type RebuildProgress, type ReviewStop, type ShellReview } from "./ReviewPayload.ts";
+import { type HeldEdits, type PushState, type ReviewStop, type ShellReview } from "./ReviewPayload.ts";
 import { imageStatsStore, startImageStatsSweep } from "./imageDiff/imageStats.ts";
 import { liveEditors } from "./liveEditors.ts";
 import { followPageTheme } from "./monacoLoader.ts";
@@ -69,8 +67,6 @@ type ServerState = {
   github?: GithubReview | null;
   /** what the PR's CI said, where the repo's .guidedReview/config.json asks */
   actions?: ActionOutputs | null;
-  /** what the page the server now serves was built at */
-  build?: ServerBuild;
   /** the commit bar's stops now - null where the review has none */
   stops?: ReviewStop[] | null;
   /** every PR's held edits, and the PRs left on an older head of the one below */
@@ -84,8 +80,6 @@ type ServerState = {
   unpushed?: string[] | null;
   /** each of its PRs' branches against the remote's copy */
   pushes?: Record<string, PushState> | null;
-  /** a rebuild under way, and how far it has got */
-  rebuild?: RebuildProgress | null;
 };
 
 const agentSaid = (state: ServerState) =>
@@ -184,8 +178,6 @@ const pollState = async (): Promise<void> => {
     setLoading("actions", false);
   }
 
-  followRebuildProgress(state.rebuild);
-  await followBuild(state.build);
   await followStops(state.stops);
   await followHolds(state.holds, state.stale);
   followCheckout(state.checkout, state.stack);

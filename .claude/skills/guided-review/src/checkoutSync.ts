@@ -114,7 +114,7 @@ const labelOf = (review: ShellReview): string => (/^\d+$/.test(review.label) ? `
  * the stack as the server has it now, taken in where the reader is: a PR
  * that joined gets its pill, one that left loses it, and one that moved is
  * fetched afresh when it is next opened. The PR being read stays as it is -
- * its own rebuild is rebuildSync's - and, if it left the stack, stays in
+ * its own moves are followReview.ts's - and, if it left the stack, stays in
  * view, saying so, until another is picked
  */
 const takeStackIn = async (): Promise<void> => {

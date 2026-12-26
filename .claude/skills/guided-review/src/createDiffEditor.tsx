@@ -495,7 +495,7 @@ export const createDiffEditor = (
     setCounts([file.added, file.removed]);
   };
 
-  /** the review was rebuilt under the page - see rebuildSync.ts. The left side
+  /** the review moved under the page - see followReview.ts. The left side
       takes the new before; the right is the disk's when saved to disk, and
       otherwise the head's new content. `rebuiltSha` (the new content's sha)
       says this is a rebuild, in which a PR that isn't checked out moved too:

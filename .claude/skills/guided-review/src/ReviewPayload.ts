@@ -499,23 +499,6 @@ declare global {
   }
 }
 
-/** a rebuild under way, as the server tells an open page: when it began,
-    what moved, and how far each review has got - so a reader whose branch
-    just moved sees the page is catching up, and with what */
-export type RebuildProgress = {
-  startedAt: number;
-  /** the reflog's word for the move ("commit: ...", "rebase (finish): ...") */
-  because: string;
-  /** the branches that moved */
-  moved: string[];
-  /** each review's build, by key: waiting its turn, being read from git
-      again, read, or kept as it was - its diff no different. Empty for a
-      page of one review */
-  layers: Record<string, "waiting" | "reading" | "read" | "kept">;
-  /** every review done: the page itself being put together */
-  page: boolean;
-};
-
 /** what the stack is, to see it changed: its PRs, in order, each at the
     commit it was built at - the server says it each poll, and the page
     takes in a stack that says something else */

@@ -53,7 +53,51 @@ export type ReviewSource = {
   /** files of a stop of the commit bar - a commit against its parent, the
       index against HEAD, the disk against the index */
   ofStop: (stop: string, files: { path: string; from?: string }[]) => Record<string, Required<LiveRow>>;
+  /** the reviews that follow a branch, as the server reads them now */
+  following: () => FollowedReview[];
+  /** where each review's head and base are now, each branch's head, and
+      whether git is part-way through a rebase or merge */
+  heads: () => Promise<{ mid: boolean; heads: Record<string, string>; stores: Record<string, { headNow?: string | null; baseNow: string }> }>;
+  /** where a branch leaves its base (forkPoint.ts) */
+  forkBase: (baseRef: string, head: string) => string | undefined;
+  /** each commit of the old range matched to what a rewrite made of it */
+  rewritten: (was: At, now: At) => Map<string, string>;
+  /** ticks of remade commits, and the groups json naming them, onto what
+      they became */
+  remapAfterMove: (replaced: Map<string, string>) => void;
+  /** the review read at this base and head from now on */
+  movedTo: (id: string, base: string, head: string) => void;
+  /** each file a range changes, by its path, as `diff --raw` has it */
+  rawDiff: (base: string, head: string) => Map<string, string>;
+  /** what moved the review's branch last, as the reflog says */
+  why: (id: string) => string;
+  /** a commit, named */
+  nameOf: (sha: string) => { name: string; sha: string };
 };
+
+/** where a review's diff is read between: its fork point and its head */
+type At = { base: string; head: string };
+
+/** a review that follows a branch: read at this base and head, its head
+    the branch `head` - or, for a working tree's review, HEAD against the
+    disk. `baseRef` is the base of every PR at once, which its own review
+    doesn't carry */
+export type FollowedReview = {
+  id: string;
+  key: string;
+  label: string;
+  baseSha: string;
+  headSha: string;
+  head?: string;
+  baseRef?: string;
+  worktree?: boolean;
+  /** it reads its commits as they were authored, not its branch: a move
+      remakes them, and reads nothing again */
+  commitsOnly?: boolean;
+};
+
+/** how long a moved PR's pill pulses at the least */
+const pulseMs = 1_500;
 
 /** a groups json as an agent writes it: the whole range at once, or commit
     by commit (reviewAssembly.ts AuthoredGroups) */
@@ -88,6 +132,11 @@ type Followed = {
   whole: Set<string>;
   /** the files read into the last chapter, and what they were read as */
   liveRead: Map<string, string>;
+  /** what the rows were read at - the build's base and head, then each
+      move's as it is taken in */
+  readAt: At | undefined;
+  /** rows that couldn't be read - not asked of git again */
+  unreadable: Set<string>;
 };
 
 const stampOf = (path: string | undefined): string => {
@@ -180,6 +229,8 @@ export class LiveReviews {
       stopIds: new Map(),
       whole: was?.whole ?? new Set(),
       liveRead: new Map(),
+      readAt: built.shell.headSha === undefined || built.shell.baseSha === undefined ? undefined : { base: built.shell.baseSha, head: built.shell.headSha },
+      unreadable: new Set(),
     };
     this.#followed.set(id, followed);
     this.#setChapters(id, liveChaptersOf(review.groups));
@@ -237,6 +288,7 @@ export class LiveReviews {
    * its chapters, and git and the disk say what its rows are now
    */
   async follow(): Promise<void> {
+    await this.#followMoves();
     const watched = this.#hub.watched();
     for (const [id, followed] of this.#followed) {
       if (!watched.has(id)) {
@@ -281,6 +333,13 @@ export class LiveReviews {
     }
     const rows = this.#rowsOf(id);
     const changes = new Map<string, LiveRow>();
+    // the branch moved since the rows were read: the files whose diff the
+    // move changed are read again, and only those
+    const seen = this.#seen.get(id);
+    if (seen !== undefined && followed.readAt !== undefined && (seen.base !== followed.readAt.base || seen.head !== followed.readAt.head)) {
+      this.#takeMove(id, followed, followed.readAt, seen, rows, changes, now.editable);
+      followed.readAt = seen;
+    }
     if (followed.editable !== now.editable) {
       followed.editable = now.editable;
       // the last chapter's rows read the disk or the branch, whichever the
@@ -302,12 +361,241 @@ export class LiveReviews {
     }
     this.#followScope(id, followed, now.scope, now.editable, rows, changes);
     this.#followStops(followed, now.stops, rows, changes);
+    this.#readMissing(id, followed, now.editable, rows, changes);
     this.#setRows(id, changes);
+  }
+
+  /** every file a commit's chapter names has a row: a commit remade since
+      the build, its chapter renamed for what it became, is read now. A
+      file of the whole range comes in by its scope instead (#followScope) */
+  #readMissing(id: string, followed: Followed, editable: boolean, rows: Record<string, LiveRow>, changes: Map<string, LiveRow>): void {
+    const chapters = (this.#hub.state.reviews[id]?.chapters as LiveChapters["chapters"] | undefined) ?? {};
+    for (const chapter of Object.values(chapters)) {
+      if (chapter.commit === undefined) {
+        continue;
+      }
+      for (const item of chapter.items) {
+        const key = sideKey(item.path, chapter.commit);
+        if (rows[key] !== undefined || changes.has(key) || isImagePath(item.path) || followed.unreadable.has(key)) {
+          continue;
+        }
+        const from = followed.review.renamedFrom?.[key];
+        const where: Where = { path: item.path, ...(chapter.commit === undefined ? {} : { commit: chapter.commit }), ...(from === undefined ? {} : { from }) };
+        const row = this.#readWhole(id, where, editable);
+        if (row === undefined) {
+          followed.unreadable.add(key);
+          continue;
+        }
+        changes.set(key, row);
+        followed.where.set(key, where);
+        if (editable && readsDisk(where)) {
+          followed.fromDisk.add(key);
+        } else {
+          followed.committed.set(key, row);
+        }
+      }
+    }
+  }
+
+  /**
+   * each review that follows a branch, looked at where it is now: one whose
+   * branch or base moved - a commit, an amend, a rebase, made anywhere - is
+   * followed there. Its commits remade are matched to what they became, so
+   * its ticks and any order authored by commit follow them; it is read at
+   * the new base and head from now on; and the files whose own diff the
+   * move changed are read again (#takeMove) - a PR rebased onto an amended
+   * one, its own diff as it was, has nothing read again. Its pill pulses
+   * meanwhile, and nothing else is said. Nothing is built again
+   */
+  async #followMoves(): Promise<void> {
+    const following = this.#source.following();
+    if (following.length === 0) {
+      this.#settlePulses();
+      return;
+    }
+    const heads = await this.#source.heads();
+    // a rebase or merge part-way through: where it ends up is what counts
+    if (heads.mid) {
+      return;
+    }
+    for (const review of following) {
+      const at = heads.stores[review.id];
+      const was = this.#seen.get(review.id) ?? { base: review.baseSha, head: review.headSha };
+      const head = review.head === undefined ? (at?.headNow ?? undefined) : heads.heads[review.head];
+      if (at === undefined || head === undefined) {
+        continue;
+      }
+      // every PR at once has no base ref of its own to read where it is
+      const base =
+        review.baseRef === undefined ? at.baseNow
+        : head === was.head ? was.base
+        : (this.#source.forkBase(review.baseRef, head) ?? was.base);
+      const now = { base, head };
+      this.#seen.set(review.id, now);
+      this.#how.set(review.id, review.worktree === true ? "worktree" : review.commitsOnly === true ? "commits" : "range");
+      if (was.base === now.base && was.head === now.head) {
+        continue;
+      }
+      const replaced = this.#source.rewritten(was, now);
+      this.#source.remapAfterMove(replaced);
+      this.#source.movedTo(review.id, now.base, now.head);
+      const remade = this.#remade.get(review.id) ?? new Map<string, string>();
+      for (const [old, made] of replaced) {
+        remade.set(old, made);
+      }
+      this.#remade.set(review.id, remade);
+      const changed = this.#changedBetween(review.id, was, now);
+      const why = this.#source.why(review.id);
+      console.log(
+        `  ${review.label === "" ? "the branch" : review.label} moved${why === "" ? "" : ` (${why})`} - ${
+          review.commitsOnly === true ? `its commits followed (${replaced.size} remade)`
+          : changed.length === 0 ? "its own diff is as it was: nothing to read again"
+          : `reading again ${changed.length === 1 ? (changed[0] ?? "") : `${changed.length} files`}`
+        }`,
+      );
+      if (changed.length > 0) {
+        this.#pulsing.set(review.key, Date.now() + pulseMs);
+      }
+    }
+    this.#settlePulses();
+  }
+
+  /** commits remade since the page was built, by what they were, per review */
+  readonly #remade = new Map<string, Map<string, string>>();
+
+  /** what a commit the build named is now, after however many rewrites */
+  #madeOf(id: string, sha: string): string {
+    const remade = this.#remade.get(id);
+    let now = sha;
+    for (let hops = 0; hops < 100; hops++) {
+      const next = remade?.get(now);
+      if (next === undefined || next === now) {
+        break;
+      }
+      now = next;
+    }
+    return now;
+  }
+
+  /** what each review that follows a branch was last seen at */
+  readonly #seen = new Map<string, At>();
+  /** the PRs a move changed the diff of, pulsing on their pills, until when */
+  readonly #pulsing = new Map<string, number>();
+
+  #settlePulses(): void {
+    const now = Date.now();
+    for (const [key, until] of this.#pulsing) {
+      if (until <= now) {
+        this.#pulsing.delete(key);
+      }
+    }
+    this.#hub.setPage("updating", [...this.#pulsing.keys()].sort());
+  }
+
+  /** how each review followed reads its branch: a range's diff, a working
+      tree's (HEAD against the disk), or only its commits, as authored */
+  readonly #how = new Map<string, "range" | "worktree" | "commits">();
+
+  /** the files whose diff differs between two ranges: what each was and is,
+      and where from. A working tree's review reads the disk, not its head,
+      so for it every file the base moved over has a new diff; one read
+      commit by commit has no diff of the range to change */
+  #changedBetween(id: string, was: At, now: At): string[] {
+    const how = this.#how.get(id);
+    if (how === "commits") {
+      return [];
+    }
+    if (how === "worktree") {
+      return [...this.#source.rawDiff(was.base, now.base).keys()];
+    }
+    const before = this.#source.rawDiff(was.base, was.head);
+    const after = this.#source.rawDiff(now.base, now.head);
+    return [...new Set([...before.keys(), ...after.keys()])].filter((path) => before.get(path) !== after.get(path));
+  }
+
+  /** a move taken into a review's rows: each row of the range whose diff
+      it changed read again at the new base and head - the rest, and every
+      commit's own rows, left exactly as they are - and the build's other
+      parts brought along: renames, the commits remade, what it is read
+      between */
+  #takeMove(id: string, followed: Followed, from: At, to: At, rows: Record<string, LiveRow>, changes: Map<string, LiveRow>, editable: boolean): void {
+    const now = this.#source.rawDiff(to.base, to.head);
+    const changed = this.#changedBetween(id, from, to);
+    const renamedFromNow = (path: string): string | undefined => {
+      const was = now.get(path)?.split(" ")[3];
+      return was === undefined || was === "" ? undefined : was;
+    };
+    for (const path of changed) {
+      const row = rows[path];
+      const where = followed.where.get(path);
+      if (row === undefined || where?.commit !== undefined || isImagePath(path)) {
+        continue;
+      }
+      // the branch's own content, and the disk's where the checkout is the
+      // review's - each kept, for the checkout moving off it or onto it
+      let committed: Required<LiveRow>;
+      let shown: Required<LiveRow>;
+      try {
+        committed = this.#source.atBase(id, path, renamedFromNow(path), false);
+        shown = editable ? this.#source.atBase(id, path, renamedFromNow(path), true) : committed;
+      } catch {
+        continue;
+      }
+      // a row the build carried no text for keeps none, unless asked for whole
+      const bare = row.before === undefined && !followed.whole.has(path);
+      const textOf = (read: Required<LiveRow>): LiveRow => (bare ? { added: read.added, removed: read.removed } : read);
+      changes.set(path, textOf(shown));
+      followed.committed.set(path, textOf(committed));
+      const was = renamedFromNow(path);
+      followed.where.set(path, { path, ...(was === undefined ? {} : { from: was }) });
+      if (editable) {
+        followed.fromDisk.add(path);
+      }
+    }
+    const part = this.#hub.state.reviews[id]?.built as LiveBuilt | undefined;
+    if (part === undefined) {
+      return;
+    }
+    const renamedFrom = { ...part.payload.renamedFrom };
+    const moves = { ...part.payload.moves };
+    const mechanical = { ...part.payload.mechanical };
+    for (const path of changed) {
+      const was = renamedFromNow(path);
+      if (was === undefined) {
+        delete renamedFrom[path];
+      } else {
+        renamedFrom[path] = was;
+      }
+      // what was found moved or mechanical in it is of the diff it had
+      delete moves[path];
+      delete mechanical[path];
+    }
+    const commits = part.payload.commits?.map((commit) => {
+      const made = this.#madeOf(id, commit.sha);
+      return made === commit.sha ? commit : (
+          { ...commit, sha: made, short: made.slice(0, commit.short.length), ...(commit.refs === undefined ? {} : { refs: { before: this.#source.nameOf(`${made}^`), after: this.#source.nameOf(made) } }) }
+        );
+    });
+    const refs = part.payload.refs === undefined ? undefined : { before: this.#source.nameOf(to.base), after: { ...part.payload.refs.after, sha: to.head } };
+    this.#hub.setReview(id, "built", {
+      ...part,
+      shell: { ...part.shell, baseSha: to.base, headSha: to.head },
+      payload: {
+        ...part.payload,
+        renamedFrom,
+        moves,
+        mechanical,
+        ...(commits === undefined ? {} : { commits }),
+        ...(refs === undefined ? {} : { refs }),
+      },
+    } satisfies LiveBuilt);
   }
 
   /** every row that reads the disk, read again where the disk changed */
   #readDisk(id: string, followed: Followed, rows: Record<string, LiveRow> | Map<string, LiveRow>, changes: Map<string, LiveRow>): void {
-    const rowOf = (key: string): LiveRow | undefined => (rows instanceof Map ? rows.get(key) : rows[key]);
+    // a row read again this round - a move taken in - is what the disk is
+    // compared with
+    const rowOf = (key: string): LiveRow | undefined => changes.get(key) ?? (rows instanceof Map ? rows.get(key) : rows[key]);
     for (const [key, where] of followed.where) {
       const row = rowOf(key);
       // a row with no text - too long for the build, an image - has none to
