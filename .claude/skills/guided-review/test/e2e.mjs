@@ -456,9 +456,16 @@ const scenarioA = async () => {
   const c = await until(async () => (await rowInfo(page, "c.ts")) ?? undefined, 6000);
   check(S, "the committed new file is in the live chapter", c !== undefined, JSON.stringify(await rowsOf(page)));
   await page.unroute("**/save?**");
-  await sleep(1500);
-  sh("git checkout -q -- a.ts", repo);
-  await sleep(2500);
+  // the edit held back saves now: it has landed before the file is put back,
+  // or it lands after, merged onto the file put back, as an edit always does
+  await until(async () => (/unsaved|saving/.test((await rowInfo(page, "a.ts"))?.status ?? "") ? undefined : true), 15_000);
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    sh("git checkout -q -- a.ts", repo);
+    await sleep(2500);
+    if (sh("git status --porcelain a.ts", repo).trim() === "" && !/unsaved|saving/.test((await rowInfo(page, "a.ts"))?.status ?? "")) {
+      break;
+    }
+  }
 
   // 2. a rebase onto a moved main, with uncommitted work - a.ts read first
   await page.locator('.row[data-path="a.ts"] input.tick').check();
