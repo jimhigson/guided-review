@@ -297,6 +297,19 @@ const untickAll = async (page) => {
 
 const rowsOf = (page) => page.locator(".row").evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-path")));
 
+/** a review's notes, written on disk as an agent writes them (reply.ts) -
+    the page is sent them over its socket */
+const putNotes = (id, notes) => writeFileSync(join(ROOT, id, "notes.json"), JSON.stringify(notes, null, 2));
+
+/** a review's ticks file, as it is on disk: keys, either shape */
+const ticksOnDisk = (id) => {
+  try {
+    return JSON.parse(readFileSync(join(ROOT, id, "ticks.json"), "utf8")).map((entry) => (typeof entry === "string" ? entry : entry.key));
+  } catch {
+    return [];
+  }
+};
+
 const shellOf = (html) =>
   JSON.parse(readFileSync(html, "utf8").match(/id="shell">([\s\S]*?)<\/script>/)[1]).reviews;
 
@@ -440,17 +453,10 @@ const scenarioA = async () => {
 
   // notes: waiting, then answered - the speech bubble
   const id = shellOf(html)[0].reviewId;
-  const token = readFileSync(join(ROOT, id, "token"), "utf8").trim();
-  const post = (path, body) =>
-    fetch(`http://127.0.0.1:${server.port}${path}?review=${encodeURIComponent(id)}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "X-Review-Token": token },
-      body: JSON.stringify(body),
-    });
-  await post("/notes", { "y.ts": [{ line: 1, messages: [{ from: "reviewer", text: "why move it?" }] }] });
+  putNotes(id, { "y.ts": [{ line: 1, messages: [{ from: "reviewer", text: "why move it?" }] }] });
   const waiting = await until(() => page.locator(".tree-file .note-bubble.is-from-you").count());
   check(S, "a note the reviewer spoke last on: yellow bubble", waiting === 1);
-  await post("/notes", {
+  putNotes(id, {
     "y.ts": [{ line: 1, messages: [{ from: "reviewer", text: "why move it?" }, { from: "agent", text: "to share it" }] }],
   });
   const answered = await until(() => page.locator(".tree-file .note-bubble.is-resolved").count());
@@ -2239,15 +2245,8 @@ const scenarioT = async () => {
   check(S, "in the sidebar it is half read, a whole row again rather than a pill", (await page.locator(".tree-file.is-changed:not(.is-ticked)").count()) === 1);
 
   // comments out of sight
-  const token = readFileSync(join(ROOT, id, "token"), "utf8").trim();
-  const post = (path, body) =>
-    fetch(`http://127.0.0.1:${server.port}${path}?review=${encodeURIComponent(id)}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "X-Review-Token": token },
-      body: JSON.stringify(body),
-    });
   const first = sh("git rev-parse feature~1", repo).trim();
-  await post("/notes", { "b.ts": [{ line: 1, messages: [{ from: "reviewer", text: "why 2?", commit: first }] }] });
+  putNotes(id, { "b.ts": [{ line: 1, messages: [{ from: "reviewer", text: "why 2?", commit: first }] }] });
   // reading the last of a chapter folds it in the sidebar: its comment shows
   // on the chapter instead
   await row("b.ts").locator("input.tick").check();
@@ -2268,7 +2267,7 @@ const scenarioT = async () => {
   await sleep(300);
   check(S, "a folded chapter in the reading order shows a bubble too", (await mainChapter.locator(".note-bubble").count()) === 1);
   // answered: the commit's pill has nothing waiting any more
-  await post("/notes", { "b.ts": [{ line: 1, messages: [{ from: "reviewer", text: "why 2?", commit: first }, { from: "agent", text: "it was asked for" }] }] });
+  putNotes(id, { "b.ts": [{ line: 1, messages: [{ from: "reviewer", text: "why 2?", commit: first }, { from: "agent", text: "it was asked for" }] }] });
   const commitStep = page.locator(".commit-bar .commit-step", { hasText: "first: a and b" });
   const cleared = await until(async () => (await commitStep.locator(".note-bubble.is-resolved").count()) === 1 && (await commitStep.locator(".note-bubble").count()) === 1);
   check(S, "once answered, the commit's pill's bubble turns grey, resolved", cleared === true);
@@ -2367,12 +2366,7 @@ const scenarioU = async () => {
 
   // a comment waiting on another PR shows on that PR's pill
   const other = reviews.find((review) => review.key === "1");
-  const token = readFileSync(join(ROOT, other.reviewId, "token"), "utf8").trim();
-  await fetch(`http://127.0.0.1:${server.port}/notes?review=${encodeURIComponent(other.reviewId)}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "X-Review-Token": token },
-    body: JSON.stringify({ "src/auth/token.ts": [{ line: 1, messages: [{ from: "reviewer", text: "why?" }] }] }),
-  });
+  putNotes(other.reviewId, { "src/auth/token.ts": [{ line: 1, messages: [{ from: "reviewer", text: "why?" }] }] });
   await page.reload();
   await page.waitForSelector(".row", { state: "attached" });
   const bubble = await until(() => step("#1").locator(".note-bubble.is-from-you").count(), 20_000);
@@ -2402,8 +2396,7 @@ const scenarioW = async () => {
   sh(`node ${SKILL}/buildStack.ts --dir ${dir} --out ${html} --repo .`, repo);
   const idOf = Object.fromEntries(shellOf(html).map((review) => [review.key, review.reviewId]));
   const server = await serve(repo, html);
-  const ticksOf = async (key) =>
-    ((await (await fetch(`http://127.0.0.1:${server.port}/ticks?review=${encodeURIComponent(idOf[key])}`)).json()).ticked ?? []).map((entry) => (typeof entry === "string" ? entry : entry.key));
+  const ticksOf = async (key) => ticksOnDisk(idOf[key]);
   const { page, errors } = await open(server.port);
   const step = (name) => page.locator(".stack-step", { has: page.locator(".stack-number", { hasText: new RegExp(`^${name}$`) }) });
   const pillTicked = (name) => step(name).locator("input.tick").isChecked();
@@ -2432,13 +2425,7 @@ const scenarioW = async () => {
   // a ticks file holding a tick of a file the PR doesn't have (it left the
   // PR, or a bug put it there) still reads as every file ticked
   const uiFiles = filesOf("api", "ui").map(([, path]) => path);
-  // the page's token is kept beside the first review's store
-  const token = readFileSync(join(ROOT, idOf.auth, "token"), "utf8").trim();
-  await fetch(`http://127.0.0.1:${server.port}/ticks?review=${encodeURIComponent(idOf.ui)}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "X-Review-Token": token },
-    body: JSON.stringify({ ticked: [...uiFiles, "src/not/in/this/pr.ts"] }),
-  });
+  writeFileSync(join(ROOT, idOf.ui, "ticks.json"), JSON.stringify([...uiFiles, "src/not/in/this/pr.ts"]));
   await page.reload();
   await page.waitForSelector(".row", { state: "attached" });
   const siblingRead = await until(() => pillTicked("ui"), 10_000);
@@ -2809,13 +2796,7 @@ const scenarioZ = async () => {
   const server = await serve(repo, html);
   const idOf = Object.fromEntries(shellOf(html).map((review) => [review.key, review.reviewId]));
   await until(() => existsSync(join(ROOT, idOf.one, "token")));
-  const token = readFileSync(join(ROOT, idOf.one, "token"), "utf8").trim();
-  const postNotes = (key, notes) =>
-    fetch(`http://127.0.0.1:${server.port}/notes?review=${encodeURIComponent(idOf[key])}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "X-Review-Token": token },
-      body: JSON.stringify(notes),
-    });
+  const postNotes = async (key, notes) => putNotes(idOf[key], notes);
   const agent = (text, more = {}) => ({ from: "agent", text, ...more });
   const reviewer = (text) => ({ from: "reviewer", text });
   await postNotes("two", {
@@ -3019,13 +3000,7 @@ const scenarioAB = async () => {
   const server = await serve(repo, html);
   const { page, errors } = await open(server.port);
   await page.evaluate(() => (window.__samePage = true));
-  const token = readFileSync(join(ROOT, id, "token"), "utf8").trim();
-  const postNotes = (notes) =>
-    fetch(`http://127.0.0.1:${server.port}/notes?review=${encodeURIComponent(id)}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "X-Review-Token": token },
-      body: JSON.stringify(notes),
-    });
+  const postNotes = async (notes) => putNotes(id, notes);
   const ticked = () => page.locator(".row input.tick:checked").count();
   const inNoteBox = () => page.evaluate(() => (document.activeElement?.closest(".note-zone") != null && document.activeElement.tagName === "TEXTAREA" ? document.activeElement.value : undefined));
 
@@ -3574,8 +3549,27 @@ const scenarioAF = async () => {
   // the PR's comments slow to come: the page doesn't wait for them, and
   // says they're on their way
   const slow = await browser.newPage({ viewport: { width: 1400, height: 900 } });
+  // the socket's first state without them, and the socket dropped a while
+  // later: they come as it connects again
+  let sockets = 0;
+  await slow.routeWebSocket(/\/live/, (ws) => {
+    const live = ws.connectToServer();
+    if (++sockets > 1) {
+      return;
+    }
+    live.onMessage((message) => {
+      const parsed = JSON.parse(String(message));
+      if (parsed.type === "state") {
+        for (const review of Object.values(parsed.state.reviews ?? {})) delete review.github;
+      }
+      if (parsed.type !== "diff" || !parsed.ops.some((op) => op.path.includes("github"))) {
+        ws.send(JSON.stringify(parsed));
+      }
+    });
+    setTimeout(() => ws.close(), 3_000);
+  });
   await slow.route(
-    (url) => url.pathname === "/github" || url.pathname === "/state",
+    (url) => url.pathname === "/state",
     async (route) => {
       await sleep(3_000);
       await route.continue().catch(() => undefined);
@@ -3589,18 +3583,17 @@ const scenarioAF = async () => {
   check(S, "...which the comments replace when they come", arrived === true && (await slow.locator(".pr-talk.is-loading").count()) === 0);
   await slow.close();
 
-  // the poll brings the PR's comments only when they aren't what the page has
+  // the PR's comments, its CI, the notes and the ticks are the socket's: the
+  // poll carries none of them
   const token = readFileSync(join(ROOT, id, "token"), "utf8").trim();
-  const poll = async (githubAt) =>
-    (await fetch(`http://127.0.0.1:${server.port}/state?review=${encodeURIComponent(id)}`, {
+  const polled = await (
+    await fetch(`http://127.0.0.1:${server.port}/state?review=${encodeURIComponent(id)}`, {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-Review-Token": token },
-      body: JSON.stringify({ paths: [], githubAt }),
-    })).json();
-  const stamp = JSON.parse(readFileSync(join(ROOT, id, "github.json"), "utf8")).fetchedAt;
-  const same = await poll(stamp);
-  const other = await poll("2000-01-01T00:00:00.000Z");
-  check(S, "a poll leaves out the PR's comments the page already has, and brings them when they changed", !("github" in same) && other.github?.fetchedAt === stamp, JSON.stringify(Object.keys(same)));
+      body: JSON.stringify({ paths: [] }),
+    })
+  ).json();
+  check(S, "the poll carries no comments, CI, notes or ticks: the socket sends them", ["github", "actions", "notes", "ticked"].every((key) => !(key in polled)), JSON.stringify(Object.keys(polled)));
 
   const counts = () => page.locator(".pr-talk-toggle .check-count").allInnerTexts();
   await until(async () => (await counts()).length > 0);
@@ -3682,7 +3675,7 @@ const scenarioAG = async () => {
   // a page whose client reads every review out of itself, as one built
   // before it could fetch them did, is sent whole
   const older = join(ROOT, "ag-older.html");
-  writeFileSync(older, readFileSync(html, "utf8").replaceAll("/ticks-all?review=", "/ticks?all=1&review="));
+  writeFileSync(older, readFileSync(html, "utf8").replaceAll("/ticks-all?review=", "/ticks?all=1&review=").replaceAll("/live?reviews=", "/live?all=1&reviews="));
   const olderServer = await serve(repo, older);
   const whole = blocksIn(await (await fetch(`http://127.0.0.1:${olderServer.port}/`)).text());
   check(S, "a page from before its client could fetch a PR is sent whole", JSON.stringify(whole) === JSON.stringify(built), JSON.stringify(whole));
@@ -4272,11 +4265,20 @@ const scenarioAL = async () => {
         }
       }).observe(document, { subtree: true, childList: true });
     });
+    // a tick written as the page loads: posted, as pages did, or sent as an
+    // action over its socket - or the server writing the ticks file itself
     const tickWrites = [];
     const countTickWrites = (request) => {
       if (request.method() === "POST" && new URL(request.url()).pathname === "/ticks") tickWrites.push(request.url());
     };
+    const countTickActions = (socket) =>
+      socket.on("framesent", ({ payload }) => {
+        if (/"action":"tick"/.test(String(payload))) tickWrites.push(String(payload));
+      });
+    const ticksFile = join(ROOT, shellOf(html)[0].reviewId, "ticks.json");
+    const ticksBefore = readFileSync(ticksFile, "utf8");
     page.on("request", countTickWrites);
+    page.on("websocket", countTickActions);
     await page.reload();
     await page.waitForSelector(".row", { state: "attached" });
     await sleep(2500);
@@ -4284,7 +4286,8 @@ const scenarioAL = async () => {
     check(S, "a fresh load first draws a file read then changed as half read, never as read", firstSeen.includes("is-changed") && !firstSeen.includes("is-ticked"), firstSeen);
     await sleep(2500);
     page.off("request", countTickWrites);
-    check(S, "loading a review writes no ticks", tickWrites.length === 0, `${tickWrites.length} writes`);
+    page.off("websocket", countTickActions);
+    check(S, "loading a review writes no ticks", tickWrites.length === 0 && readFileSync(ticksFile, "utf8") === ticksBefore, `${tickWrites.length} writes`);
   });
 
   // ---- a server slow to answer the poll: never two polls out at once
@@ -4561,7 +4564,125 @@ const scenarioAN = async () => {
   server.stop();
 };
 
-const scenarios = { AN: scenarioAN, AM: scenarioAM, AL: scenarioAL, AK: scenarioAK, AJ: scenarioAJ, AI: scenarioAI, AH: scenarioAH, AG: scenarioAG, AF: scenarioAF, AE: scenarioAE, AD: scenarioAD, AC: scenarioAC, AB: scenarioAB, AA: scenarioAA, Z: scenarioZ, Y: scenarioY, X: scenarioX, W: scenarioW, V: scenarioV, U: scenarioU, T: scenarioT, S: scenarioS, R: scenarioR, Q: scenarioQ, P: scenarioP, O: scenarioO, N: scenarioN, M: scenarioM, L: scenarioL, K: scenarioK, J: scenarioJ, I: scenarioI, H: scenarioH, G: scenarioG, A: scenarioA, B: scenarioB, C: scenarioC, D: scenarioD, E: scenarioE, F: scenarioF };
+/* ---- AO: a review's own state comes over the socket -----------------------
+   its ticks, which of them are half read (the server's call, judged against
+   the rows as they are now), its notes, PR comments and CI outputs: sent as
+   they change, whatever changed them - the page, an agent writing the files,
+   a file changed on disk. The page asks for none of it over http, and works
+   out no half tick of its own */
+const scenarioAO = async () => {
+  const S = "AO";
+  const repo = fresh("repo-ao");
+  gitInit(repo);
+  write(repo, { "a.ts": "const a = 1;\n", "b.ts": "const b = 1;\n", "c.ts": "const c = 1;\n" });
+  sh("git add -A && git commit -qm base && git checkout -qb feature", repo);
+  write(repo, { "a.ts": "const a = 2;\n", "b.ts": "const b = 2;\n", "c.ts": "const c = 2;\n" });
+  sh("git commit -qam change", repo);
+  const id = `ao-${Date.now()}`;
+  const items = ["a.ts", "b.ts", "c.ts"].map((path) => ({ path, status: "M" }));
+  const { html } = build(repo, "ao", { meta: { title: "AO" }, groups: [{ title: "All", items }] }, `--mode pr --base main --head HEAD --id ${id}`);
+  const server = await serve(repo, html);
+  const errors = [];
+  const newPage = async () => {
+    const opened = await browser.newPage({ viewport: { width: 1400, height: 900 } });
+    opened.on("pageerror", (error) => errors.push(error.message));
+    return opened;
+  };
+  const boxOf = (on, path) => tickBoxOf(on, path);
+
+  // two files read, and then one of them changed while no page was open
+  let page = await newPage();
+  await page.goto(`http://127.0.0.1:${server.port}/`);
+  await page.waitForSelector(".row", { state: "attached" });
+  await page.locator('.row[data-path="a.ts"] input.tick').check();
+  await page.locator('.row[data-path="b.ts"] input.tick').check();
+  const stamped = await until(() => {
+    const entries = existsSync(join(ROOT, id, "ticks.json")) ? JSON.parse(readFileSync(join(ROOT, id, "ticks.json"), "utf8")) : [];
+    return entries.length === 2 && entries.every((entry) => typeof entry.sha === "string") ? true : undefined;
+  });
+  check(S, "(two files ticked, each stored with what it was of)", stamped === true);
+  await page.close();
+  write(repo, { "a.ts": "const a = 2;\nconst aa = 3;\n" });
+
+  // a fresh load: what is said over the socket, what is asked over http,
+  // and what the row is first drawn as
+  page = await newPage();
+  const frames = [];
+  page.on("websocket", (socket) => socket.on("framereceived", ({ payload }) => frames.push(JSON.parse(String(payload)))));
+  const asked = [];
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (url.host === `127.0.0.1:${server.port}`) asked.push(`${request.method()} ${url.pathname}`);
+  });
+  await page.addInitScript(() => {
+    window.__firstRow = undefined;
+    new MutationObserver(() => {
+      const row = document.querySelector('.row[data-path="a.ts"]');
+      if (row !== null && window.__firstRow === undefined) {
+        window.__firstRow = row.className;
+      }
+    }).observe(document, { subtree: true, childList: true });
+  });
+  await page.goto(`http://127.0.0.1:${server.port}/`);
+  await page.waitForSelector(".row", { state: "attached" });
+  await sleep(2_000);
+  // the first word of the review's ticks over the socket says which are half too
+  // what a frame says of a part of this review's state - a whole state, or
+  // a diff setting it, or setting the review, or every review
+  const partOf = (frame, part) => {
+    if (frame.type === "state") {
+      return frame.state.reviews?.[id]?.[part];
+    }
+    for (const op of frame.type === "diff" ? frame.ops : []) {
+      const [top, review, named] = op.path;
+      if (top === "reviews" && review === id && named === part) return op.value;
+      if (top === "reviews" && review === id && named === undefined) return op.value?.[part];
+      if (top === "reviews" && review === undefined) return op.value?.[id]?.[part];
+    }
+    return undefined;
+  };
+  const partsOf = (frame) => ["ticks", "marks", "notes", "github", "actions"].filter((part) => partOf(frame, part) !== undefined);
+  const ticksFrame = frames.find((frame) => partOf(frame, "ticks") !== undefined);
+  check(S, "ticks and which are half arrive together, over the socket", ticksFrame !== undefined && typeof partOf(ticksFrame, "marks")?.["a.ts"] === "string", JSON.stringify(ticksFrame)?.slice(0, 300));
+  check(S, "...and the review's notes, PR comments and CI outputs too", ["notes", "github", "actions"].every((part) => frames.some((frame) => partsOf(frame).includes(part))), JSON.stringify(frames.map(partsOf)));
+  const firstRow = await page.evaluate(() => window.__firstRow ?? "");
+  check(S, "a file read then changed while no page was open is half from the first paint", firstRow.includes("is-changed") && firstRow.includes("is-ticked"), firstRow);
+  check(S, "...its box half", (await boxOf(page, "a.ts")) === "half", await boxOf(page, "a.ts"));
+  const overHttp = asked.filter((each) => /^\w+ \/(ticks|ticks-all|notes|github|actions|ticked\/(save|read))$/.test(each));
+  check(S, "the page asks for no ticks, notes, comments or CI over http", overHttp.length === 0, JSON.stringify(overHttp));
+
+  // a tick: at once, never back, and nothing asked over http for it
+  asked.length = 0;
+  const seen = [];
+  const sampling = setInterval(async () => seen.push(await boxOf(page, "c.ts").catch(() => "gone")), 40);
+  await page.locator('.row[data-path="c.ts"] input.tick').check();
+  await sleep(2_000);
+  clearInterval(sampling);
+  const after = seen.slice(seen.indexOf("ticked"));
+  check(S, "a tick shows at once, and never flickers back", after.length > 10 && after.every((state) => state === "ticked"), JSON.stringify(seen));
+  check(S, "...and lands in the ticks file", ticksOnDisk(id).includes("c.ts"), JSON.stringify(ticksOnDisk(id)));
+  const otherRequests = asked.filter((each) => !/ \/(state|vs\/.*|mermaid\/.*|favicon\.ico)$/.test(each));
+  check(S, "...with no request over http: it goes up the socket", otherRequests.length === 0, JSON.stringify(otherRequests));
+
+  // with the poll gone, what an agent writes on disk still shows
+  await page.route("**/state*", (route) => route.abort());
+  putNotes(id, { "b.ts": [{ line: 1, messages: [{ from: "reviewer", text: "why 2?" }, { from: "agent", text: "it was asked for" }] }] });
+  const bubble = await until(() => page.locator('.tree-file[aria-label="b.ts"] .note-bubble, .row[data-path="b.ts"] .note-bubble').count(), 8_000);
+  check(S, "a note an agent writes on disk appears without a poll", bubble >= 1);
+  writeFileSync(join(ROOT, id, "ticks.json"), JSON.stringify(["b.ts"]));
+  const untickedElsewhere = await until(async () => ((await boxOf(page, "c.ts")) === "unticked" && (await boxOf(page, "a.ts")) === "unticked" ? true : undefined), 8_000);
+  check(S, "a ticks file written from outside shows without a poll", untickedElsewhere === true, `${await boxOf(page, "a.ts")} ${await boxOf(page, "c.ts")}`);
+  write(repo, { "b.ts": "const b = 2;\nconst bb = 3;\n" });
+  const halfNow = await until(async () => ((await boxOf(page, "b.ts")) === "half" ? true : undefined), 8_000);
+  check(S, "a read file changed on disk is half without a poll: the server judges it", halfNow === true, await boxOf(page, "b.ts"));
+  await page.unroute("**/state*");
+
+  check(S, "no page errors", errors.length === 0, errors.slice(0, 3).join(" | "));
+  await page.close();
+  server.stop();
+};
+
+const scenarios = { AO: scenarioAO, AN: scenarioAN, AM: scenarioAM, AL: scenarioAL, AK: scenarioAK, AJ: scenarioAJ, AI: scenarioAI, AH: scenarioAH, AG: scenarioAG, AF: scenarioAF, AE: scenarioAE, AD: scenarioAD, AC: scenarioAC, AB: scenarioAB, AA: scenarioAA, Z: scenarioZ, Y: scenarioY, X: scenarioX, W: scenarioW, V: scenarioV, U: scenarioU, T: scenarioT, S: scenarioS, R: scenarioR, Q: scenarioQ, P: scenarioP, O: scenarioO, N: scenarioN, M: scenarioM, L: scenarioL, K: scenarioK, J: scenarioJ, I: scenarioI, H: scenarioH, G: scenarioG, A: scenarioA, B: scenarioB, C: scenarioC, D: scenarioD, E: scenarioE, F: scenarioF };
 try {
   browser = await chromium.launch();
 } catch (error) {

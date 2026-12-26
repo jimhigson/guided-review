@@ -17,7 +17,6 @@ import { rereadLiveFiles } from "./scopeSync.ts";
 import { resetStops } from "./stopSync.ts";
 import { loadStackSummary } from "./stackSummary.ts";
 import { bumpPayloadVersion, makeStore, toast } from "./stores.ts";
-import { markChangedSinceRead } from "./ticks.ts";
 
 export type CheckoutNow = {
   branch: string | null;
@@ -89,9 +88,6 @@ const takeCheckoutIn = async (now: CheckoutNow): Promise<void> => {
     resetStops();
     resetHolds();
     await rereadLiveFiles();
-    for (const key of Object.keys(sides)) {
-      markChangedSinceRead(key);
-    }
   }
   bumpPayloadVersion();
 };

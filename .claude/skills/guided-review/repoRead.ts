@@ -13,15 +13,15 @@
 
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, statSync } from "node:fs";
-import { join, relative, resolve } from "node:path";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { dirname, join, relative, resolve } from "node:path";
 
 import { forkBaseOf } from "./forkPoint.ts";
 import { nameOfCommit, pushStateOf, isBehindHere } from "./reviewAssembly.ts";
 import { parseNameStatus, type ScopeFile, scopeFiles, untrackedFiles } from "./scopeFiles.ts";
 import { carryHold, holdsOn, onBranch, renamesBetween, rewrittenAs, staleAbove, subjectOf } from "./stackEdit.ts";
 import { isImagePath } from "./src/imagePaths.ts";
-import { changeIdOf } from "./src/sinceTicked.ts";
+import { changeIdOf, hashOf } from "./src/sinceTicked.ts";
 import { type EditIndex, type PushState, type ReviewStop, stagedRef, tickKey, workingRef } from "./src/ReviewPayload.ts";
 
 /** a git command's trimmed output, or undefined when it fails */
@@ -556,43 +556,288 @@ export class RepoReader {
     }
   }
 
-  /**
-   * the review's ticked rows whose diff isn't the one ticked, for a pill
-   * showing it out of view: from the build as it is now, and the disk where
-   * the checkout is this review - the same id the page gives a diff
-   * (changeIdOf). A tick that doesn't say what it was of, or of a row the
-   * build has no sides for, is taken as it is
-   */
-  changedSinceTicked(store: StoreLike, onDisk: boolean): string[] {
+  /* ---- what each row's diff is now, and so whether a tick of it still holds
+
+     A tick is of a row's diff as it was when it was ticked: {key, sha} in
+     the ticks file, the sha the change's id (changeIdOf - each hunk's lines
+     out and in, not where they sit). The server judges every tick, the page
+     none: a tick whose row's diff now has another id is half read. What a
+     row shows is worked out here, in one place (rowSides), from what the
+     server can see - the build, the disk, git, every PR's kept edits - as
+     the page shows it. */
+
+  #builtCache = new Map<string, BuiltRows>();
+
+  /** a review's build, as far as its rows' sides go - once per build */
+  #built(store: StoreLike): BuiltRows | undefined {
     const review = this.#shell.reviews.find((each) => each.reviewId === store.id);
     if (review?.block === undefined) {
-      return [];
+      return undefined;
     }
-    const built = this.payloadOf<{
-      groups: { commit?: string; items: { path: string }[] }[];
+    const payload = this.payloadOf<{
       sides?: Record<string, { before: string; after: string }>;
+      renamedFrom?: Record<string, string>;
+      mechanical?: Record<string, string>;
+      meta?: { preTickMechanical?: boolean };
     }>(review.block);
-    if (built?.sides === undefined) {
-      return [];
+    if (payload === undefined) {
+      return undefined;
     }
-    const whole = new Set(built.groups.filter((group) => group.commit === undefined).flatMap((group) => group.items.map((item) => item.path)));
-    const afterOf = (key: string, side: { after: string }): string => {
-      if (!onDisk || !whole.has(key)) {
-        return side.after;
-      }
-      try {
-        return readFileSync(this.resolveInRepo(key), "utf8");
-      } catch {
-        return "";
-      }
+    const key = `${this.#pageText.mtimeMs}|${review.block}`;
+    const kept = this.#builtCache.get(key);
+    if (kept !== undefined) {
+      return kept;
+    }
+    const built: BuiltRows = {
+      sides: payload.sides ?? {},
+      renamedFrom: payload.renamedFrom ?? {},
+      mechanical: payload.meta?.preTickMechanical === true ? Object.keys(payload.mechanical ?? {}) : [],
     };
-    return RepoReader.ticksIn(store.ticksFile).flatMap((entry) => {
-      const { key, sha } = (typeof entry === "object" && entry !== null ? entry : {}) as { key?: unknown; sha?: unknown };
-      const side = typeof key === "string" ? built.sides?.[key] : undefined;
-      if (typeof key !== "string" || typeof sha !== "string" || !sha.startsWith("d1:") || side === undefined) {
-        return [];
+    // one build of the page at a time: an older one's rows are gone
+    for (const old of [...this.#builtCache.keys()].filter((each) => !each.startsWith(`${this.#pageText.mtimeMs}|`))) {
+      this.#builtCache.delete(old);
+    }
+    this.#builtCache.set(key, built);
+    return built;
+  }
+
+  /** git's blobs, by `<commit>:<path>` - one of a full sha never changes, so
+      is kept */
+  #blobs = new Map<string, string>();
+
+  #blob(spec: string): string {
+    const kept = this.#blobs.get(spec);
+    if (kept !== undefined) {
+      return kept;
+    }
+    let text: string;
+    try {
+      text = execFileSync("git", ["show", spec], { cwd: this.repo, encoding: "utf8", maxBuffer: 512 * 1_024 * 1_024, stdio: ["ignore", "pipe", "ignore"] });
+    } catch {
+      text = "";
+    }
+    if (/^[0-9a-f]{40}\^?:/.test(spec)) {
+      if (this.#blobs.size > 2_000) {
+        this.#blobs.clear();
       }
-      return changeIdOf(side.before, afterOf(key, side)) === sha ? [] : [key];
+      this.#blobs.set(spec, text);
+    }
+    return text;
+  }
+
+  #disk(path: string): string {
+    try {
+      return readFileSync(this.resolveInRepo(path), "utf8");
+    } catch {
+      return "";
+    }
+  }
+
+  /** what each commit renamed, new path to old - once per commit */
+  #renames = new Map<string, Map<string, string>>();
+
+  #renamedIn(sha: string, path: string): string | undefined {
+    let renames = this.#renames.get(sha);
+    if (renames === undefined) {
+      renames = new Map(
+        parseNameStatus(gitOut(this.repo, "show", "--format=", "--name-status", "-M", sha) ?? "").flatMap((file) =>
+          file.from === undefined ? [] : [[file.path, file.from] as const],
+        ),
+      );
+      this.#renames.set(sha, renames);
+    }
+    return renames.get(path);
+  }
+
+  /**
+   * the diff a row shows now, both sides - the one place the server works a
+   * row out, to judge a tick of it by. A row is named by its tick key: a
+   * file of the review read whole (`path`), of one of its commits
+   * (`<sha>:path`), of the commit bar's staged, working or uncommitted stop,
+   * or of a PR's review edits (`held:<commit>:<branch>:path`). From the
+   * build where it has the row; the disk where the checkout is this review
+   * and the row reads it; a PR's kept edits over the rows they were made
+   * from, as the page lays them over (heldSync.ts); git for the rest - a
+   * file come into the scope since, a commit or stop of the bar, one too
+   * long to embed. Undefined for a row with no text to judge (an image).
+   * Once rows are the server's state, this is where it reads them
+   */
+  rowSides(store: StoreLike, key: string, at: RowContext): { before: string; after: string } | undefined {
+    const built = this.#built(store);
+    const builtSides = built?.sides[key];
+    const held = /^held:(?<anchor>[0-9a-f]{40}):(?<branch>[^:]+):(?<path>.+)$/.exec(key)?.groups;
+    if (held?.anchor !== undefined && held.branch !== undefined && held.path !== undefined) {
+      const kept = at.holds.find((each) => each.branch === held.branch && each.anchor === held.anchor);
+      return kept === undefined || isImagePath(held.path) ?
+          undefined
+        : { before: this.#blob(`${held.anchor}:${held.path}`), after: this.#blob(`${kept.commit}:${held.path}`) };
+    }
+    const stop = /^(?<stop>[0-9a-f]{40}|staged|working|uncommitted):(?<path>.+)$/.exec(key)?.groups;
+    if (stop?.stop !== undefined && stop.path !== undefined) {
+      const { path } = stop;
+      if (isImagePath(path)) {
+        return undefined;
+      }
+      if (stop.stop === stagedRef) {
+        return { before: this.#blob(`HEAD:${path}`), after: this.#blob(`:${path}`) };
+      }
+      if (stop.stop === workingRef) {
+        return { before: this.#blob(`:${path}`), after: this.#disk(path) };
+      }
+      if (stop.stop === "uncommitted") {
+        return { before: builtSides?.before ?? this.#blob(`HEAD:${path}`), after: at.onDisk ? this.#disk(path) : (builtSides?.after ?? "") };
+      }
+      // a commit's row - with its review edits at that commit over it, where it has them
+      const kept = at.holds.find((each) => each.anchor === stop.stop && each.stranded === undefined && each.files.some((file) => file.path === path));
+      return {
+        before: builtSides?.before ?? this.#blob(`${stop.stop}^:${this.#renamedIn(stop.stop, path) ?? path}`),
+        after: kept !== undefined ? this.#blob(`${kept.commit}:${path}`) : (builtSides?.after ?? this.#blob(`${stop.stop}:${path}`)),
+      };
+    }
+    // a file of the review read whole
+    if (isImagePath(key)) {
+      return undefined;
+    }
+    const from = built?.renamedFrom[key] ?? at.scope?.find((file) => file.path === key)?.from;
+    const before = builtSides?.before ?? this.#blob(`${store.baseSha}:${from ?? key}`);
+    if (at.onDisk) {
+      return { before, after: this.#disk(key) };
+    }
+    const head = this.#shell.reviews.find((each) => each.reviewId === store.id)?.head;
+    const kept = at.holds.find((each) => each.tip && each.stranded === undefined && each.branch === head && each.files.some((file) => file.path === key));
+    if (kept !== undefined) {
+      return { before, after: this.#blob(`${kept.commit}:${key}`) };
+    }
+    return { before, after: builtSides?.after ?? this.#blob(`${store.head ?? "HEAD"}:${key}`) };
+  }
+
+  /** each row's id, and what it was worked out from: a row that didn't
+      change isn't diffed again */
+  #ids = new Map<string, { before: string; after: string; id: string }>();
+
+  /** a row's diff now, and its id - what a tick of it now is of */
+  rowNow(store: StoreLike, key: string, at: RowContext): { id: string; before: string; after: string } | undefined {
+    const sides = this.rowSides(store, key, at);
+    if (sides === undefined) {
+      return undefined;
+    }
+    const cacheKey = `${store.id}\u0000${key}`;
+    const kept = this.#ids.get(cacheKey);
+    if (kept !== undefined && kept.before === sides.before && kept.after === sides.after) {
+      return kept;
+    }
+    const now = { ...sides, id: changeIdOf(sides.before, sides.after) };
+    this.#ids.set(cacheKey, now);
+    return now;
+  }
+
+  /** a tick's id from before ids were of the change alone: both sides whole */
+  static legacyIdOf(sides: { before: string; after: string }): string {
+    return `${hashOf(sides.before)}:${sha256(sides.after)}`;
+  }
+
+  /** where what a tick was of is kept: beside the ticks, by the id's hash */
+  static tickedFile(ticksFile: string, id: string): string {
+    return join(dirname(ticksFile), "ticked", `${sha256(id)}.json`);
+  }
+
+  /** keeps what a tick is of, so that when the row changes again the page can
+      show which of its changes were read. The same diff is the same file */
+  static keepTicked(ticksFile: string, id: string, sides: { before: string; after: string }): void {
+    const file = RepoReader.tickedFile(ticksFile, id);
+    if (!existsSync(file)) {
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, JSON.stringify({ before: sides.before, after: sides.after }), "utf8");
+    }
+  }
+
+  /**
+   * the review's ticks, judged against its rows as they are now: each one
+   * whose row's diff isn't the one ticked - read, then changed since: half
+   * read - by its key, with the id it was ticked as. A tick that doesn't
+   * say what it was of yet (settleTicks gives it that), or of a row with no
+   * text, is read as it is
+   */
+  ticksJudged(store: StoreLike, at: RowContext): Record<string, string> {
+    const half: Record<string, string> = {};
+    for (const entry of RepoReader.ticksIn(store.ticksFile)) {
+      const { key, sha } = (typeof entry === "object" && entry !== null ? entry : {}) as { key?: unknown; sha?: unknown };
+      if (typeof key !== "string" || typeof sha !== "string") {
+        continue;
+      }
+      const now = this.rowNow(store, key, at);
+      if (now === undefined) {
+        continue;
+      }
+      if (now.id === sha) {
+        // read as it is: what it is of is kept, for when it changes
+        RepoReader.keepTicked(store.ticksFile, sha, now);
+      } else if (sha.startsWith("d1:") || sha !== RepoReader.legacyIdOf(now)) {
+        half[key] = sha;
+      }
+    }
+    return half;
+  }
+
+  /**
+   * a review's ticks, each saying what it is of: a tick that doesn't yet - a
+   * new one, one written as a plain key from outside, one from a ticks file
+   * older than ids - is of its row's diff as it is now; one from before ids
+   * were of the change alone, still of the same diff, gets the id it has
+   * now. A review nothing has been ticked in (`entries` null) starts with
+   * its mechanical files ticked, where the reader agreed to that. Undefined
+   * where there is nothing to write
+   */
+  settleTicks(store: StoreLike, entries: unknown[] | null, at: RowContext): unknown[] | undefined {
+    let changed = entries === null;
+    const list: unknown[] = entries ?? this.#built(store)?.mechanical ?? [];
+    if (list.length === 0) {
+      return undefined;
+    }
+    const settled = list.map((entry) => {
+      const key = typeof entry === "string" ? entry : typeof entry === "object" && entry !== null ? (entry as { key?: unknown }).key : undefined;
+      const sha = typeof entry === "object" && entry !== null ? (entry as { sha?: unknown }).sha : undefined;
+      if (typeof key !== "string" || (typeof sha === "string" && sha.startsWith("d1:"))) {
+        return entry;
+      }
+      const now = this.rowNow(store, key, at);
+      if (now === undefined || (typeof sha === "string" && sha !== RepoReader.legacyIdOf(now))) {
+        return entry;
+      }
+      RepoReader.keepTicked(store.ticksFile, now.id, now);
+      changed = true;
+      return { key, sha: now.id };
     });
+    return changed ? settled : undefined;
+  }
+
+  /**
+   * the reader's own save of a row they had read as it was: still read -
+   * their own edit is no news to them - so its tick moves on to the diff as
+   * it is now. `was` and `now` are the row's after side before and after
+   * the save; a row already changed since it was read stays so. The id the
+   * tick has now, where it moved
+   */
+  restampOwnSave(store: StoreLike, key: string, sha: string, was: string, now: string, at: RowContext): string | undefined {
+    const sides = this.rowSides(store, key, at);
+    if (sides === undefined || was === now || changeIdOf(sides.before, was) !== sha) {
+      return undefined;
+    }
+    const id = changeIdOf(sides.before, now);
+    RepoReader.keepTicked(store.ticksFile, id, { before: sides.before, after: now });
+    return id;
   }
 }
+
+/** a review's build, as far as judging its rows goes */
+type BuiltRows = {
+  sides: Record<string, { before: string; after: string }>;
+  renamedFrom: Record<string, string>;
+  /** its mechanical files, where the reader agreed to have them ticked */
+  mechanical: string[];
+};
+
+/** what a row is judged against beyond the build: whether the checkout is
+    the review (its whole rows read the disk), every PR's kept edits, and the
+    review's scope now (a file come into it since was renamed from where) */
+export type RowContext = { onDisk: boolean; holds: readonly HeldNow[]; scope: readonly ScopeFile[] | null | undefined };

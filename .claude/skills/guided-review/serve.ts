@@ -320,6 +320,54 @@ class ReviewStore {
 
   writeTicks(ticked: unknown[]): void {
     writeFileSync(this.ticksFile, JSON.stringify(ticked, null, 2), "utf8");
+    ReviewStore.written(this, "ticks");
+  }
+
+  /** told of every write of a store's ticks, notes or PR comments: the
+      socket sends them (see "each review's own state" below) */
+  static written: (store: ReviewStore, part: "ticks" | "notes" | "github") => void = () => {};
+
+  /** told of the reader's own save of a row - by its tick keys, and its
+      after side before and after it: a row they had read as it was stays
+      read */
+  static ownSave: (store: ReviewStore, keys: string[], was: string, now: string) => void = () => {};
+
+  /** a json file as it is: `none` where there is no file, undefined where
+      it is being written - empty, or cut off - so a read mid-write is never
+      taken for the file having nothing in it */
+  static readJson<None>(path: string, none: None): unknown {
+    if (!existsSync(path)) {
+      return none;
+    }
+    const raw = ReviewStore.read(path);
+    if (raw.trim() === "") {
+      return undefined;
+    }
+    try {
+      return JSON.parse(raw) as unknown;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** the ticks as the file has them - undefined while it is being written */
+  ticksNow(): unknown[] | undefined {
+    const read = ReviewStore.readJson(this.ticksFile, []);
+    return Array.isArray(read) ? read : undefined;
+  }
+
+  /** the notes as the file has them - undefined while it is being written */
+  notesNow(): Notes | undefined {
+    const read = ReviewStore.readJson(this.notesFile, {});
+    return read === null || typeof read !== "object" || Array.isArray(read) ?
+        undefined
+      : Object.fromEntries(Object.entries(read as Notes).map(([path, forPath]) => [path, Array.isArray(forPath) ? forPath.map(normalise) : []]));
+  }
+
+  /** the PR's comments, as read off the forge now - kept for the socket */
+  writeGithub(github: GithubReview): void {
+    writeFileSync(this.githubFile, `${JSON.stringify(github, null, 2)}\n`, "utf8");
+    ReviewStore.written(this, "github");
   }
 
   /** a tick's id is the page's own, of any shape - named on disk by its hash */
@@ -355,15 +403,19 @@ class ReviewStore {
     }
     const raw = ReviewStore.read(this.githubFile);
     if (raw === "") {
-      this.#github = { stamp, read: undefined };
-      return undefined;
+      // none - or one emptied to be written again: the last, until it is
+      if (stamp === -1) {
+        this.#github = { stamp, read: undefined };
+      }
+      return this.#github.read;
     }
     try {
       this.#github = { stamp, read: JSON.parse(raw) as GithubReview };
       return this.#github.read;
     } catch {
-      // written while being read, like the notes - the next poll gets it whole
-      return undefined;
+      // written while being read, like the notes: what was read last, until
+      // it is whole
+      return this.#github.read;
     }
   }
 
@@ -386,6 +438,7 @@ class ReviewStore {
 
   writeNotes(notes: Notes): void {
     writeFileSync(this.notesFile, JSON.stringify(notes, null, 2), "utf8");
+    ReviewStore.written(this, "notes");
     // the markdown twin is what a person or an agent actually reads
     writeFileSync(this.notesMarkdown, asMarkdown(notes), "utf8");
     const now = flatten(notes);
@@ -408,9 +461,9 @@ class ReviewStore {
 }
 
 /** in a page's client only once it fetches the reviews it doesn't carry
-    (src/payload.ts loadReview): the url it ticks a whole one with, a string
-    any bundling keeps */
-const fetchingClientMark = "/ticks-all?review=";
+    (src/payload.ts loadReview), strings any bundling keeps: the url it
+    ticked a whole one with, and then the url of its socket (src/live.ts) */
+const fetchingClientMarks = ["/ticks-all?review=", "/live?reviews="];
 
 /** the page as built, and where each of its inert json blocks sits */
 type PageIndex = { mtimeMs: number; text: string; blocks: Map<string, { start: number; end: number }> };
@@ -1557,7 +1610,7 @@ class ReviewPage {
     const { text, blocks } = this.#indexed();
     // a page built before its client could fetch a review is sent whole:
     // it reads every review out of itself
-    const opening = text.includes(fetchingClientMark) ? this.#openingReview(asked) : undefined;
+    const opening = fetchingClientMarks.some((mark) => text.includes(mark)) ? this.#openingReview(asked) : undefined;
     const cacheKey = opening?.key ?? "";
     let slim = this.#slimPages.get(cacheKey);
     if (slim === undefined) {
@@ -1645,14 +1698,6 @@ class ReviewPage {
         ];
       }),
     );
-  }
-
-  /** ticks every row of a review, or none - from the stack bar, for a PR not
-      in view, whose rows the page doesn't hold */
-  tickAll(store: ReviewStore, on: boolean, snapshot: RepoSnapshot): { ticked: number; total: number } {
-    const rows = snapshot.stores[store.id]?.rows ?? [];
-    store.writeTicks(on ? rows : []);
-    return { ticked: on ? rows.length : 0, total: rows.length };
   }
 
   /** a path inside the repo, or an error - never a traversal or a symlink out */
@@ -1846,30 +1891,6 @@ const handleGet = (
     });
     return;
   }
-  if (path === "/notes") {
-    if (store === undefined) {
-      respondJson(response, 404, { error: "unknown review" });
-      return;
-    }
-    respondJson(response, 200, store.readNotes());
-    return;
-  }
-  if (path === "/github") {
-    if (store === undefined) {
-      respondJson(response, 404, { error: "unknown review" });
-      return;
-    }
-    respondJson(response, 200, store.readGithub() ?? null);
-    return;
-  }
-  if (path === "/actions") {
-    if (store === undefined) {
-      respondJson(response, 404, { error: "unknown review" });
-      return;
-    }
-    respondJson(response, 200, actionOutputs.get(store.id) ?? null);
-    return;
-  }
   if (path === "/payload") {
     const built = store === undefined ? undefined : reviewPage.built(store);
     if (built === undefined) {
@@ -1878,26 +1899,6 @@ const handleGet = (
     }
     // the blocks go back as the page carries them, escaped json text
     respondJson(response, 200, built);
-    return;
-  }
-  if (path === "/ticks") {
-    if (store === undefined) {
-      respondJson(response, 404, { error: "unknown review" });
-      return;
-    }
-    // fresh: nothing has ever been ticked here - the page may start the
-    // review with its mechanical files ticked, when the reader agreed to that
-    const ticks = { ticked: store.readTicks(), fresh: !existsSync(store.ticksFile) };
-    if (query.get("scope") !== "1") {
-      respondJson(response, 200, ticks);
-      return;
-    }
-    // asked by the stack bar of a page from before GET /stack: the files it
-    // covers now, and which of its ticked rows changed since
-    answerLater(response, async () => {
-      const at = (await reviewPage.snapshots.fresh(undefined, 3_000)).stores[store.id];
-      respondJson(response, 200, { ...ticks, scope: at?.scope ?? null, changed: at?.changed ?? [] });
-    });
     return;
   }
   respondJson(response, 404, { error: "not found" });
@@ -1932,7 +1933,7 @@ const handlePost = (
   // write the disk
   const editable = (): boolean => store.id === reviewPage.editableReviewId();
   // anything changed in the repo here: the next answer is worked out after it
-  if (["/save", "/held/save", "/held/commit", "/held/discard", "/restack", "/ticks", "/ticks-all"].includes(path)) {
+  if (["/save", "/held/save", "/held/commit", "/held/discard", "/restack"].includes(path)) {
     reviewPage.snapshots.invalidate();
   }
 
@@ -1944,6 +1945,8 @@ const handlePost = (
       return;
     }
     try {
+      // the file as it was, to know whether a tick of it was of that
+      const was = ReviewStore.read(reviewPage.resolveInRepo(body.path as string));
       const result = reviewPage.save(
         body.path as string,
         body.content as string,
@@ -1957,6 +1960,10 @@ const handlePost = (
         return;
       }
       console.log(`  saved ${body.path as string}${result.merged === undefined ? "" : " (merged with a change made on disk since)"}`);
+      // the reader's own edit to a file they had read: still read - in each
+      // row the disk is the after side of
+      const savedPath = body.path as string;
+      ReviewStore.ownSave(store, [savedPath, `${uncommittedRef}:${savedPath}`, `${workingRef}:${savedPath}`], was, result.merged ?? (body.content as string));
       respondJson(response, 200, result);
     } catch (error) {
       respondJson(response, 400, { error: (error as Error).message });
@@ -1975,6 +1982,17 @@ const handlePost = (
   if (path === "/held/save") {
     try {
       const saved = reviewPage.saveHeld(store, body as { commit?: string; row?: string; path: string; content: string; sha: string; base?: string });
+      // the reader's own edit to a row they had read, as the editor had it: still read
+      if (!("clash" in saved) && typeof body.base === "string") {
+        const savedPath = String(body.path);
+        const commit = typeof body.commit === "string" ? body.commit : undefined;
+        const branch = reviewPage.branchOf(store, commit);
+        const key =
+          body.row === "held" && commit !== undefined && branch !== undefined ? `held:${commit}:${branch}:${savedPath}`
+          : commit !== undefined ? `${commit}:${savedPath}`
+          : savedPath;
+        ReviewStore.ownSave(store, [key], body.base, saved.merged ?? String(body.content));
+      }
       // both changed the same lines: the reader picks, from the file as it is
       respondJson(response, "clash" in saved ? 409 : 200, saved);
     } catch (error) {
@@ -2007,40 +2025,9 @@ const handlePost = (
     refusedOr(() => reviewPage.restack());
     return;
   }
-  if (path === "/notes") {
-    store.writeNotes(body as Notes);
-    respondJson(response, 200, { ok: true });
-    return;
-  }
-  if (path === "/ticks") {
-    store.writeTicks((body.ticked as unknown[]) ?? []);
-    respondJson(response, 200, { ok: true });
-    return;
-  }
-  if (path === "/ticks-all") {
-    answerLater(response, async () => {
-      respondJson(response, 200, reviewPage.tickAll(store, body.on === true, await reviewPage.snapshots.fresh()));
-      reviewPage.snapshots.invalidate();
-    });
-    return;
-  }
-  if (path === "/ticked/save") {
-    const id = String(body.id ?? "");
-    if (id === "" || typeof body.before !== "string" || typeof body.after !== "string") {
-      respondJson(response, 400, { error: "a tick's id and both its sides" });
-      return;
-    }
-    store.writeTicked(id, { before: body.before, after: body.after });
-    respondJson(response, 200, { ok: true });
-    return;
-  }
-  if (path === "/ticked/read") {
-    const sides = store.readTicked(String(body.id ?? ""));
-    respondJson(response, sides === undefined ? 404 : 200, sides ?? { error: "not kept" });
-    return;
-  }
   if (path === "/handoff") {
-    respondJson(response, 200, { count: store.handOff(body as Notes) });
+    // the notes as the server has them: the page's copy may be behind an agent's reply
+    respondJson(response, 200, { count: store.handOff(store.notesNow() ?? store.readNotes()) });
     return;
   }
   if (path === "/state") {
@@ -2062,15 +2049,9 @@ const handlePost = (
         store.announceScope(at.news);
       }
       const editableNow = store.id === snapshot.editable.reviewId;
-      const github = store.readGithub() ?? null;
-      const actions = actionOutputs.get(store.id) ?? null;
+      // the review's ticks, notes, PR comments and CI outputs are the
+      // socket's: see "each review's own state" below
       respondJson(response, 200, {
-        notes: store.readNotes(),
-        ticked: store.readTicks(),
-        // the PR's comments and what its CI said, where the page doesn't
-        // have them as they are already - they are big, and seldom change
-        ...(body.githubAt === undefined || body.githubAt !== (github?.fetchedAt ?? null) ? { github } : {}),
-        ...(body.actionsAt === undefined || body.actionsAt !== (actions?.fetchedAt ?? null) ? { actions } : {}),
         files: editableNow ? reviewPage.fileState((body.paths as string[]) ?? []) : {},
         // a rebuild under way, PR by PR
         rebuild: reviewPage.rebuildProgress(store),
@@ -2105,7 +2086,7 @@ const handlePost = (
   }
   /* the reader asking for the CI outputs again now, not at the next round */
   if (path === "/actions-refresh") {
-    void readActionOutputs([store]).then(() => respondJson(response, 200, actionOutputs.get(store.id) ?? null));
+    void readActionOutputs([store]).then(() => respondJson(response, 200, { ok: true }));
     return;
   }
   /* answering a PR comment from the page: the reply is posted to the forge as
@@ -2127,9 +2108,10 @@ const handlePost = (
         replyToThread(reviewPage.repo, pr, Number(body.replyTo), text);
         console.log(`  replied on #${pr} thread ${String(body.replyTo)}`);
       }
+      // the thread with the reply in it goes to the page as its state does
       const fresh = fetchPrComments(reviewPage.repo, pr);
-      writeFileSync(store.githubFile, `${JSON.stringify(fresh, null, 2)}\n`, "utf8");
-      respondJson(response, 200, fresh);
+      store.writeGithub(fresh);
+      respondJson(response, 200, { ok: true });
     } catch (error) {
       respondJson(response, 502, { error: (error as Error).message.split("\n")[0] });
     }
@@ -2230,6 +2212,7 @@ const readActionOutputs = async (stores: ReviewStore[]): Promise<void> => {
       } else {
         actionOutputs.set(store.id, read);
       }
+      publishActions(store);
     } catch (error) {
       console.error(`  CI outputs for ${store.label}: ${(error as Error).message.split("\n")[0]}`);
     }
@@ -2246,6 +2229,7 @@ const actionsRound = (): void => {
 /** one of the page's actions, come over its socket: done as the route of
     the same name does it, and answered with what that said */
 const runAction = (action: string, review: string | undefined, args: Record<string, unknown>): Promise<ActionResult> =>
+  liveAction(action, reviewPage.store(review ?? null), args) ??
   new Promise((resolve) => {
     let status = 200;
     const response: { headersSent: boolean; writeHead: (code: number) => unknown; end: (body?: Buffer | string) => unknown } = {
@@ -2281,6 +2265,354 @@ const publishPage = (): void => {
 publishPage();
 setInterval(publishPage, 1_000).unref();
 
+/* ---- each review's own state: its ticks, notes, PR comments, CI outputs ---
+
+   Sent to the page over its socket as the review's parts of the state:
+   `ticks` (key -> true), `marks` - the ticks of a diff changed since, half
+   read, each with the id it was ticked as, which the page asks for what it
+   was of by - `notes`, `github` and `actions` (null where there are none).
+   Each is set again whenever what it is read from changes: the store's
+   files, written by the page's own actions (below), by an agent (reply.ts,
+   ackNote.ts) or by prComments.ts, each watched; the CI read again; the
+   ticks judged again by a snapshot, against the rows as they are now
+   (repoRead.ts ticksJudged). The page asks for none of it, and judges no
+   tick itself. */
+
+const { default: chokidar } = await import("chokidar");
+
+const keyOfEntry = (entry: unknown): string | undefined =>
+  typeof entry === "string" ? entry
+  : typeof entry === "object" && entry !== null && typeof (entry as { key?: unknown }).key === "string" ? (entry as { key: string }).key
+  : undefined;
+
+const shaOfEntry = (entry: unknown): string | undefined =>
+  typeof entry === "object" && entry !== null && typeof (entry as { sha?: unknown }).sha === "string" ? (entry as { sha: string }).sha : undefined;
+
+/** per review: its ticks as last read whole, and the last snapshot's
+    judging of them - key to the id each half one was ticked as */
+const ticksSeen = new Map<string, unknown[]>();
+const halfSeen = new Map<string, Record<string, string>>();
+/** ticks being moved on with a save of the reader's own: never half meanwhile */
+const restamping = new Map<string, Set<string>>();
+
+/** a review's ticks and which are half, sent together - and only once both
+    are known, so a file read and changed since is never sent read first. A
+    half mark stands only while its tick is the one judged: one read again,
+    or ticked again from elsewhere, since is read until judged again */
+const publishTicks = (store: ReviewStore): void => {
+  const entries = ticksSeen.get(store.id);
+  const half = halfSeen.get(store.id);
+  if (entries === undefined || half === undefined) {
+    return;
+  }
+  const ticks: Record<string, true> = {};
+  const shaOf = new Map<string, string | undefined>();
+  for (const entry of entries) {
+    const key = keyOfEntry(entry);
+    if (key !== undefined) {
+      ticks[key] = true;
+      shaOf.set(key, shaOfEntry(entry));
+    }
+  }
+  const moving = restamping.get(store.id);
+  liveHub.setReview(store.id, "ticks", ticks);
+  liveHub.setReview(
+    store.id,
+    "marks",
+    Object.fromEntries(Object.entries(half).filter(([key, sha]) => shaOf.get(key) === sha && moving?.has(key) !== true)),
+  );
+};
+
+/** each review's tick changes, one at a time: none is lost to another */
+const tickTurns = new Map<string, Promise<unknown>>();
+
+const inTurn = <Done,>(store: ReviewStore, work: () => Promise<Done>): Promise<Done> => {
+  const turn = (tickTurns.get(store.id) ?? Promise.resolve()).then(work);
+  tickTurns.set(store.id, turn.catch(() => undefined));
+  return turn;
+};
+
+/** does a tick not yet say what it is of */
+const unsettled = (entry: unknown): boolean => keyOfEntry(entry) !== undefined && shaOfEntry(entry)?.startsWith("d1:") !== true;
+
+/**
+ * a review's ticks taken in - `change`d, where the reader ticked something -
+ * each saying what it is of (repoRead.ts settleTicks, in the worker: a new
+ * tick is of its row's diff as it is now), written back where that changed
+ * anything, and sent. A ticks file written meanwhile is taken in instead,
+ * the change made to it
+ */
+const settleTicks = (store: ReviewStore, change?: (entries: unknown[]) => unknown[]): Promise<void> =>
+  inTurn(store, async () => {
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const text = ReviewStore.read(store.ticksFile);
+      const fresh = !existsSync(store.ticksFile);
+      const read = store.ticksNow();
+      if (read === undefined && change === undefined) {
+        // being written: its watcher takes it in once it is whole
+        return;
+      }
+      const entries = change === undefined ? (read ?? []) : change(read ?? ticksSeen.get(store.id) ?? []);
+      const settled =
+        (fresh && change === undefined) || entries.some(unsettled) ?
+          ((await reviewPage.snapshots
+            .ask({ type: "settle", store: store.id, entries: fresh && change === undefined ? null : entries })
+            .catch(() => undefined)) as unknown[] | undefined)
+        : undefined;
+      if (ReviewStore.read(store.ticksFile) !== text) {
+        continue;
+      }
+      const next = settled ?? entries;
+      if (JSON.stringify(next) !== JSON.stringify(read ?? []) || (change !== undefined && fresh)) {
+        store.writeTicks(next);
+        reviewPage.snapshots.invalidate();
+      }
+      ticksSeen.set(store.id, next);
+      publishTicks(store);
+      return;
+    }
+  });
+
+/** the reader's own save of rows they had read as they were: their ticks
+    move on to the diff as it is now (repoRead.ts restampOwnSave), never
+    showing half meanwhile */
+ReviewStore.ownSave = (store, keys, was, now) => {
+  const ticked = keys.flatMap((key) => {
+    const sha = shaOfEntry((ticksSeen.get(store.id) ?? []).find((entry) => keyOfEntry(entry) === key));
+    return sha === undefined ? [] : [{ key, sha }];
+  });
+  if (ticked.length === 0 || was === now) {
+    return;
+  }
+  const moving = restamping.get(store.id) ?? new Set<string>();
+  restamping.set(store.id, moving);
+  for (const { key } of ticked) {
+    moving.add(key);
+  }
+  publishTicks(store);
+  void (async () => {
+    const moved = new Map<string, string>();
+    for (const { key, sha } of ticked) {
+      const id = (await reviewPage.snapshots.ask({ type: "restamp", store: store.id, key, sha, was, now }).catch(() => undefined)) as string | undefined;
+      if (typeof id === "string") {
+        moved.set(key, id);
+      }
+    }
+    await settleTicks(
+      store,
+      moved.size === 0 ? undefined : (
+        (entries) =>
+          entries.map((entry) => {
+            const key = keyOfEntry(entry);
+            const id = key === undefined ? undefined : moved.get(key);
+            const was = ticked.find((each) => each.key === key)?.sha;
+            return id !== undefined && shaOfEntry(entry) === was ? { key, sha: id } : entry;
+          })
+      ),
+    );
+    for (const { key } of ticked) {
+      moving.delete(key);
+    }
+    publishTicks(store);
+  })();
+};
+
+const publishNotes = (store: ReviewStore): void => {
+  const notes = store.notesNow();
+  // being written: taken in once it is whole
+  if (notes !== undefined) {
+    liveHub.setReview(store.id, "notes", notes);
+  }
+};
+
+const publishGithub = (store: ReviewStore): void => {
+  liveHub.setReview(store.id, "github", store.readGithub() ?? null);
+};
+
+const publishActions = (store: ReviewStore): void => {
+  liveHub.setReview(store.id, "actions", actionOutputs.get(store.id) ?? null);
+};
+
+ReviewStore.written = (store, part) => {
+  if (part === "notes") {
+    publishNotes(store);
+  } else if (part === "github") {
+    publishGithub(store);
+  }
+  // ticks are taken in by settleTicks, which writes them
+};
+
+/** a review's store, followed: its state sent now, and again each time one
+    of its files is written - by anything. Once a write has settled, so a
+    file being written is never read half done */
+const followed = new Set<string>();
+const followStore = (store: ReviewStore): void => {
+  if (followed.has(store.id)) {
+    return;
+  }
+  followed.add(store.id);
+  publishNotes(store);
+  publishGithub(store);
+  publishActions(store);
+  void settleTicks(store);
+  const dir = dirname(store.ticksFile);
+  const files = new Set([store.ticksFile, store.notesFile, store.githubFile]);
+  chokidar
+    .watch(dir, {
+      ignoreInitial: true,
+      depth: 0,
+      ignored: (path: string) => path !== dir && !files.has(path),
+      awaitWriteFinish: { stabilityThreshold: 40, pollInterval: 20 },
+    })
+    .on("all", (_event: string, path: string) => {
+      if (path === store.ticksFile) {
+        void settleTicks(store);
+      } else if (path === store.notesFile) {
+        publishNotes(store);
+      } else if (path === store.githubFile) {
+        publishGithub(store);
+      }
+    });
+};
+
+/** while no page is connected nothing judges the ticks, so what was judged
+    last is no longer known to be so: judging starts again, from a snapshot
+    begun after this, as a page connects */
+let judgingFrom = 0;
+
+// every snapshot judges every review's ticks again where what they are of
+// moved: the marks go out from it, and a review the page has gained since
+// is followed
+reviewPage.snapshots.onSnapshot((snapshot, started) => {
+  for (const store of reviewPage.stores()) {
+    followStore(store);
+    const at = snapshot.stores[store.id];
+    if (at !== undefined && started >= judgingFrom) {
+      halfSeen.set(store.id, at.half);
+      publishTicks(store);
+    }
+  }
+});
+for (const store of reviewPage.stores()) {
+  followStore(store);
+}
+
+/** pages connected now: while there are any, the ticks are judged again as
+    the checkout changes under them, a snapshot a second at most */
+let liveSockets = 0;
+
+/** a page connected: the first since none were, and the ticks are judged
+    afresh - a ticked file may have changed while no page was open - and
+    sent with which are half, together, once they are */
+const pageConnected = (): void => {
+  liveSockets += 1;
+  if (liveSockets === 1) {
+    judgingFrom = performance.now();
+    reviewPage.snapshots.invalidate();
+    void reviewPage.snapshots.fresh().catch(() => undefined);
+  }
+};
+
+/** the last page gone: the ticks and their marks are unknown until judged again */
+const pageGone = (): void => {
+  liveSockets -= 1;
+  if (liveSockets === 0) {
+    halfSeen.clear();
+    for (const store of reviewPage.stores()) {
+      liveHub.setReview(store.id, "ticks", undefined);
+      liveHub.setReview(store.id, "marks", undefined);
+    }
+  }
+};
+setInterval(() => {
+  if (liveSockets > 0) {
+    void reviewPage.snapshots.fresh(undefined, 1_000).catch(() => undefined);
+  }
+}, 1_000).unref();
+
+/** done: an action's answer */
+const done = (status: number, result: unknown = { ok: true }): ActionResult => ({ status, result });
+
+/**
+ * the page's actions on its review's own state - only ever over the socket.
+ * What each changes comes back as the diff it makes, before its answer.
+ * Undefined for an action that is a route of handlePost's
+ */
+const liveAction = (action: string, store: ReviewStore | undefined, args: Record<string, unknown>): Promise<ActionResult> | undefined => {
+  if (!["tick", "judge", "ticked-sides", "note-say", "note-close"].includes(action)) {
+    return undefined;
+  }
+  if (store === undefined) {
+    return Promise.resolve(done(404, { error: "unknown review" }));
+  }
+  // ticking: `keys` on or off - on reads again one changed since, as of now
+  // - or `all` of the review's rows (off: every tick it has)
+  if (action === "tick") {
+    const on = args.on === true;
+    return (async () => {
+      const rows = args.all === true ? ((await reviewPage.snapshots.fresh()).stores[store.id]?.rows ?? []) : [];
+      const keys = new Set(Array.isArray(args.keys) ? args.keys.filter((key): key is string => typeof key === "string") : on ? rows : []);
+      await settleTicks(store, (entries) => {
+        if (args.all === true && !on) {
+          return [];
+        }
+        const kept = entries.filter((entry) => !keys.has(keyOfEntry(entry) ?? ""));
+        return on ? [...kept, ...keys] : kept;
+      });
+      return done(200, { ticked: on ? keys.size : 0, total: rows.length || keys.size });
+    })();
+  }
+  // the ticks judged by a snapshot not done yet - one under way since the
+  // last write, else the next - before the page first draws
+  if (action === "judge") {
+    return reviewPage.snapshots.fresh(undefined, 0).then(
+      () => done(200),
+      () => done(200),
+    );
+  }
+  // what a tick was of, both sides - the id is the one its mark says
+  if (action === "ticked-sides") {
+    const sides = store.readTicked(String(args.id ?? ""));
+    return Promise.resolve(sides === undefined ? done(404, { error: "not kept" }) : done(200, sides));
+  }
+  const notes = store.notesNow();
+  if (notes === undefined) {
+    // being written by an agent this instant: asked again, it lands
+    return Promise.resolve(done(503, { error: "the notes are being written - try again" }));
+  }
+  const path = String(args.path ?? "");
+  const line = Number(args.line);
+  if (path === "" || !Number.isInteger(line)) {
+    return Promise.resolve(done(400, { error: "a note needs a file and a line" }));
+  }
+  const forPath = notes[path] ?? [];
+  const note = forPath.find((each) => each.line === line);
+  // the reviewer says something on a line: a thread of its own, or the next
+  // word of one. Said twice - an answer lost on the way, sent again - is said once
+  if (action === "note-say") {
+    const text = String(args.text ?? "");
+    const commit = typeof args.commit === "string" ? args.commit : undefined;
+    const said: NoteMessage & { commit?: string } = { from: "reviewer", text, ...(commit === undefined ? {} : { commit }) };
+    const last = note?.messages?.at(-1);
+    if (text.trim() === "" || (last?.from === "reviewer" && last.text === text)) {
+      return Promise.resolve(done(200));
+    }
+    notes[path] =
+      note === undefined ?
+        [...forPath, { line, messages: [said] }].sort((left, right) => (left.line ?? 0) - (right.line ?? 0))
+      : forPath.map((each) => (each === note ? { ...each, messages: [...(each.messages ?? []), said] } : each));
+  } else {
+    // closed - resolved, whoever spoke last - until something is said after
+    if (note === undefined) {
+      return Promise.resolve(done(200));
+    }
+    const { closedThrough: _was, ...rest } = note;
+    notes[path] = forPath.map((each) => (each === note ? (args.closed === true ? { ...rest, closedThrough: (note.messages ?? []).length } : rest) : each));
+  }
+  store.writeNotes(notes);
+  return Promise.resolve(done(200));
+};
+
 const server = createServer((request, response) => {
   const url = new URL(request.url ?? "/", "http://localhost");
   const path = url.pathname;
@@ -2288,7 +2620,7 @@ const server = createServer((request, response) => {
 
   // /state is polled every couple of seconds, and monaco is dozens of asset
   // requests; logging them buries everything else
-  if (!["/notes", "/ticks", "/state", "/favicon.ico"].includes(path) && !path.startsWith("/vs/") && !path.startsWith("/mermaid/")) {
+  if (!["/state", "/favicon.ico"].includes(path) && !path.startsWith("/vs/") && !path.startsWith("/mermaid/")) {
     console.log(`  ${request.method ?? "?"} ${path}`);
   }
 
@@ -2331,6 +2663,8 @@ server.on("upgrade", (request, socket) => {
   }
   const live = acceptSocket(request, socket, request.headers.host ?? "");
   if (live !== undefined) {
+    pageConnected();
+    live.onClose(pageGone);
     liveHub.join(live, (url.searchParams.get("reviews") ?? "").split(",").filter((id) => id !== ""));
   }
 });

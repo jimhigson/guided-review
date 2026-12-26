@@ -1,324 +1,230 @@
-/* What has been read. Served, it is the review's own file - so it survives a
-   rebuild into another scratchpad or onto another port, two tabs on the same
-   review agree, and the agent can see how far the reading has got. Without a
-   server there is nowhere to write, and localStorage keyed by review id is the
-   whole of it. */
+/* What has been read. Served, it is the server's: the review's ticks file -
+   so it survives a rebuild into another scratchpad or onto another port, two
+   tabs on the same review agree, and the agent can see how far the reading
+   has got - judged there against each row as it is now. It comes over the
+   socket (live.ts) as the review's `ticks`, and `marks`: the ticks of a diff
+   changed since, half read. The page judges no tick itself; what the reader
+   just did shows at once, laid over the server's state until that has it.
+   Without a server there is nowhere to write, and localStorage keyed by
+   review id is the whole of it - a page that never changes under its reader,
+   so nothing in it is ever half read. */
 
-import { liveEditors } from "./liveEditors.ts";
-import { meta, payload, reviewId, server, sides } from "./payload.ts";
-import { changeIdOf, hashOf } from "./sinceTicked.ts";
+import { act, followLive, liveStore, onLiveOpen, reviewPart } from "./live.ts";
+import { meta, payload, reviewId, server } from "./payload.ts";
 import { makeStore, toast } from "./stores.ts";
 
 // keyed by review: without it every review served on this port - or carried
 // in one stack page - would inherit another's ticks
 const storageKey = (): string => `guidedReviewTicks:${reviewId}`;
 
-/* A tick is of a diff as it was when it was ticked. ticks.json holds
-   {key, sha} for each, the sha an id of that diff - so "changed since read"
-   means the diff really is different now, not that it differs from some
-   snapshot the reader never saw (a build of the committed head, with the
-   reader's uncommitted work on top of it on disk). The id is of the change
-   alone - each hunk's lines out and in, not where they sit or what is around
-   them (see changeSignature) - so a rebase onto an upstream edit elsewhere in
-   the file, or a file rewritten byte for byte, leaves the tick standing. A
-   plain key, as older ticks.json files hold, takes the diff as it is the
-   first time it is looked at. */
+/* A tick is of a diff as it was when it was ticked: the ticks file holds
+   {key, sha} for each, the sha an id of that diff (sinceTicked.ts
+   changeIdOf), given by the server as it takes the tick in. A plain key, as
+   an agent or an older page writes, takes the diff as it is then. */
 export type TickEntry = string | { key: string; sha: string };
 
-/** what each ticked key was of, when ticked */
-const readAs = new Map<string, string>();
+/** what is ticked in the review in view, by tick key */
+export const tickedStore = makeStore(new Set<string>());
 
-/** the change a row shows now - its before side against its after side as
-    the disk (or its open editor) has it - by what it changes */
-const diffIdOf = (key: string): string | undefined => {
-  const now = sidesNow(key);
-  return now === undefined ? undefined : changeIdOf(now.before, now.after);
-};
+/** files whose diff changed after they were ticked as read - an agent acting
+    on a note, a rebase, another edit - by tick key, as the server judged
+    them. They stay ticked: what was read is still read, and the diff marks
+    which of its changes came since. The row says so, and opens, until it is
+    marked read again */
+export const changedSinceRead = makeStore(new Set<string>());
 
-/** the id ticks.json held before ids were of the change alone: both sides,
-    whole - still what an older tick is compared with, once */
-const legacyIdOf = (key: string): string | undefined => {
-  const side = sides[key];
-  return side === undefined ? undefined : `${hashOf(side.before)}:${liveEditors.get(key)?.sha() ?? side.sha}`;
-};
+/** a tick the reader made that the server hasn't answered yet: shown as
+    made meanwhile. `all` is every tick the review has, off */
+type Intent = { review: string; keys: string[] | "all"; on: boolean; sent: boolean; gathering?: boolean };
+const intents: Intent[] = [];
 
-/** the diff a row shows now, both sides - what a tick of it now is of. An
-    open editor has the after side as it is on disk; the payload's copy of it
-    is only refreshed for files with no editor open */
-const sidesNow = (key: string): { before: string; after: string } | undefined => {
-  const side = sides[key];
-  return side === undefined ? undefined : { before: side.before, after: liveEditors.get(key)?.content() ?? side.after };
-};
+const sameSet = (left: Set<string>, right: Set<string>): boolean => left.size === right.size && [...left].every((key) => right.has(key));
 
-/** keeps what a tick was of, so that when the file changes again the page
-    can show which of its changes were read and which came since. Served
-    only: an unserved page never changes under its reader */
-const keepTicked = (id: string, key: string): void => {
-  const now = sidesNow(key);
-  if (server === undefined || now === undefined) {
+type ServerTicks = { ticks: Record<string, true> | undefined; marks: Record<string, string> | undefined };
+
+let derivedFrom: (ServerTicks & { review: string; intents: number }) | undefined;
+let intentsChanged = 0;
+/** the review in view's ticks and marks as the server last said them */
+let known: (ServerTicks & { review: string }) | undefined;
+
+/** the server's ticks and marks for the review in view, with the reader's
+    own not answered yet laid over them - each store set only where it is
+    something else, so nothing draws again for a diff that isn't its own */
+const derive = (): void => {
+  const view = liveStore.get();
+  let said: ServerTicks = { ticks: reviewPart(view, "ticks"), marks: reviewPart(view, "marks") };
+  if (said.ticks !== undefined && said.marks !== undefined) {
+    known = { ...said, review: reviewId };
+  } else if (known?.review === reviewId) {
+    // not known just now - the server restarted, or is judging them afresh
+    // for a page come back - is not none: what the page has stands until they are
+    said = known;
+  }
+  const from = { ...said, review: reviewId, intents: intentsChanged };
+  if (derivedFrom !== undefined && from.ticks === derivedFrom.ticks && from.marks === derivedFrom.marks && from.review === derivedFrom.review && from.intents === derivedFrom.intents) {
     return;
   }
-  void fetch(`/ticked/save?review=${encodeURIComponent(reviewId)}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "X-Review-Token": server.token },
-    body: JSON.stringify({ id, ...now }),
-  }).catch(() => undefined);
-};
-
-/** the diff a ticked file was of when ticked, where the server kept it */
-export const readTicked = async (key: string): Promise<{ before: string; after: string } | undefined> => {
-  const id = readAs.get(key);
-  if (server === undefined || id === undefined) {
-    return undefined;
-  }
-  const response = await fetch(`/ticked/read?review=${encodeURIComponent(reviewId)}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "X-Review-Token": server.token },
-    body: JSON.stringify({ id }),
-  }).catch(() => undefined);
-  return response?.ok === true ? ((await response.json()) as { before: string; after: string }) : undefined;
-};
-
-/** ticks as stored: keys, taking each one's read-as id where it has one. A
-    file ticked again somewhere else, of another diff, is read as of that */
-export const takeEntries = (entries: TickEntry[]): Set<string> => {
-  const keys = new Set<string>();
-  for (const entry of entries) {
-    if (typeof entry === "string") {
-      keys.add(entry);
-    } else {
-      keys.add(entry.key);
-      if (readAs.has(entry.key) && readAs.get(entry.key) !== entry.sha) {
-        clearChangedSinceRead(entry.key);
+  derivedFrom = from;
+  const ticked = new Set(Object.keys(said.ticks ?? {}));
+  const half = new Set(Object.keys(said.marks ?? {}));
+  for (const intent of intents) {
+    if (intent.review !== reviewId) {
+      continue;
+    }
+    const keys = intent.keys === "all" ? (intent.on ? [] : [...ticked]) : intent.keys;
+    for (const key of keys) {
+      if (intent.on) {
+        ticked.add(key);
+      } else {
+        ticked.delete(key);
       }
-      readAs.set(entry.key, entry.sha);
+      // ticked again, a file is read as it is now; unticked, not read at all
+      half.delete(key);
     }
   }
-  return keys;
+  if (!sameSet(ticked, tickedStore.get())) {
+    tickedStore.set(ticked);
+  }
+  if (!sameSet(half, changedSinceRead.get())) {
+    changedSinceRead.set(half);
+  }
 };
 
-/** ticks to store: each key with what it was of - a new tick is of the diff
-    as it is now, being ticked */
-const entriesOf = (ticked: Set<string>): TickEntry[] => {
-  for (const key of [...readAs.keys()]) {
-    if (!ticked.has(key)) readAs.delete(key);
-  }
-  // unticked, a file isn't "read, then changed" any more - just not read
-  for (const key of changedSinceRead.get()) {
-    if (!ticked.has(key)) clearChangedSinceRead(key);
-  }
-  return [...ticked].map((key) => {
-    const was = readAs.get(key);
-    if (was !== undefined) return { key, sha: was };
-    const now = diffIdOf(key);
-    if (now === undefined) return key;
-    readAs.set(key, now);
-    keepTicked(now, key);
-    return { key, sha: now };
+/** a tick sent, and kept as made until the server has answered it - by then
+    its state, come first, has it. Not sent - the socket was down - it goes
+    again once the socket is back */
+const send = (intent: Intent): void => {
+  intent.sent = true;
+  const args = intent.keys === "all" ? { all: true, on: intent.on } : { keys: intent.keys, on: intent.on };
+  void act("tick", args, intent.review).then(({ status, result }) => {
+    if (status === 0) {
+      intent.sent = false;
+      return;
+    }
+    intents.splice(intents.indexOf(intent), 1);
+    intentsChanged += 1;
+    derive();
+    if (status !== 200) {
+      toast(`That tick isn't saved: ${(result as { error?: string } | undefined)?.error ?? `the review server answered ${status}`}.`, "warn");
+    }
   });
 };
 
-const localTicks = (): { ticked: Set<string>; fresh: boolean } => {
+if (server !== undefined) {
+  followLive(derive);
+  onLiveOpen(() => {
+    for (const intent of intents.filter((each) => !each.sent && each.gathering !== true)) {
+      send(intent);
+    }
+  });
+}
+
+const localKeys = (): { keys: Set<string>; fresh: boolean } => {
   try {
     const stored = localStorage.getItem(storageKey());
-    return { ticked: takeEntries(JSON.parse(stored ?? "[]") as TickEntry[]), fresh: stored === null };
+    const entries = JSON.parse(stored ?? "[]") as TickEntry[];
+    return { keys: new Set(entries.map((entry) => (typeof entry === "string" ? entry : entry.key))), fresh: stored === null };
   } catch {
-    return { ticked: new Set(), fresh: false };
+    return { keys: new Set(), fresh: false };
   }
 };
 
-/** a review nothing has been ticked in yet starts with its mechanical files
-    ticked, when the reader agreed to that - written straight back, so it is
-    the review's own state from then on rather than a default reapplied */
-const startingTicks = ({ ticked, fresh }: { ticked: Set<string>; fresh: boolean }): Set<string> => {
-  if (!fresh || meta.preTickMechanical !== true) {
-    return ticked;
+const writeLocal = (keys: Set<string>): void => {
+  try {
+    localStorage.setItem(storageKey(), JSON.stringify([...keys]));
+  } catch {
+    /* storage unavailable - ticks just won't persist */
   }
-  const mechanical = new Set(Object.keys(payload.mechanical ?? {}));
-  if (mechanical.size > 0) {
-    saveTicks(mechanical);
-  }
-  return mechanical;
 };
 
-/** a served review's ticks as its file has them - asked for before the page
-    switches to it, so nothing is ever ticked in a review whose ticks aren't
-    in yet (a tick then would be saved over all of them) */
-export type ServedTicks = { ticked: TickEntry[]; fresh: boolean };
-
-export const fetchTicks = async (id: string): Promise<ServedTicks> => {
-  const response = await fetch(`/ticks?review=${encodeURIComponent(id)}`).catch(() => undefined);
-  const read =
-    response?.ok === true ?
-      ((await response.json().catch(() => ({ ticked: [] }))) as { ticked: TickEntry[]; fresh?: boolean })
-    : { ticked: [], fresh: false };
-  return { ticked: read.ticked, fresh: read.fresh === true };
+/** the review in view's ticks, taken up again - after a switch. Unserved, a
+    review nothing has been ticked in yet starts with its mechanical files
+    ticked, when the reader agreed to that (served, the server does that) */
+export const followTicks = (): void => {
+  if (server !== undefined) {
+    derive();
+    return;
+  }
+  const { keys, fresh } = localKeys();
+  if (fresh && meta.preTickMechanical === true && Object.keys(payload.mechanical ?? {}).length > 0) {
+    const mechanical = new Set(Object.keys(payload.mechanical ?? {}));
+    writeLocal(mechanical);
+    tickedStore.set(mechanical);
+    return;
+  }
+  tickedStore.set(keys);
 };
 
-/** the active review's ticks to start from - fetched here, unless the
-    caller fetched them already */
-export const loadTicks = async (fetched?: ServedTicks): Promise<Set<string>> => {
+/** ticks `keys` of the review in view, or unticks them. Ticking one that
+    changed since it was read reads it again: what it shows now is read */
+export const setTicks = (keys: Iterable<string>, on: boolean): void => {
+  const list = [...new Set(keys)];
+  if (list.length === 0) {
+    return;
+  }
   if (server === undefined) {
-    return startingTicks(localTicks());
+    const next = new Set(tickedStore.get());
+    for (const key of list) {
+      if (on) {
+        next.add(key);
+      } else {
+        next.delete(key);
+      }
+    }
+    writeLocal(next);
+    tickedStore.set(next);
+    return;
   }
-  const read = fetched ?? (await fetchTicks(reviewId));
-  // what the file says, as the poll will say it - entries, sha and all - so
-  // the first poll sees nothing new and writes nothing back
-  lastFromServer = ticksSignature(read.ticked);
-  return startingTicks({ ticked: takeEntries(read.ticked), fresh: read.fresh });
+  // a whole PR ticked file by file is one tick: whatever is ticked the same
+  // way in one go goes as one
+  const last = intents.at(-1);
+  if (last?.gathering === true && last.review === reviewId && last.on === on && last.keys !== "all") {
+    last.keys = [...new Set([...last.keys, ...list])];
+  } else {
+    const intent: Intent = { review: reviewId, keys: list, on, sent: false, gathering: true };
+    intents.push(intent);
+    queueMicrotask(() => {
+      intent.gathering = false;
+      send(intent);
+    });
+  }
+  intentsChanged += 1;
+  derive();
 };
 
-/** files whose diff changed after they were ticked as read - an agent acting
-    on a note, a rebase, another edit - by tick key. They stay ticked: what
-    was read is still read, and the diff marks which of its changes came
-    since. The row says so, and opens, until it is marked read again */
-export const changedSinceRead = makeStore(new Set<string>());
+/** every tick the review in view has, gone */
+export const clearAllTicks = (): void => {
+  if (server === undefined) {
+    writeLocal(new Set());
+    tickedStore.set(new Set());
+    return;
+  }
+  const intent: Intent = { review: reviewId, keys: "all", on: false, sent: false };
+  intents.push(intent);
+  intentsChanged += 1;
+  derive();
+  send(intent);
+};
 
-/** asked once a row's sides are up to date with whatever just moved: marks
-    it when it was ticked and its diff isn't the one ticked - and unmarks it
-    when the diff is back to the one ticked (an edit undone) */
-export const markChangedSinceRead = (key: string): void => {
-  // a file nobody has read yet changing is no news
-  if (!current.has(key)) {
-    return;
-  }
-  const now = diffIdOf(key);
-  const was = readAs.get(key);
-  // a tick from before ids were of the change alone: the same diff, whole,
-  // is the same change - taken from here on by the id it has now
-  if (now !== undefined && was !== undefined && !was.startsWith("d1:") && was === legacyIdOf(key)) {
-    readAs.set(key, now);
-    keepTicked(now, key);
-    clearChangedSinceRead(key);
-    return;
-  }
-  if (now !== undefined && now === was) {
-    clearChangedSinceRead(key);
-    return;
-  }
-  if (now === undefined || changedSinceRead.get().has(key)) {
-    return;
-  }
-  if (was === undefined) {
-    // ticked before ticks said what of: take it as of what is here now
-    readAs.set(key, now);
-    return;
-  }
-  changedSinceRead.set(new Set([...changedSinceRead.get(), key]));
+/** every row of another review of the page ticked, or none - its rows are
+    the server's to know. What it said: how many are ticked, of how many */
+export const tickWholeReview = async (review: string, on: boolean): Promise<{ ticked: number; total: number } | undefined> => {
+  const { status, result } = await act("tick", { all: true, on }, review);
+  return status === 200 ? (result as { ticked: number; total: number }) : undefined;
 };
 
 /** what is read now is the file as it is: its changes since are read too */
-export const markReadAgain = (key: string): void => {
-  const now = diffIdOf(key);
-  if (now === undefined) {
-    return;
-  }
-  readAs.set(key, now);
-  keepTicked(now, key);
-  clearChangedSinceRead(key);
-  saveTicks(current);
+export const markReadAgain = (key: string): void => setTicks([key], true);
+
+/** the diff a file changed since it was read was of when it was ticked,
+    where the server kept it - by the id its mark says it was ticked as */
+export const tickedSidesOf = async (id: string): Promise<{ before: string; after: string } | undefined> => {
+  const { status, result } = await act("ticked-sides", { id });
+  return status === 200 ? (result as { before: string; after: string }) : undefined;
 };
 
-/** every ticked file checked against the diff it was ticked of - as the page
-    loads, when the file may have changed while nobody had it open */
-export const checkTickedFiles = (): void => {
-  for (const key of current) {
-    markChangedSinceRead(key);
-  }
-};
-
-export const clearChangedSinceRead = (key: string): void => {
-  if (changedSinceRead.get().has(key)) {
-    changedSinceRead.set(new Set([...changedSinceRead.get()].filter((each) => each !== key)));
-  }
-};
-
-/** ticks the page has taken from the file, so the poll can tell a change made
-    somewhere else from the echo of one made here */
-export const adoptTicks = makeStore(new Set<string>());
-
-/** what is ticked right now, for anything outside the app that has to remount
-    it - switching commit keeps the same review, and so the same ticks */
-let current = new Set<string>();
-
-export const setCurrentTicks = (ticked: Set<string>): void => {
-  current = ticked;
-};
-
-export const currentTicks = (): Set<string> => current;
-
-export const ticksSignature = (ticked: Iterable<TickEntry>): string =>
-  JSON.stringify(
-    [...ticked].map((entry) => (typeof entry === "string" ? entry : `${entry.key}\u0000${entry.sha}`)).sort(),
-  );
-
-let lastFromServer = "[]";
-
-export const setLastFromServer = (signature: string): void => {
-  lastFromServer = signature;
-};
-
-export const getLastFromServer = (): string => lastFromServer;
-
-/** while a write is in flight the page is ahead of the file, so the poll must
-    not hand it back what it is in the middle of replacing */
-let ticksInFlight = 0;
-/** the writes waiting to go, by the review they are of. Which review is
-    settled as a write is asked for, not as it goes: switching review while
-    one waits must not send one review's ticks to the other */
-const queuedTicks = new Map<string, TickEntry[]>();
-
-export const ticksAreInFlight = (): boolean => ticksInFlight > 0;
-
-/** how many tick writes have been started - a poll asked before one began
-    answers with the file as it was before it, and mustn't be taken */
-let ticksWritten = 0;
-export const tickWritesStarted = (): number => ticksWritten;
-
-const postTicks = async (forReview: string): Promise<void> => {
-  ticksWritten += 1;
-  const ticked = queuedTicks.get(forReview) ?? [];
-  queuedTicks.delete(forReview);
-  const response = await fetch(`/ticks?review=${encodeURIComponent(forReview)}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "X-Review-Token": server?.token ?? "" },
-    body: JSON.stringify({ ticked }),
-  }).catch(() => undefined);
-  ticksInFlight -= 1;
-  if (response?.ok !== true) {
-    toast("Ticks aren't saved yet - the review server isn't answering. They're kept here and saved with the next tick.", "warn");
-    return;
-  }
-  if (forReview === reviewId) {
-    lastFromServer = ticksSignature(ticked);
-  }
-};
-
-/** writes the ticks of `forReview` - the active review, unless said. A page
-    still showing a review that has just been switched away from (the next
-    one is loading) saves nothing: its ticks are not the new review's */
-export const saveTicks = (ticked: Set<string>, forReview: string = reviewId): void => {
-  if (forReview !== reviewId) {
-    return;
-  }
-  current = ticked;
-  if (server === undefined) {
-    try {
-      localStorage.setItem(storageKey(), JSON.stringify(entriesOf(ticked)));
-    } catch {
-      /* storage unavailable - ticks just won't persist */
-    }
-    return;
-  }
-  // ticking a whole group is one state change but many clicks are not, so the
-  // writes are coalesced rather than one per checkbox
-  const first = !queuedTicks.has(forReview);
-  queuedTicks.set(forReview, entriesOf(ticked));
-  if (first) {
-    ticksInFlight += 1;
-    setTimeout(() => void postTicks(forReview), 250);
-  }
-};
+/** the id a half-read file was ticked as - another one means another tick */
+export const markOf = (key: string): string | undefined => reviewPart<Record<string, string>>(liveStore.get(), "marks")?.[key];
 
 export const withMembership = <T,>(set: Set<T>, key: T, member: boolean): Set<T> => {
   const next = new Set(set);

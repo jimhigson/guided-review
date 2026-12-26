@@ -31,8 +31,8 @@ import { applyText } from "./applyText.ts";
 import { languageFor } from "./monacoLoader.ts";
 import { movedRunsOf } from "./movedCode.ts";
 import { notesFor } from "./notes.ts";
-import { lineRuns, sinceTicked } from "./sinceTicked.ts";
-import { changedSinceRead, readTicked } from "./ticks.ts";
+import { changeIdOf, lineRuns, sinceTicked } from "./sinceTicked.ts";
+import { changedSinceRead, markOf, tickedSidesOf } from "./ticks.ts";
 import { type SaveTarget, saveTargetOf } from "./editTarget.ts";
 import { reviewId, server, sides } from "./payload.ts";
 import { type MovedRun } from "./ReviewPayload.ts";
@@ -927,8 +927,9 @@ export const createDiffEditor = (
 
   /* a ticked file that changed since it was ticked: each hunk of its diff
      marked as read when ticked or new since - see sinceTicked.ts. What the
-     tick was of is fetched once each time the file is marked changed */
+     tick was of is asked for once for each tick the server marks it by */
   let tickedSides: { before: string; after: string } | null | undefined;
+  let tickedSidesOfMark: string | undefined;
   let redrawSinceTicked = (): void => {};
 
   const wireSinceTicked = (surface: EditorHandle): (() => void) => {
@@ -969,9 +970,17 @@ export const createDiffEditor = (
         return;
       }
       const after = modified.getLinesContent();
+      const beforeNow = sides[fileKey]?.before ?? side.before;
+      // the server judged a change this row's text hasn't caught up with
+      // yet: what it shows is still what was read, so nothing is marked
+      // until the change is here
+      if (changeIdOf(beforeNow, modified.getValue()) === tickedSidesOfMark) {
+        fitToContent();
+        return;
+      }
       const marked = sinceTicked(
         { before: linesOf(was.before), after: linesOf(was.after) },
-        { before: linesOf(sides[fileKey]?.before ?? side.before), after },
+        { before: linesOf(beforeNow), after },
       );
       const isNew = new Set(marked.newLines);
       const afterDecorations: MonacoDecoration[] = [];
@@ -1020,11 +1029,18 @@ export const createDiffEditor = (
         draw();
         return;
       }
-      if (tickedSides === undefined) {
-        tickedSides = (await readTicked(fileKey)) ?? null;
-        if (!live) {
+      const mark = markOf(fileKey);
+      if (mark !== tickedSidesOfMark) {
+        // ticked again elsewhere, and changed since again: another tick
+        tickedSides = undefined;
+        tickedSidesOfMark = mark;
+      }
+      if (tickedSides === undefined && mark !== undefined) {
+        const read = (await tickedSidesOf(mark)) ?? null;
+        if (!live || markOf(fileKey) !== mark) {
           return;
         }
+        tickedSides = read;
       }
       draw();
     };

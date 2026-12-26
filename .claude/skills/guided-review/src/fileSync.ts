@@ -10,7 +10,6 @@ import { type FileFromDisk, liveEditors } from "./liveEditors.ts";
 import { diskSyncPaths, reviewId, server, sides, stats } from "./payload.ts";
 import { sideKey, uncommittedRef, workingRef } from "./ReviewPayload.ts";
 import { bumpPayloadVersion, toastFileUpdated } from "./stores.ts";
-import { markChangedSinceRead } from "./ticks.ts";
 
 /** every path this review carries a text diff for that disk can still speak
     to - what the poll asks about. A commit's rows are history and are left
@@ -68,10 +67,6 @@ export const reconcileFiles = async (onDisk: Record<string, string>): Promise<vo
         editor.applyFromDisk(fresh);
         toastFileUpdated(path);
       }
-      // only now, with the row up to date: is this still the diff that was
-      // read? The first sync of a page with uncommitted work is no change at
-      // all - the build snapshot it replaces was never what anyone read
-      markChangedSinceRead(key);
     }
   }
 };

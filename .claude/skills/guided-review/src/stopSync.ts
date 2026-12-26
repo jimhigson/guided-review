@@ -9,7 +9,6 @@ import { askForCommit, commitAskedFor, reviewId, selectedCommit, server, setStop
 import { type ReviewStop, sideKey } from "./ReviewPayload.ts";
 import { selectCommitAndRemount } from "./reviewSwitch.ts";
 import { bumpPayloadVersion } from "./stores.ts";
-import { markChangedSinceRead } from "./ticks.ts";
 
 type StopSide = { before: string; after: string; sha: string; added: number; removed: number };
 
@@ -50,7 +49,6 @@ export const loadStopSides = async (key: string, only?: Set<string>): Promise<vo
     sides[fileKey] = { before: side.before, after: side.after, sha: side.sha };
     stats[fileKey] = [side.added, side.removed];
     liveEditors.get(fileKey)?.applyBefore(side.before, [side.added, side.removed], side.after);
-    markChangedSinceRead(fileKey);
   }
 };
 

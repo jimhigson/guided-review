@@ -46,6 +46,9 @@ const connect = (): void => {
     wait = 500;
     // what was asked to be watched while connecting
     live.send(JSON.stringify({ type: "watch", reviews: watching } satisfies ClientMessage));
+    for (const listener of openListeners) {
+      listener();
+    }
   });
   live.addEventListener("message", (event: MessageEvent<string>) => {
     const message = JSON.parse(event.data) as ServerMessage;
@@ -82,12 +85,26 @@ const connect = (): void => {
   });
 };
 
+const followers = new Set<() => void>();
+
 /** which reviews the page is reading - sent their parts of the state */
 export const watchReviews = (reviews: string[]): void => {
   watching = reviews;
   if (socket?.readyState === WebSocket.OPEN) {
     socket.send(JSON.stringify({ type: "watch", reviews } satisfies ClientMessage));
   }
+  // the review in view may be another now
+  for (const follower of followers) {
+    follower();
+  }
+};
+
+/** what the page draws from a part of the review in view's state, worked
+    out again each time the state changes, and when the page switches review */
+export const followLive = (follower: () => void): void => {
+  followers.add(follower);
+  liveStore.subscribe(follower);
+  follower();
 };
 
 /** one of the reader's actions, done by the server: what it said, once it
@@ -102,6 +119,40 @@ export const act = (action: string, args: Record<string, unknown>, review: strin
     nextId += 1;
     pending.set(id, resolve);
     socket.send(JSON.stringify({ type: "do", id, action, review, args } satisfies ClientMessage));
+  });
+
+const openListeners = new Set<() => void>();
+
+/** told each time the socket is open again - what couldn't be sent while
+    it was down goes then */
+export const onLiveOpen = (listener: () => void): void => {
+  openListeners.add(listener);
+};
+
+/** a review's parts of the state, once the server has sent them all - or
+    false after `ms`, where it hasn't. Asked of a review being switched to,
+    it is watched as well as the one in view until then */
+export const reviewArrived = (review: string, parts: readonly string[], ms: number): Promise<boolean> =>
+  new Promise((resolve) => {
+    const has = (): boolean => parts.every((part) => reviewPart(liveStore.get(), part, review) !== undefined);
+    if (has()) {
+      resolve(true);
+      return;
+    }
+    if (!watching.includes(review)) {
+      watchReviews([...watching, review]);
+    }
+    const timer = setTimeout(() => {
+      stop();
+      resolve(false);
+    }, ms);
+    const stop = liveStore.subscribe(() => {
+      if (has()) {
+        clearTimeout(timer);
+        stop();
+        resolve(true);
+      }
+    });
   });
 
 /** connects, where the page is served - a page opened as a file has no server */
