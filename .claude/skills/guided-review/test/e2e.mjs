@@ -4370,7 +4370,141 @@ const scenarioAL = async () => {
   server.stop();
 };
 
-const scenarios = { AL: scenarioAL, AK: scenarioAK, AJ: scenarioAJ, AI: scenarioAI, AH: scenarioAH, AG: scenarioAG, AF: scenarioAF, AE: scenarioAE, AD: scenarioAD, AC: scenarioAC, AB: scenarioAB, AA: scenarioAA, Z: scenarioZ, Y: scenarioY, X: scenarioX, W: scenarioW, V: scenarioV, U: scenarioU, T: scenarioT, S: scenarioS, R: scenarioR, Q: scenarioQ, P: scenarioP, O: scenarioO, N: scenarioN, M: scenarioM, L: scenarioL, K: scenarioK, J: scenarioJ, I: scenarioI, H: scenarioH, G: scenarioG, A: scenarioA, B: scenarioB, C: scenarioC, D: scenarioD, E: scenarioE, F: scenarioF };
+/* ---- AM: nothing is rebuilt under the reader -------------------------------
+   Only what changed is drawn again, and nothing the reader is using is ever
+   built again from scratch: closing the contents, a window crossing the
+   overlay width, a click in the contents, a poll that changed another file,
+   an agent editing the file open - each leaves every open editor as it was
+   (the same editor, its cursor, its unsaved text), and the file the reader
+   chose stays the one being read. */
+const scenarioAM = async () => {
+  const S = "AM";
+  const repo = fresh("repo-am");
+  gitInit(repo);
+  const long = (prefix, change = {}) => Array.from({ length: 80 }, (_, index) => change[index + 1] ?? `${prefix} line ${index + 1}`).join("\n") + "\n";
+  const names = Array.from({ length: 10 }, (_, index) => `f${index}.ts`);
+  write(repo, Object.fromEntries(names.map((name) => [name, long(name)])));
+  sh("git add -A && git commit -qm base && git checkout -qb feature", repo);
+  write(repo, Object.fromEntries(names.map((name) => [name, long(name, { 3: `${name} changed`, 60: `${name} changed late` })])));
+  sh("git commit -qam change", repo);
+  const { html } = build(
+    repo,
+    "am",
+    { meta: { title: "AM" }, groups: [{ title: "All", items: names.map((path) => ({ path, status: "M" })) }] },
+    `--mode pr --base main --head HEAD --id am-${Date.now()}`,
+  );
+  const server = await serve(repo, html);
+  const { page, errors } = await open(server.port);
+  await page.setViewportSize({ width: 1400, height: 900 });
+  await sleep(1500);
+  const disk = (path) => readFileSync(join(repo, path), "utf8");
+
+  /** marks a row's editor, so finding the mark again says it is the same one */
+  const mark = (key, line, column) =>
+    page.evaluate(
+      ([wanted, lineNumber, col]) => {
+        const editor = window.monaco.editor.getEditors().find((e) => decodeURIComponent(e.getModel()?.uri.toString() ?? "") === `inmemory://review/modified/${wanted}`);
+        if (editor === undefined) return false;
+        editor.__mark = wanted;
+        editor.setPosition({ lineNumber, column: col });
+        editor.focus();
+        return true;
+      },
+      [key, line, column],
+    );
+  const marked = (key) =>
+    page.evaluate((wanted) => {
+      const editor = window.monaco.editor.getEditors().find((e) => decodeURIComponent(e.getModel()?.uri.toString() ?? "") === `inmemory://review/modified/${wanted}`);
+      return editor === undefined ? { same: false } : { same: editor.__mark === wanted, line: editor.getPosition()?.lineNumber, value: editor.getModel()?.getValue() ?? "" };
+    }, key);
+
+  await openDiff(page, "f1.ts");
+  await mark("f1.ts", 40, 3);
+  // an edit that can't be saved yet: the server's saves held up
+  const holdSaves = (route) => route.abort();
+  await page.route("**/save?*", holdSaves);
+  await page.keyboard.type("// unsaved ");
+  await sleep(400);
+  const typed = await marked("f1.ts");
+
+  // ---- the contents closed and opened again
+  await page.locator(".contents-hide").click();
+  await sleep(600);
+  await page.locator(".contents-tab").click();
+  await sleep(600);
+  const afterContents = await marked("f1.ts");
+  check(S, "closing and opening the contents keeps every open editor, its cursor and its unsaved edit", afterContents.same && afterContents.line === typed.line && afterContents.value.includes("// unsaved"), JSON.stringify({ ...afterContents, value: undefined }));
+  const tree = page.locator('.sidebar .tree[role="tree"]');
+  check(S, "...and the contents comes back, its list and all", (await tree.locator(".tree-file").count()) === names.length);
+
+  // ---- the window crossing the width the contents overlays at, and back
+  await page.setViewportSize({ width: 800, height: 900 });
+  await sleep(800);
+  await page.setViewportSize({ width: 1400, height: 900 });
+  await sleep(800);
+  const afterResize = await marked("f1.ts");
+  check(S, "a window resized across the overlay width keeps every open editor, its cursor and its unsaved edit", afterResize.same && afterResize.line === typed.line && afterResize.value.includes("// unsaved"), JSON.stringify({ ...afterResize, value: undefined }));
+  await page.unroute("**/save?*", holdSaves);
+  await until(() => (disk("f1.ts").includes("// unsaved") ? true : undefined), 8_000);
+  sh("git checkout -q -- f1.ts", repo);
+  await sleep(2500);
+
+  // ---- a file clicked in the contents: it is the one read, and stays so
+  if ((await tree.count()) === 0 || !(await tree.isVisible())) await page.locator(".contents-tab").click().catch(() => undefined);
+  await tree.locator('.tree-file[aria-label="f7.ts"]').click();
+  await sleep(3_000);
+  const activeNow = () => page.locator(".sidebar .tree-file.is-active").getAttribute("aria-label").catch(() => null);
+  const inUrl = () => page.evaluate(() => new URLSearchParams(location.search).get("file"));
+  check(S, "a file clicked in the contents is still the one being read once its editor and the scroll have settled", (await activeNow()) === "f7.ts" && (await inUrl()) === "f7.ts", `${await activeNow()} ${await inUrl()}`);
+  check(S, "...put at the top of the reading, under the header", await page.evaluate(() => {
+    const row = document.querySelector('.row[data-path="f7.ts"]');
+    const header = document.querySelector("header")?.getBoundingClientRect().bottom ?? 0;
+    return row !== null && Math.abs(row.getBoundingClientRect().top - header) < 40;
+  }));
+  // its diff closed: the row short, the next file where the reading is -
+  // still the file chosen, until the reader moves on
+  await page.locator('.row[data-path="f7.ts"] .diff-toggle').click();
+  await sleep(1500);
+  check(S, "...and stays the one being read with its diff closed, the next file where it was", (await activeNow()) === "f7.ts", String(await activeNow()));
+  // another file changing on disk: the poll takes it in, and the reading stays
+  writeFileSync(join(repo, "f2.ts"), disk("f2.ts").replace("f2.ts line 10\n", "f2.ts line 10 by an agent\n"));
+  await sleep(5_000);
+  check(S, "...and a poll taking in a change to another file doesn't move the file being read", (await activeNow()) === "f7.ts" && (await inUrl()) === "f7.ts", `${await activeNow()} ${await inUrl()}`);
+  sh("git checkout -q -- f2.ts", repo);
+  await sleep(2500);
+  // the reader scrolling on: what they scroll to is the one read
+  const scrolledFrom = await page.evaluate(() => window.scrollY);
+  await page.mouse.move(800, 450);
+  await page.mouse.wheel(0, -600);
+  await sleep(1500);
+  const band = await page.evaluate(() =>
+    [...document.querySelectorAll(".row")].map((row) => `${row.getAttribute("data-path")}@${Math.round(row.getBoundingClientRect().top)}-${Math.round(row.getBoundingClientRect().bottom)}`).join(" "),
+  );
+  check(S, "...until the reader scrolls on, and then the file they scroll to is the one read", (await activeNow()) !== "f7.ts" && (await activeNow()) !== null, `${await activeNow()} scrolled ${scrolledFrom}->${await page.evaluate(() => window.scrollY)} ${band}`);
+
+  // ---- an agent editing the file open: an edit, the reader's place kept
+  await openDiff(page, "f7.ts");
+  await mark("f7.ts", 50, 4);
+  writeFileSync(join(repo, "f7.ts"), disk("f7.ts").replace("f7.ts line 10\n", "f7.ts line 10 by an agent\n"));
+  const tookIn = await until(async () => ((await marked("f7.ts")).value.includes("line 10 by an agent") ? true : undefined), 8_000);
+  const afterAgent = await marked("f7.ts");
+  check(S, "an agent's edit to the file being read is taken in without moving the reader's cursor", tookIn === true && afterAgent.same && afterAgent.line === 50, JSON.stringify({ ...afterAgent, value: undefined }));
+  const undone = await page.evaluate(() => {
+    const editor = window.monaco.editor.getEditors().find((e) => decodeURIComponent(e.getModel()?.uri.toString() ?? "") === "inmemory://review/modified/f7.ts");
+    editor?.trigger("e2e", "undo", null);
+    return editor?.getModel()?.getValue() ?? "";
+  });
+  check(S, "...and it can be undone", !undone.includes("line 10 by an agent"));
+  sh("git checkout -q -- f7.ts", repo);
+  await sleep(2500);
+
+  const unexpected = errors.filter((error) => !error.includes("net::ERR_FAILED"));
+  check(S, "no page errors", unexpected.length === 0, unexpected.slice(0, 3).join(" | "));
+  await page.close();
+  server.stop();
+};
+
+const scenarios = { AM: scenarioAM, AL: scenarioAL, AK: scenarioAK, AJ: scenarioAJ, AI: scenarioAI, AH: scenarioAH, AG: scenarioAG, AF: scenarioAF, AE: scenarioAE, AD: scenarioAD, AC: scenarioAC, AB: scenarioAB, AA: scenarioAA, Z: scenarioZ, Y: scenarioY, X: scenarioX, W: scenarioW, V: scenarioV, U: scenarioU, T: scenarioT, S: scenarioS, R: scenarioR, Q: scenarioQ, P: scenarioP, O: scenarioO, N: scenarioN, M: scenarioM, L: scenarioL, K: scenarioK, J: scenarioJ, I: scenarioI, H: scenarioH, G: scenarioG, A: scenarioA, B: scenarioB, C: scenarioC, D: scenarioD, E: scenarioE, F: scenarioF };
 try {
   browser = await chromium.launch();
 } catch (error) {

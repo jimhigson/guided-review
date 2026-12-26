@@ -66,10 +66,14 @@ export type MonacoTextModel = {
     cursorComputer: () => null,
   ) => unknown;
   getLinesContent: () => string[];
+  getPositionAt: (offset: number) => MonacoPosition;
+  /** closes the undo step being made, so the next edit is a step of its own */
+  pushStackElement: () => void;
   dispose: () => void;
 };
 
 export type MonacoCodeEditor = {
+  updateOptions: (options: { readOnly?: boolean }) => void;
   createDecorationsCollection: (
     decorations: MonacoDecoration[],
   ) => MonacoDecorationsCollection;

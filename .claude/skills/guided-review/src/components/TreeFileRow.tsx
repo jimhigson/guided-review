@@ -43,12 +43,17 @@ export type TreeFileRowProps = {
     flows inline with its ticked neighbours to save vertical space - named
     by as much of its path as tells it apart from the rest of the list. One
     that changed since it was read is half read, and a whole row again */
+/** what of the PR's comments a file's row draws */
+const forgeOf = (github: ReturnType<typeof githubStore.get>, path: string): string =>
+  JSON.stringify([github?.viewer, (github?.threads ?? []).filter((thread) => thread.path === path)]);
+
 export const TreeFileRow = ({ file, state, notes, showDir, pillDir, item }: TreeFileRowProps) => {
   const read = state.ticked.has(tickKeyOf(file));
-  const github = useStore(githubStore);
+  // drawn again for this file's own threads only, not every comment's
+  const github = useStore(githubStore, (value) => value, (a, b) => forgeOf(a, file.path) === forgeOf(b, file.path));
   // read, then changed since: half read, so a whole row again - only a file
   // read as it is now shrinks to a pill
-  const changed = useStore(changedSinceRead).has(tickKeyOf(file)) && read;
+  const changed = useStore(changedSinceRead, (keys) => keys.has(tickKeyOf(file))) && read;
   const ticked = read && !changed;
   const label = (
     <>

@@ -2,7 +2,7 @@
    zones and the server poll live outside preact - they push into these, and
    anything rendered from them re-renders */
 
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 
 export type Store<T> = {
   get: () => T;
@@ -30,11 +30,43 @@ export const makeStore = <T,>(initial: T): Store<T> => {
   };
 };
 
-export const useStore = <T,>(store: Store<T>): T => {
+/** a store's value, rendering again when it changes - or, given `select`,
+    the part of it a component draws from, rendering again only when that
+    part changes (by `equal`): a row that reads its own file's notes isn't
+    drawn again for a note on another file */
+export function useStore<T>(store: Store<T>): T;
+export function useStore<T, S>(store: Store<T>, select: (value: T) => S, equal?: (a: S, b: S) => boolean): S;
+export function useStore<T, S>(store: Store<T>, select?: (value: T) => S, equal: (a: S, b: S) => boolean = Object.is): T | S {
   const [, bump] = useState(0);
-  useEffect(() => store.subscribe(() => bump((version) => version + 1)), [store]);
-  return store.get();
-};
+  const pick = useRef(select);
+  pick.current = select;
+  const seen = useRef<S | undefined>(undefined);
+  useEffect(
+    () =>
+      store.subscribe(() => {
+        const choose = pick.current;
+        if (choose === undefined) {
+          bump((version) => version + 1);
+          return;
+        }
+        const next = choose(store.get());
+        if (!equal(seen.current as S, next)) {
+          seen.current = next;
+          bump((version) => version + 1);
+        }
+      }),
+    [store],
+  );
+  if (select === undefined) {
+    return store.get();
+  }
+  const now = select(store.get());
+  seen.current = now;
+  return now;
+}
+
+/** the same, as JSON says - for small slices built afresh each time */
+export const sameJson = (a: unknown, b: unknown): boolean => a === b || JSON.stringify(a) === JSON.stringify(b);
 
 /** bumped whenever the page's file data changes under it - a file changing on
     disk, the base moving, files coming into scope - so whatever was rendered

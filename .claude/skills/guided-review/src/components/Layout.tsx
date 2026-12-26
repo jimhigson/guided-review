@@ -1,6 +1,6 @@
 import { type ComponentChildren } from "preact";
-import { useEffect, useState } from "preact/hooks";
-import { Panel, PanelGroup, PanelResizeHandle } from "react-resizable-panels";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { type ImperativePanelHandle, Panel, PanelGroup, type PanelGroupStorage, PanelResizeHandle } from "react-resizable-panels";
 
 import { type ReadingState } from "../readingState.ts";
 import { Sidebar } from "./Sidebar.tsx";
@@ -39,36 +39,82 @@ export type LayoutProps = {
 /**
  * contents and reading order, divided by a handle the reader can drag.
  *
+ * Always the same tree, whatever the layout: the contents closed, or laid
+ * over the reading on a narrow window, is its panel collapsed to nothing
+ * (and the sidebar hidden, or fixed over the page by the stylesheet), never
+ * a different element at the root. A different root would be a different
+ * tree to preact, and the whole reading pane - every editor, its cursor and
+ * undo, a note being typed, the scroll - would be built again from scratch;
+ * the sidebar unmounted would lose its folds and scroll the same way.
+ *
  * The width persists under `autoSaveId`, per reader rather than per review -
- * how wide you like the contents is not worth re-deciding every time. Panel,
- * PanelGroup and PanelResizeHandle take `className`, not `class`: they are
- * react components reached through preact/compat, and only `className` is
- * applied to the dom.
+ * how wide you like the contents is not worth re-deciding every time - but
+ * only while the contents is docked: closing it isn't a width to keep.
+ * Panel, PanelGroup and PanelResizeHandle take `className`, not `class`:
+ * they are react components reached through preact/compat, and only
+ * `className` is applied to the dom.
  */
 export const Layout = ({ state, overlays, children }: LayoutProps) => {
-  // overlaid, the contents is out of the flow altogether and there is nothing
-  // to divide; closed, there is only one pane
-  if (overlays || !state.showContents) {
-    return (
-      <div class="layout">
-        {state.showContents && <Sidebar state={state} />}
-        {children}
-      </div>
-    );
-  }
+  const docked = !overlays && state.showContents;
+  const contentsPane = useRef<ImperativePanelHandle>(null);
+  const dockedNow = useRef(docked);
+  dockedNow.current = docked;
+  const [storage] = useState<PanelGroupStorage>(() => ({
+    getItem: (name) => {
+      try {
+        return localStorage.getItem(name);
+      } catch {
+        return null;
+      }
+    },
+    setItem: (name, value) => {
+      if (!dockedNow.current) {
+        return;
+      }
+      try {
+        localStorage.setItem(name, value);
+      } catch {
+        /* storage unavailable - the width just won't persist */
+      }
+    },
+  }));
+  useLayoutEffect(() => {
+    const pane = contentsPane.current;
+    if (pane === null) {
+      return;
+    }
+    if (docked && pane.isCollapsed()) {
+      pane.expand();
+    } else if (!docked && !pane.isCollapsed()) {
+      pane.collapse();
+    }
+  }, [docked]);
 
   return (
     <PanelGroup
-      className="layout"
+      className={`layout ${docked ? "is-docked" : "is-undocked"}`}
       direction="horizontal"
       autoSaveId="guidedReviewContents"
+      storage={storage}
       style={panelGroupStyle}
     >
-      <Panel order={1} defaultSize={21} minSize={11} maxSize={45} style={paneStyle}>
-        <Sidebar state={state} />
+      <Panel
+        // the handle preact/compat hands back is the panel's imperative one,
+        // whatever its jsx types say a ref here holds
+        {...({ ref: contentsPane } as Record<string, unknown>)}
+        id="contents-pane"
+        order={1}
+        defaultSize={21}
+        minSize={11}
+        maxSize={45}
+        collapsible
+        collapsedSize={0}
+        style={paneStyle}
+      >
+        <Sidebar state={state} hidden={!state.showContents} />
       </Panel>
-      <PanelResizeHandle className="split" aria-label="Resize the contents" />
-      <Panel order={2} style={paneStyle}>
+      <PanelResizeHandle className={`split ${docked ? "" : "is-hidden"}`} disabled={!docked} aria-label="Resize the contents" />
+      <Panel id="reading-pane" order={2} style={paneStyle}>
         {children}
       </Panel>
     </PanelGroup>

@@ -1425,6 +1425,32 @@ file being read. So:
   `createDiffEditor.tsx`): each zone is kept by what it is of (`note:<line>`,
   `thread:<id>`), drawn again into its own dom with preact, and only taken
   down when it is gone.
+- **Only what changed draws again.** `Row` and `Group` are memoized: a row
+  takes booleans and `state.actions` (one object for the page's life), a
+  chapter compares only its own files' read, folded, open and active state
+  (`sameChapter`). A component reading a store reads its own part of it -
+  `useStore(store, select, equal)` draws again only when the selection
+  changes - so a note on one file, a tick or a poll doesn't draw every row.
+  New props for a row are booleans or stable; a fresh function or object
+  per render undoes the memo.
+- **Nothing preact can't reconcile.** No subtree's root element changes with
+  state: `Layout` is always the same `PanelGroup`, the contents closed or
+  overlaid being its panel collapsed and the sidebar `hidden`, never
+  unmounted. Keys don't change for a row in use. An editor isn't built
+  again for what is an option of it: editability is `setEditable`
+  (`readOnly`), a status change is `restatus`, which builds a new surface
+  over the same models only when the kind (plain, diff, 3-way) changes.
+- **Text from outside lands as edits** (`applyText.ts`): an agent's edit on
+  disk, a rebuild's before side, a merge after a save, Revert and "Use
+  theirs" change only the lines that differ, as one undo step, so the
+  cursor, selection and note boxes elsewhere stay put. Never `setValue`.
+- **The file gone to stays the one read until the reader moves**
+  (`rowNodes.ts`): clicked in the contents or landed on from a url, it is
+  held - the scroll-spy reports nothing, and the row is kept under the
+  header as what is above it settles - until a wheel, a touch, a scrolling
+  key or a drag of the scrollbar. The scroll-spy's observer is made once;
+  the sidebar follows the file being read, but not while the pointer or
+  the focus is in it, and only ever scrolls its own list.
 - **Space after typing is typing.** For a moment after a key typed into a
   field, Space ticks nothing, wherever the focus has gone (`justTyped` in
   `App.tsx`) - a safety net under the rule above, not a reason to break it.

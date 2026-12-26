@@ -14,13 +14,54 @@ const inView = new Set<string>();
 
 let observer: IntersectionObserver | undefined;
 
-/** while a click from the contents is still travelling, that file is the
-    current one - whatever the rows crossing the viewport say on the way */
-let followScrollAfter = 0;
+/** a file gone to - clicked in the contents, landed on from a url - is the
+    current one until the reader moves the page themselves: whatever rows
+    cross the viewport as it scrolls there, or as editors above it load and
+    push it about, it stays the one being read, Space ticks it, and the page
+    keeps it where it was put */
+let held: string | undefined;
 
-export const holdActiveFile = (milliseconds: number): void => {
-  followScrollAfter = performance.now() + milliseconds;
+const navigationKeys = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "]);
+const typingInto = "input, textarea, select, [contenteditable=''], [contenteditable='true'], .monaco-editor";
+
+/** the reader moving the page: what is read is what they move to */
+const letGo = (): void => {
+  if (held === undefined) {
+    return;
+  }
+  held = undefined;
+  report?.();
 };
+for (const event of ["wheel", "touchmove"]) {
+  window.addEventListener(event, letGo, { capture: true, passive: true });
+}
+window.addEventListener(
+  "keydown",
+  (event) => {
+    const target = event.target instanceof Element ? event.target : null;
+    if (navigationKeys.has(event.key) && target?.closest(typingInto) == null && target?.closest("[role='tree']") == null) {
+      letGo();
+    }
+  },
+  { capture: true },
+);
+// a drag of the page's scrollbar: a press outside anything drawn in it
+window.addEventListener(
+  "pointerdown",
+  (event) => {
+    if (event.target === document.documentElement) {
+      letGo();
+    }
+  },
+  { capture: true },
+);
+
+export const holdActiveFile = (id: string): void => {
+  held = id;
+};
+
+/** the file being held as the one read, if one is */
+export const heldFile = (): string | undefined => held;
 
 export const registerRow = (id: string, node: HTMLElement): void => {
   node.dataset.rowId = id;
@@ -57,16 +98,64 @@ export const rowTopOf = (id: string): number | undefined => {
   return node === undefined || !node.isConnected ? undefined : node.getBoundingClientRect().top;
 };
 
+/** how far below the top of the window a row is put: under the header */
+const headerBottom = (): number => document.querySelector("header")?.getBoundingClientRect().bottom ?? 0;
+
+/** scrolls to a row, smoothly - and once there, keeps it there as whatever
+    is above it settles (a diff opening, an editor loading, a chapter
+    drawing), for as long as it is the file held and a little while */
 export const scrollToRow = (id: string): void => {
-  rowNodes.get(id)?.scrollIntoView({ block: "start", behavior: "smooth" });
+  const node = rowNodes.get(id);
+  if (node === undefined) {
+    return;
+  }
+  node.scrollIntoView({ block: "start", behavior: "smooth" });
+  const keep = (): void => {
+    const until = performance.now() + 1_500;
+    const step = (): void => {
+      const now = rowNodes.get(id);
+      if (held !== id || now === undefined || !now.isConnected) {
+        return;
+      }
+      const off = now.getBoundingClientRect().top - headerBottom();
+      if (Math.abs(off) > 2) {
+        window.scrollBy({ top: off, behavior: "instant" });
+      }
+      if (performance.now() < until) {
+        requestAnimationFrame(step);
+      }
+    };
+    requestAnimationFrame(step);
+  };
+  if ("onscrollend" in window) {
+    window.addEventListener("scrollend", keep, { once: true });
+  } else {
+    setTimeout(keep, 600);
+  }
 };
 
+/** says again which file is in the band, as the reader lets go of one held */
+let report: (() => void) | undefined;
+
 /** reports the first file in reading order that is in the top band of the
-    viewport, which is the one being read */
+    viewport, which is the one being read. Made once for the page: rows come
+    and go by registering, and the order is asked for as it is now - so an
+    update to the page never makes it again, and never reports a file the
+    reader hasn't moved to */
 export const watchRows = (
-  readingOrder: string[],
-  report: (id: string) => void,
+  readingOrder: () => string[],
+  onReading: (id: string) => void,
 ): (() => void) => {
+  const say = (): void => {
+    if (held !== undefined) {
+      return;
+    }
+    const first = readingOrder().find((id) => inView.has(id));
+    if (first !== undefined) {
+      onReading(first);
+    }
+  };
+  report = say;
   observer = new IntersectionObserver(
     (entries) => {
       for (const entry of entries) {
@@ -80,10 +169,7 @@ export const watchRows = (
           inView.delete(rowId);
         }
       }
-      const first = readingOrder.find((id) => inView.has(id));
-      if (first !== undefined && performance.now() > followScrollAfter) {
-        report(first);
-      }
+      say();
     },
     // only the top band of the viewport counts as "where you are"
     { rootMargin: "-25% 0px -60% 0px" },
@@ -99,6 +185,7 @@ export const watchRows = (
     inView.clear();
     if (observer === watching) {
       observer = undefined;
+      report = undefined;
     }
   };
 };

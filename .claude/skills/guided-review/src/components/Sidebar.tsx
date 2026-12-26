@@ -9,21 +9,38 @@ import { GuidedOrder } from "./GuidedOrder.tsx";
 import { SelectControl } from "./SelectControl.tsx";
 import { StrayCommentsLink } from "./StrayComments.tsx";
 
-export type SidebarProps = { state: ReadingState };
+export type SidebarProps = {
+  state: ReadingState;
+  /** closed: kept, folds, selection and scroll and all, just not shown */
+  hidden?: boolean;
+};
 
-export const Sidebar = ({ state }: SidebarProps) => {
+export const Sidebar = ({ state, hidden = false }: SidebarProps) => {
   const contentsMode = useStore(contentsModeStore);
 
   // whichever file the main pane is on stays in view here too, so the
-  // contents keeps tracking the reading order without being scrolled to by hand
+  // contents keeps tracking the reading order without being scrolled to by
+  // hand - but not while the reader is in the contents (the pointer over it,
+  // or the focus in it): what they are looking at there stays put. Only the
+  // contents' own list scrolls, never the page
   useEffect(() => {
-    document
-      .querySelector(".sidebar .tree-file.is-active")
-      ?.scrollIntoView({ block: "nearest" });
+    const aside = document.querySelector<HTMLElement>(".sidebar");
+    const nav = aside?.querySelector<HTMLElement>(":scope > nav");
+    const item = nav?.querySelector<HTMLElement>(".tree-file.is-active");
+    if (aside == null || nav == null || item == null || aside.matches(":hover") || aside.contains(document.activeElement)) {
+      return;
+    }
+    const box = nav.getBoundingClientRect();
+    const at = item.getBoundingClientRect();
+    if (at.top < box.top) {
+      nav.scrollTop -= box.top - at.top;
+    } else if (at.bottom > box.bottom) {
+      nav.scrollTop += at.bottom - box.bottom;
+    }
   }, [state.activeId]);
 
   return (
-    <aside class="sidebar" id="contents" aria-label="Contents">
+    <aside class="sidebar" id="contents" aria-label="Contents" hidden={hidden}>
       <div class="sidebar-head">
         <button
           type="button"

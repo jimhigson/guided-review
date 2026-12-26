@@ -27,6 +27,7 @@ import {
   type MonacoTextModel,
   type MonacoViewZone,
 } from "./monacoApi.ts";
+import { applyText } from "./applyText.ts";
 import { languageFor } from "./monacoLoader.ts";
 import { movedRunsOf } from "./movedCode.ts";
 import { notesFor } from "./notes.ts";
@@ -50,6 +51,10 @@ export type DiffEditorControls = {
   dispose: () => void;
   revert: () => void;
   save: () => Promise<void>;
+  /** the file's status changed under it (a rebase: added, then modified) -
+      the same editor, built again over the same models only if it needs a
+      different kind of surface */
+  restatus: (next: string) => void;
 };
 
 /** side by side has to be asked for twice: monaco drops back to the inline view
@@ -70,6 +75,9 @@ type EditorHandle = {
   originalEditor?: MonacoCodeEditor;
   layout: () => void;
   dispose: () => void;
+  /** whether the reader can type into it - an option of the surface, so
+      changing it keeps the editor, its cursor, scroll and note boxes */
+  setEditable: (on: boolean) => void;
   /** how tall the surface's content is, for sizing the host to fit it */
   contentHeight: () => number;
   /** wired once fitToContent exists; returns how to stop watching on dispose */
@@ -123,6 +131,7 @@ const buildDiffEditorHandle = (
     originalEditor: editor.getOriginalEditor(),
     layout: () => editor.layout(),
     dispose: () => editor.dispose(),
+    setEditable: (on) => editor.updateOptions({ readOnly: !on }),
     // either side can be the taller: side by side, each pads itself to line
     // up with the other, but inline the deleted lines live in the modified
     // editor alone
@@ -178,6 +187,7 @@ const buildPlainEditorHandle = (
     modifiedEditor,
     layout: () => modifiedEditor.layout(),
     dispose: () => modifiedEditor.dispose(),
+    setEditable: (on) => modifiedEditor.updateOptions({ readOnly: !on }),
     contentHeight: () => modifiedEditor.getContentHeight(),
     startSizing: (fitToContent) => {
       const sizing = modifiedEditor.onDidContentSizeChange(fitToContent);
@@ -287,6 +297,7 @@ const buildThreeWayHandle = (
         editor.layout();
       }
     },
+    setEditable: (on) => resolutionEditor.updateOptions({ readOnly: !on }),
     dispose: () => {
       clearTimeout(realignTimer);
       edits.dispose();
@@ -409,9 +420,12 @@ export const createDiffEditor = (
     return model;
   };
 
+  // a rebase can turn an added file into a modified one, or back: what kind
+  // of surface it needs is asked again, and only a change of kind builds one
+  let status = fileStatus;
   const kindFor = (view: DiffView): EditorKind =>
     view === "threeWay" && side.incoming !== undefined ? "threeWay"
-    : fileStatus === "A" ? "plain"
+    : status === "A" ? "plain"
     : "diff";
 
   const buildHandle = (kind: EditorKind): EditorHandle => {
@@ -462,19 +476,18 @@ export const createDiffEditor = (
 
   /** text the editor didn't type taken in as an edit, not setValue: the
       cursor and the undo stack stay, and the diff's view zones don't throw */
-  const takeIn = (text: string): void => {
-    if (text !== modified.getValue()) {
-      modified.pushEditOperations(null, [{ range: modified.getFullModelRange(), text }], () => null);
-    }
-  };
+  const takeIn = (text: string): void => applyText(modified, text);
 
+  /** the file as it is now where it saves - an agent's edit, say - taken in
+      as the edits that make it so (applyText.ts): the reader's cursor and
+      selection stay, and it can be undone */
   const applyFromDisk = (file: FileFromDisk): void => {
     base = file.after;
-    modified.setValue(file.after);
-    // setValue fires onDidChangeContent same as a real edit would, arming the
-    // autosave timer and marking "unsaved" below - this content came from
-    // disk already, so both need clearing rather than a pointless write-back
-    // racing whatever edit lands in the next 500ms
+    applyText(modified, file.after);
+    // an edit taken in fires onDidChangeContent same as a typed one would,
+    // arming the autosave timer and marking "unsaved" below - this content
+    // came from disk already, so both need clearing rather than a pointless
+    // write-back racing whatever edit lands in the next 500ms
     clearTimeout(saveTimer);
     ({ sha } = file);
     dirty = false;
@@ -492,16 +505,21 @@ export const createDiffEditor = (
       next poll puts any held content back over it, as the rebuild reset
       what was held */
   const applyBefore = (before: string, counts: [number, number], after?: string, rebuiltSha?: string): void => {
-    otherModels.get("original")?.setValue(before);
+    // only what changed of each side, and nothing where nothing did: an
+    // editor the rebuild didn't change is left exactly as it was
+    const original = otherModels.get("original");
+    if (original !== undefined) {
+      applyText(original, before);
+    }
     if (
       after !== undefined &&
       after !== modified.getValue() &&
       (target === undefined || (target.kind === "held" && !dirty && rebuiltSha !== undefined))
     ) {
       base = after;
-      modified.setValue(after);
+      applyText(modified, after);
       if (target !== undefined) {
-        // setValue arms the autosave like an edit would: this is no edit
+        // taking it in arms the autosave like an edit would: this is no edit
         clearTimeout(saveTimer);
         dirty = false;
         setDirty(false);
@@ -1076,8 +1094,8 @@ export const createDiffEditor = (
         if (committed !== undefined && target?.kind !== "disk" && !dirty) {
           base = committed.after;
           if (modified.getValue() !== committed.after) {
-            modified.setValue(committed.after);
-            // setValue arms the autosave like an edit would: this is no edit
+            applyText(modified, committed.after);
+            // taking it in arms the autosave like an edit would: this is no edit
             clearTimeout(saveTimer);
             setStatus({ kind: "", text: "" });
           }
@@ -1092,11 +1110,11 @@ export const createDiffEditor = (
           clearTimeout(saveTimer);
           saveTimer = setTimeout(writeToDisk, 500);
         }
-        // read-only and editable are different surfaces: built again over the
-        // same models, notes and all
+        // read-only or editable is an option of the same surface: the editor,
+        // its cursor, scroll and any note being written stay as they are
         if ((target !== undefined) !== editable) {
           editable = target !== undefined;
-          rebuildSurface();
+          handle.setEditable(editable);
         }
         redrawSinceTicked();
       },
@@ -1130,6 +1148,14 @@ export const createDiffEditor = (
   }
 
   return {
+    restatus(next) {
+      status = next;
+      const nextKind = kindFor(diffViewStore.get());
+      if (nextKind !== kind) {
+        kind = nextKind;
+        rebuildSurface();
+      }
+    },
     dispose() {
       disposed = true;
       // the row going with an edit not saved yet: sent now, and kept until it
@@ -1164,7 +1190,7 @@ export const createDiffEditor = (
       // as an edit, not setValue: a reset under the diff's own view zones,
       // which still point at the lines being taken away, throws inside monaco
       // ("Illegal value for lineNumber") - and an edit can be undone
-      modified.pushEditOperations(null, [{ range: modified.getFullModelRange(), text: side.after }], () => null);
+      applyText(modified, side.after);
       setStatus({ kind: "state-dirty", text: "reverted" });
     },
     save: async () => {

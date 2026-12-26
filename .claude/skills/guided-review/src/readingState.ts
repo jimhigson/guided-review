@@ -22,4 +22,17 @@ export type ReadingState = {
   openDiff: (id: string, on: boolean) => void;
   setAllDiffs: (on: boolean) => void;
   clearTicks: () => void;
+  /** the same functions, in one object that is the same every render - what
+      memoized rows are handed, so a render of the page doesn't draw them all */
+  actions: ReadingActions;
+};
+
+export type ReadingActions = {
+  tickFile: (file: ReviewFile, on: boolean) => void;
+  tickGroup: (groupIndex: number, on: boolean) => void;
+  goTo: (file: ReviewFile | undefined) => void;
+  goToNext: (file: ReviewFile) => void;
+  collapseFile: (id: string, on: boolean) => void;
+  openGroup: (groupIndex: number, on: boolean) => void;
+  openDiff: (id: string, on: boolean) => void;
 };

@@ -148,7 +148,12 @@ export const MonacoDiff = ({
       controls.current?.dispose();
       controls.current = undefined;
     };
-  }, [path, fileKey, commit, fileStatus, setCounts, embedded]);
+    // the status is told to the editor below rather than rebuilding it: a
+    // file whose status changes keeps its editor, cursor, undo and all
+  }, [path, fileKey, commit, setCounts, embedded]);
+  useEffect(() => {
+    controls.current?.restatus(fileStatus);
+  }, [fileStatus]);
 
   if (!embedded) {
     return (

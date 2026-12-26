@@ -16,7 +16,7 @@ import {
   tickKeyOf,
   tickKeysOf,
 } from "../payload.ts";
-import { type ReadingState } from "../readingState.ts";
+import { type ReadingActions, type ReadingState } from "../readingState.ts";
 import { type ReviewFile, uncommittedRef } from "../ReviewPayload.ts";
 import { keepPlace, placeToRestore, scrollBackTo } from "../readingPlace.ts";
 import { holdActiveFile, scrollToRow, watchRows } from "../rowNodes.ts";
@@ -142,7 +142,9 @@ export const App = ({ initialTicks }: AppProps) => {
   // the place kept is scrolled back to once the rows are drawn
   useEffect(() => {
     if (place !== undefined) {
-      holdActiveFile(1_500);
+      if (place.activeId !== undefined) {
+        holdActiveFile(place.activeId);
+      }
       scrollBackTo(place);
     }
   }, []);
@@ -324,20 +326,21 @@ export const App = ({ initialTicks }: AppProps) => {
     if (scrollTo === undefined) {
       return;
     }
-    holdActiveFile(1_000);
+    holdActiveFile(scrollTo);
     scrollToRow(scrollTo);
     setScrollTo(undefined);
   }, [scrollTo]);
 
-  /* which file the reader is on, so the contents tracks the main pane - and
-     again for rows that came into scope since */
+  /* which file the reader is on, so the contents tracks the main pane. Made
+     once: rows coming into scope register themselves, and the order is read
+     as it is when asked - an update never makes it again */
   useEffect(
     () =>
       watchRows(
-        files.map((file) => file.id),
+        () => files.map((file) => file.id),
         setActiveId,
       ),
-    [payloadVersion],
+    [],
   );
 
   // keeps the url pointed at whatever file is active, whether that came from
@@ -348,6 +351,24 @@ export const App = ({ initialTicks }: AppProps) => {
       recordFileInUrl(active.path);
     }
   }, [activeId]);
+
+  const collapseFile = (id: string, on: boolean): void => setCollapsed((previous) => withMembership(previous, id, on));
+  const openGroup = (index: number, on: boolean): void =>
+    setClosedGroups((previous) => withMembership(previous, groupKeyAt(index), !on));
+  const openDiff = (id: string, on: boolean): void => setOpenDiffs((previous) => withMembership(previous, id, on));
+  // the same object for the page's life, each calling this render's own: a
+  // memoized row handed it isn't drawn again just because the page was
+  const latest = useRef({ tickFile, tickGroup, goTo, goToNext, collapseFile, openGroup, openDiff });
+  latest.current = { tickFile, tickGroup, goTo, goToNext, collapseFile, openGroup, openDiff };
+  const [actions] = useState<ReadingActions>(() => ({
+    tickFile: (file, on) => latest.current.tickFile(file, on),
+    tickGroup: (index, on) => latest.current.tickGroup(index, on),
+    goTo: (file) => latest.current.goTo(file),
+    goToNext: (file) => latest.current.goToNext(file),
+    collapseFile: (id, on) => latest.current.collapseFile(id, on),
+    openGroup: (index, on) => latest.current.openGroup(index, on),
+    openDiff: (id, on) => latest.current.openDiff(id, on),
+  }));
 
   const state: ReadingState = {
     ticked,
@@ -360,9 +381,10 @@ export const App = ({ initialTicks }: AppProps) => {
     tickGroup,
     goTo,
     goToNext,
-    collapseFile: (id, on) => setCollapsed((previous) => withMembership(previous, id, on)),
-    openGroup: (index, on) => setClosedGroups((previous) => withMembership(previous, groupKeyAt(index), !on)),
-    openDiff: (id, on) => setOpenDiffs((previous) => withMembership(previous, id, on)),
+    collapseFile,
+    openGroup,
+    openDiff,
+    actions,
     // one control for the whole page: everything open to read, or everything
     // folded back to the bare reading order
     setAllDiffs(on) {

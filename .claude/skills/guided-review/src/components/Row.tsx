@@ -1,3 +1,4 @@
+import { memo } from "preact/compat";
 import { useEffect, useRef, useState } from "preact/hooks";
 
 import { ImagePanel } from "../imageDiff/ImageDiff.tsx";
@@ -24,7 +25,7 @@ import {
 } from "../payload.ts";
 import { type ImageRow, type ReviewFile } from "../ReviewPayload.ts";
 import { registerRow, unregisterRow } from "../rowNodes.ts";
-import { payloadVersionStore, useStore } from "../stores.ts";
+import { payloadVersionStore, sameJson, useStore } from "../stores.ts";
 import { threadsOfFile } from "../commentCounts.ts";
 import { AlsoEditedIn } from "./AlsoEditedIn.tsx";
 import { CommentBubbles } from "./CommentBubble.tsx";
@@ -48,50 +49,76 @@ const imageByteStat = (imageRow: ImageRow): string => {
     : `${formatBytes(from.bytes)} → ${formatBytes(to.bytes)}`;
 };
 
+/** what a row does to the reading state - the same object every render, so
+    a row is drawn again only when what it shows changes */
+export type RowActions = {
+  tickFile: (file: ReviewFile, on: boolean) => void;
+  goToNext: (file: ReviewFile) => void;
+  collapseFile: (id: string, on: boolean) => void;
+  openDiff: (id: string, on: boolean) => void;
+};
+
 export type RowProps = {
   file: ReviewFile;
   ticked: boolean;
   collapsed: boolean;
   diffOpen: boolean;
   active: boolean;
-  onTick: (on: boolean) => void;
-  onCollapse: (on: boolean) => void;
-  onDiff: (on: boolean) => void;
+  actions: RowActions;
 };
 
-export const Row = ({
-  file,
-  ticked,
-  collapsed,
-  diffOpen,
-  active,
-  onTick,
-  onCollapse,
-  onDiff,
-}: RowProps) => {
+const noNotes: never[] = [];
+
+/** what of the page's file data a row draws: when a poll or a rebuild
+    changes the data, only the rows whose part of it changed draw again */
+const rowDataOf = (file: ReviewFile): string => {
+  const key = fileKey(file);
+  return JSON.stringify([stats[key], movedLinesOf(key), links[key], renamedFrom?.[key], payload.mechanical?.[key], conflict?.files[file.path]]);
+};
+
+/** the part of the PR's comments a row draws: its own file's threads */
+const githubPartOf = (path: string) => (github: ReturnType<typeof githubStore.get>) =>
+  JSON.stringify([github?.viewer, (github?.threads ?? []).filter((thread) => thread.path === path)]);
+
+/** one file of the reading order. Memoized: drawn again only for a change
+    to its own props - its tick, fold, open diff, being the active one - or
+    its own part of a store, never because a neighbour changed */
+export const Row = memo(function Row({ file, ticked, collapsed, diffOpen, active, actions }: RowProps) {
+  const onTick = (on: boolean): void => {
+    actions.tickFile(file, on);
+    if (on) {
+      actions.goToNext(file);
+    }
+  };
+  const onCollapse = (on: boolean): void => actions.collapseFile(file.id, on);
+  const onDiff = (on: boolean): void => actions.openDiff(file.id, on);
   const [counts, setCounts] = useState<[number, number]>(
     stats[fileKey(file)] ?? [0, 0],
   );
   const [copied, setCopied] = useState(false);
   // the file changing under the page - on disk, or its base moving - re-reads
-  // the row's counts, whether or not its diff is open
-  const payloadVersion = useStore(payloadVersionStore);
+  // the row's counts, whether or not its diff is open. Only this row's part
+  // of the data: a save's own counts aren't put back by a poll that changed
+  // something else
+  const rowData = useStore(payloadVersionStore, () => rowDataOf(file));
+  const firstData = useRef(rowData);
   useEffect(() => {
-    if (payloadVersion > 0) {
+    if (rowData !== firstData.current) {
       setCounts(stats[fileKey(file)] ?? [0, 0]);
     }
-  }, [payloadVersion]);
+  }, [rowData]);
   // opening a diff mounts its editor; closing only hides it, so an unsaved edit
   // survives the file being ticked away and reopened
   const [mounted, setMounted] = useState(false);
-  const notes = useStore(notesStore)[file.path] ?? [];
-  const github = useStore(githubStore);
+  const notes = useStore(notesStore, (all) => all[file.path] ?? noNotes, sameJson);
+  // the store's whole value, drawn again only when this file's part changes
+  const github = useStore(githubStore, (value) => value, (a, b) => githubPartOf(file.path)(a) === githubPartOf(file.path)(b));
   const prThreads = (github?.threads ?? []).filter((thread) => thread.path === file.path);
   // the diff can hold a thread on a line of the changed side; one about a line
   // the change removed, or left behind by a push, has nowhere to go there
   const strandedThreads = threadsOffLine(prThreads, file.path);
   const imageRow = images[fileKey(file)];
-  const imageStats = useStore(imageStatsStore)[file.path];
+  const imageStats = useStore(imageStatsStore, (all) => all[file.path]);
   const editor = editors[useStore(editorStore)];
   const nodeRef = useRef<HTMLDivElement>(null);
 
@@ -129,7 +156,7 @@ export const Row = ({
     .join(", ");
   const href = links[fileKey(file)];
   const oldPath = renamedFrom?.[fileKey(file)];
-  const changedSince = useStore(changedSinceRead).has(tickKeyOf(file)) && ticked;
+  const changedSince = useStore(changedSinceRead, (changed) => changed.has(tickKeyOf(file))) && ticked;
   const mechanical = payload.mechanical?.[fileKey(file)];
 
   return (
@@ -330,4 +357,4 @@ export const Row = ({
       </div>
     </div>
   );
-};
+});

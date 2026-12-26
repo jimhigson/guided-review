@@ -381,6 +381,10 @@ button.control.segment {
   padding-left: 0.9rem;
 }
 
+/* closed: still there, folds and scroll and all, just not shown */
+.sidebar[hidden] { display: none; }
+.split.is-hidden { display: none; }
+
 .sidebar > nav {
   flex: 1 1 auto;
   min-height: 0;
