@@ -170,7 +170,7 @@ const takeStackIn = async (): Promise<void> => {
       ...left.map((review) => `${labelOf(review)} left the stack${review === activeReview ? " - it stays here until you pick another PR" : ""}`),
     ];
     if (news.length > 0) {
-      toast(news.join("; "));
+      console.info(news.join("; "));
     }
   } finally {
     takingStack = false;

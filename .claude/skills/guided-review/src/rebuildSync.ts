@@ -61,7 +61,7 @@ export const followBuild = async (build: ServerBuild | undefined): Promise<void>
   }
   if (build.failure !== undefined && build.failure !== "" && build.failure !== toldFailure) {
     toldFailure = build.failure;
-    toast(`couldn't rebuild the review — this is still the old build: ${build.failure}`, "warn");
+    toast(`couldn't take in the branch's latest commit: ${build.failure}`, "warn");
     return;
   }
   if (build.baseSha === activeReview.baseSha && build.headSha === activeReview.headSha) {

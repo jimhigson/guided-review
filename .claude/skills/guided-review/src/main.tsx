@@ -14,6 +14,7 @@ import { followUnpushed } from "./pushState.ts";
 import { followRebuildProgress } from "./rebuildProgress.ts";
 import { type CheckoutNow, followCheckout } from "./checkoutSync.ts";
 import { startLive, watchReviews } from "./live.ts";
+import { readerBusy } from "./readerBusy.ts";
 import "./selfUpdate.ts";
 import { type HeldEdits, type PushState, type RebuildProgress, type ReviewStop, type ShellReview } from "./ReviewPayload.ts";
 import { imageStatsStore, startImageStatsSweep } from "./imageDiff/imageStats.ts";
@@ -146,7 +147,6 @@ const pollState = async (): Promise<void> => {
     return;
   }
   if (missedPolls >= 3) {
-    toast("The review server is back - saving what was waiting.", "done");
     // what couldn't be saved while it was away goes now
     void saveNotes();
     for (const editor of liveEditors.values()) {
@@ -171,9 +171,6 @@ const pollState = async (): Promise<void> => {
   }
 
   if (JSON.stringify(state.notes) !== JSON.stringify(notesStore.get())) {
-    for (const { path, line, message } of agentSaid(state)) {
-      toast(`${message.asking === true ? "asked" : "agent"} on ${path}:${line} — ${message.text}`);
-    }
     notesStore.set(state.notes);
     for (const editor of liveEditors.values()) {
       editor.refreshNotes();
@@ -196,11 +193,15 @@ const pollState = async (): Promise<void> => {
 
   await reconcileFiles(state.files);
   followRebuildProgress(state.rebuild);
-  await followBuild(state.build);
-  await followScope(state.scope);
-  await followStops(state.stops);
-  await followHolds(state.holds, state.stale);
-  followCheckout(state.checkout, state.stack);
+  // what moves the page waits while the reader is using it: the next poll
+  // takes it in once they pause
+  if (!readerBusy()) {
+    await followBuild(state.build);
+    await followScope(state.scope);
+    await followStops(state.stops);
+    await followHolds(state.holds, state.stale);
+    followCheckout(state.checkout, state.stack);
+  }
   followUnpushed(state.unpushed, state.pushes);
   // with the rows now as the disk has them, every ticked file is checked
   // against what it was ticked of - it may have changed while no page was

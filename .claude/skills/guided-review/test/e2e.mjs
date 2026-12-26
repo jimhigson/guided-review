@@ -516,7 +516,7 @@ const scenarioC = async () => {
   const server = await serve(repo, html);
   const { page } = await open(server.port);
   sh("git branch -m main gone && printf 'more\\n' > b.txt && git add b.txt && git commit -qm more", repo);
-  const warned = await until(async () => (await toasts(page)).some((t) => t.includes("couldn't rebuild")), 30_000);
+  const warned = await until(async () => (await toasts(page)).some((t) => t.includes("couldn't take in the branch")), 30_000);
   check(S, "a failed rebuild is reported in the page", warned === true, (await toasts(page)).join(" | "));
   await sleep(6000);
   const attempts = (server.log().match(/rebuilding the review$/gm) ?? []).length;

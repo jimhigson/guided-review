@@ -66,7 +66,6 @@ export const reconcileFiles = async (onDisk: Record<string, string>): Promise<vo
         continue;
       } else {
         editor.applyFromDisk(fresh);
-        toastFileUpdated(path);
       }
       // only now, with the row up to date: is this still the diff that was
       // read? The first sync of a page with uncommitted work is no change at

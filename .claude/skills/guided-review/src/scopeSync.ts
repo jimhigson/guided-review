@@ -126,14 +126,6 @@ export const followScope = async (scope: ScopeFile[] | null | undefined): Promis
     liveSignature = nextSignature;
     bumpPayloadVersion();
 
-    const arrived = live.filter((file) => !before.has(file.path));
-    if (arrived.length > 0) {
-      toast(
-        arrived.length === 1 ?
-          `${arrived[0]?.path ?? ""} came into scope — it's in the last chapter until the reading order places it`
-        : `${arrived.length} files came into scope — they're in the last chapter until the reading order places them`,
-      );
-    }
   } finally {
     inFlight = false;
   }
