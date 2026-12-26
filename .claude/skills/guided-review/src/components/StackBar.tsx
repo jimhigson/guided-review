@@ -1,3 +1,4 @@
+import { ReadPie, readCounts } from "./ReadPie.tsx";
 import { useEffect, useRef } from "preact/hooks";
 
 import { prTip } from "../barTips.ts";
@@ -181,9 +182,16 @@ export const StackBar = ({ state }: StackBarProps) => {
       // the checkbox alone is much shorter than the pill around it - wrapped
       // in a label stretched to its full height, a click anywhere in that
       // column reaches the checkbox, not just its own small square
-      <label class="stack-tick-hit">
-        <TickBox small state={read} label={`Tick every file in ${prName(review)}`} onTick={onToggle} />
-      </label>
+      <>
+        <label class="stack-tick-hit">
+          <TickBox small state={read} label={`Tick every file in ${prName(review)}`} onTick={onToggle} />
+        </label>
+        <ReadPie
+          {...(isActiveReview ?
+            readCounts(files.map(tickKeyOf), state.ticked, changed)
+          : { read: (sibling?.ticked ?? 0) - (sibling?.changed ?? 0), half: sibling?.changed ?? 0, total: sibling?.total ?? 0 })}
+        />
+      </>
     );
   };
 

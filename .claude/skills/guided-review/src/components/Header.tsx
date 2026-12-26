@@ -10,6 +10,7 @@ import { activeReview, files, meta, server, shell, tickKeyOf, total } from "../p
 import { pushesStore, pushLabel, pushTip, unpushedStore } from "../pushState.ts";
 import { type ReadingState } from "../readingState.ts";
 import { useStore } from "../stores.ts";
+import { changedSinceRead } from "../ticks.ts";
 import { setTheme, themeStore } from "../theme.ts";
 import { CommitBar } from "./CommitBar.tsx";
 import { HeldBar } from "./HeldBar.tsx";
@@ -69,12 +70,15 @@ export const Header = ({ state }: HeaderProps) => {
     setTimeout(() => setHandoffLabel("Send notes to agent"), 4_000);
   };
 
-  const done = files.filter((file) => state.ticked.has(tickKeyOf(file))).length;
+  const changedKeys = useStore(changedSinceRead);
+  const ticked = files.filter((file) => state.ticked.has(tickKeyOf(file)));
+  const half = ticked.filter((file) => changedKeys.has(tickKeyOf(file))).length;
+  const done = ticked.length - half;
 
   return (
     <header class="top" ref={headerRef}>
       <StackBar state={state} />
-      <CommitBar />
+      <CommitBar ticked={state.ticked} />
       <HeldBar />
       <div class="top-inner">
         <p class="top-title">{meta.headerTitle ?? meta.title}</p>
@@ -92,9 +96,10 @@ export const Header = ({ state }: HeaderProps) => {
             offline — notes queue locally
           </span>
         )}
-        <div class="meter">
+        <div class="meter" title={`${done} read${half > 0 ? `, ${half} changed since read` : ""}, of ${total}`}>
           <div class="track">
             <div class="fill" style={`width: ${total === 0 ? 0 : (done / total) * 100}%`} />
+            {half > 0 && <div class="fill fill-half" style={`width: ${(half / total) * 100}%`} />}
           </div>
           <span class="count">
             {done}/{total}

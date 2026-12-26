@@ -672,6 +672,25 @@ Write one json file — the whole of your output:
 }
 ```
 
+### A file new to the PR goes in its chapter
+
+Whenever a file is added to a PR after the reading order was written, place
+it in the groups json at once. That covers a new file committed or left in
+the working tree, a file newly changed, a rename, and the server printing
+`new in scope: <path> - not in the reading order`.
+
+- **Put it in the chapter it belongs to**, at the point in that chapter
+  where it reads best, with a note like every other item.
+- **If no chapter fits, create one** with a title and a blurb, at the point
+  in the reading order where it belongs. Don't just add it at the end.
+- **Never leave it in "Changed since this review was written".** That
+  chapter is only a holding place until you place the file.
+- **A file left out on purpose** (a lockfile, generated code) goes in
+  `leftOut`, not in a chapter.
+
+Saving the groups json is enough: the server follows it, and open pages
+move the row to where you put it, with no build needed.
+
 ### Author a PR commit by commit
 
 A PR is a chain of commits the way a stack is a chain of PRs, and the commits
@@ -849,8 +868,9 @@ others degrade safely to read-only-with-notes.
   newly changed, or renamed) gets a row in a last chapter, "Changed since
   this review was written", with a live diff. The server prints `new in
   scope: <path> - not in the reading order` for each one. When you see that,
-  place the file in the groups json with a note: open pages move its row
-  there from the last chapter, no rebuild needed. Files that were
+  place the file in its chapter, or a new one if none fits (see "A file new
+  to the PR goes in its chapter" in section 7): open pages move its row
+  there from the last chapter, no build needed. Files that were
   in scope at build time but left out of the reading order (lockfiles,
   generated code) are recorded as `leftOut` and never offered. A listed file
   the change no longer covers (reverted, deleted after being added, renamed

@@ -2493,6 +2493,14 @@ const scenarioW = async () => {
   const authFiles = filesOf("main", "auth").map(([, path]) => path);
   const saved = await until(async () => (await ticksOf("auth")).length === authFiles.length);
   check(S, "(auth's files ticked from its pill)", saved === true, JSON.stringify(await ticksOf("auth")));
+  const pieSaid = (name) => step(name).locator(".read-pie").getAttribute("aria-label", { timeout: 500 }).catch(() => null);
+  const authDone = await until(async () => ((await step("auth").locator(".read-pie").count()) === 0 ? true : undefined), 8_000);
+  check(S, "a PR read through has no pie in its pill", authDone === true, await pieSaid("auth"));
+  const apiPie = await until(async () => {
+    const said = await pieSaid("api");
+    return /^0 of \d+ read$/.test(said ?? "") ? said : undefined;
+  }, 8_000);
+  check(S, "...and one not read yet has one, none of it read", apiPie !== undefined, await pieSaid("api"));
   await page.route(
     (url) => url.pathname === "/state" && url.searchParams.get("review") === idOf.auth,
     async (route) => {
@@ -3680,7 +3688,8 @@ const scenarioAF = async () => {
   const { page, errors } = await open(server.port);
 
   // the PR's comments slow to come: the page doesn't wait for them, and
-  // says they're on their way
+  // says they're on their way. Only the comments are slow - the state the
+  // first paint waits for comes as quickly as ever, without them
   const slow = await browser.newPage({ viewport: { width: 1400, height: 900 } });
   // the socket's first state without them, and the socket dropped a while
   // later: they come as it connects again
@@ -3701,13 +3710,6 @@ const scenarioAF = async () => {
     });
     setTimeout(() => ws.close(), 3_000);
   });
-  await slow.route(
-    (url) => url.pathname === "/state",
-    async (route) => {
-      await sleep(3_000);
-      await route.continue().catch(() => undefined);
-    },
-  );
   await slow.goto(`http://127.0.0.1:${server.port}/`);
   const early = await until(async () => (await slow.locator(".row").count()) > 0, 2_000);
   await sleep(400);
@@ -4659,6 +4661,87 @@ const scenarioAM = async () => {
   server.stop();
 };
 
+/* ---- AP: the first paint is right, and half reads are the server's -------
+   The page draws once the server has said what is in scope now and which
+   reads changed since: never the build's files first, then fewer. Whether a
+   read file changed since is the server's call alone, and the progress bar
+   shows those files apart, in the half-read colour. */
+const scenarioAP = async () => {
+  const S = "AP";
+  const repo = fresh("repo-ap");
+  gitInit(repo);
+  write(repo, { "a.ts": "one\n", "b.ts": "two\n" });
+  sh("git add -A && git commit -qm base && git checkout -qb feature", repo);
+  write(repo, { "a.ts": "one changed\n", "b.ts": "two changed\n" });
+  sh("git commit -qam change", repo);
+  const id = `ap-${Date.now()}`;
+  const { html } = build(
+    repo,
+    "ap",
+    { meta: { title: "AP" }, groups: [{ title: "All", items: [{ path: "a.ts", status: "M" }, { path: "b.ts", status: "M" }] }] },
+    `--mode pr --base main --head HEAD --id ${id}`,
+  );
+  // after the build, b.ts goes back to what main has: it's no longer in the PR
+  write(repo, { "b.ts": "two\n" });
+  sh("git commit -qam 'b back'", repo);
+  const server = await serve(repo, html);
+  const page = await browser.newPage({ viewport: { width: 1400, height: 900 } });
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await page.addInitScript(() => {
+    window.__mostRows = 0;
+    new MutationObserver(() => {
+      window.__mostRows = Math.max(window.__mostRows, document.querySelectorAll(".row").length);
+    }).observe(document, { childList: true, subtree: true });
+  });
+  await page.goto(`http://127.0.0.1:${server.port}/`);
+  await page.waitForSelector(".row", { state: "attached" });
+  await sleep(4_000);
+  const most = await page.evaluate(() => window.__mostRows);
+  const rows = await page.locator(".row").evaluateAll((nodes) => nodes.map((node) => node.dataset.path));
+  check(S, "the first paint has only the files in the PR now, never the build's first", most === 1 && JSON.stringify(rows) === '["a.ts"]', `${most} at most, now ${JSON.stringify(rows)}`);
+
+  // read a.ts, then an agent changes it on disk: half, by the server's word
+  await page.locator('.row[data-path="a.ts"] .row-head input.tick').check();
+  await sleep(1_500);
+  const meter = async () => ({
+    count: (await page.locator(".meter .count").innerText()).trim(),
+    half: await page.locator(".meter .fill-half").count(),
+  });
+  const read = await meter();
+  check(S, "a read file counts as read in the progress bar", read.count === "1/1" && read.half === 0, JSON.stringify(read));
+  write(repo, { "a.ts": "one changed again\n" });
+  const halfNow = await until(async () => ((await meter()).half === 1 ? true : undefined), 15_000);
+  const after = await meter();
+  check(S, "a read file changed since shows in the progress bar in the half-read colour, not as read", halfNow === true && after.count === "0/1", JSON.stringify(after));
+  check(S, "...and its row says it changed since read", (await page.locator('.row[data-path="a.ts"] input.tick.is-half').count()) === 1);
+
+  // read again, and the page loaded afresh: read, not half
+  await page.locator('.row[data-path="a.ts"]').getByRole("button", { name: /Mark read/ }).click().catch(() => undefined);
+  await sleep(2_500);
+  await page.reload();
+  await page.waitForSelector(".row", { state: "attached" });
+  await sleep(3_000);
+  const reloaded = await meter();
+  check(S, "a file read again is read after a reload, not half", reloaded.count === "1/1" && reloaded.half === 0 && (await page.locator('.row[data-path="a.ts"] input.tick.is-half').count()) === 0, JSON.stringify(reloaded));
+
+  // each commit's pill: a pie of how much of it is read, until all of it is
+  const commitPill = (subject) => page.locator(".commit-pill", { has: page.locator(".commit-subject", { hasText: new RegExp(`^${subject}$`) }) });
+  const pieSays = (subject) => commitPill(subject).locator(".read-pie").getAttribute("aria-label", { timeout: 500 }).catch(() => null);
+  check(S, "a commit with nothing read has a pie in its pill, none of it read", (await pieSays("change")) === "0 of 2 read", await pieSays("change"));
+  await commitPill("change").locator(".commit-step").click();
+  await page.waitForSelector('.row[data-path="b.ts"]', { state: "attached" });
+  await page.locator('.row[data-path="a.ts"] .row-head input.tick').check();
+  const partly = await until(async () => ((await pieSays("change")) === "1 of 2 read" ? true : undefined), 5_000);
+  check(S, "...a commit partly read, that much of it", partly === true, await pieSays("change"));
+  await page.locator('.row[data-path="b.ts"] .row-head input.tick').check();
+  const gone = await until(async () => ((await commitPill("change").locator(".read-pie").count()) === 0 ? true : undefined), 5_000);
+  check(S, "...and a commit read through, none", gone === true, await pieSays("change"));
+  check(S, "no page errors", errors.length === 0, errors.slice(0, 3).join(" | "));
+  await page.close();
+  server.stop();
+};
+
 /* ---- AN: one socket, and nothing said of a branch moving ------------------
    The page has one connection to the server, a websocket, and is sent the
    server's state over it - and then only its diffs. A branch moving under
@@ -5172,7 +5255,7 @@ const scenarioBD = async () => {
   server.stop();
 };
 
-const scenarios = { BD: scenarioBD, BC: scenarioBC, BB: scenarioBB, BA: scenarioBA, AO: scenarioAO, AN: scenarioAN, AM: scenarioAM, AL: scenarioAL, AK: scenarioAK, AJ: scenarioAJ, AI: scenarioAI, AH: scenarioAH, AG: scenarioAG, AF: scenarioAF, AE: scenarioAE, AD: scenarioAD, AC: scenarioAC, AB: scenarioAB, AA: scenarioAA, Z: scenarioZ, Y: scenarioY, X: scenarioX, W: scenarioW, V: scenarioV, U: scenarioU, T: scenarioT, S: scenarioS, R: scenarioR, Q: scenarioQ, P: scenarioP, O: scenarioO, N: scenarioN, M: scenarioM, L: scenarioL, K: scenarioK, J: scenarioJ, I: scenarioI, H: scenarioH, G: scenarioG, A: scenarioA, B: scenarioB, C: scenarioC, D: scenarioD, E: scenarioE, F: scenarioF };
+const scenarios = { AP: scenarioAP, BD: scenarioBD, BC: scenarioBC, BB: scenarioBB, BA: scenarioBA, AO: scenarioAO, AN: scenarioAN, AM: scenarioAM, AL: scenarioAL, AK: scenarioAK, AJ: scenarioAJ, AI: scenarioAI, AH: scenarioAH, AG: scenarioAG, AF: scenarioAF, AE: scenarioAE, AD: scenarioAD, AC: scenarioAC, AB: scenarioAB, AA: scenarioAA, Z: scenarioZ, Y: scenarioY, X: scenarioX, W: scenarioW, V: scenarioV, U: scenarioU, T: scenarioT, S: scenarioS, R: scenarioR, Q: scenarioQ, P: scenarioP, O: scenarioO, N: scenarioN, M: scenarioM, L: scenarioL, K: scenarioK, J: scenarioJ, I: scenarioI, H: scenarioH, G: scenarioG, A: scenarioA, B: scenarioB, C: scenarioC, D: scenarioD, E: scenarioE, F: scenarioF };
 try {
   browser = await chromium.launch();
 } catch (error) {
