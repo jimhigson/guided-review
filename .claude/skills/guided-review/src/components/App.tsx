@@ -37,6 +37,7 @@ import { ContentsTab } from "./ContentsTab.tsx";
 import { PrConversation } from "./PrConversation.tsx";
 import { ActionOutputs } from "./ActionOutputs.tsx";
 import { contentsWouldOverlay, Layout, useContentsOverlays } from "./Layout.tsx";
+import { StrayComments } from "./StrayComments.tsx";
 import { Toasts } from "./Toasts.tsx";
 
 export type AppProps = { initialTicks: Set<string> };
@@ -384,6 +385,7 @@ export const App = ({ initialTicks }: AppProps) => {
                 />
               </Fragment>
             ))}
+            <StrayComments />
           </main>
           <footer dangerouslySetInnerHTML={{ __html: meta.footer ?? "" }} />
         </div>

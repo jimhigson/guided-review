@@ -135,6 +135,112 @@ const rowInfo = (page, path) =>
     };
   }, path);
 
+/** the comment threads a place's bubbles say it holds, as hovering them lists
+    them: one "state|file:line - first line" each. A set - a file in two
+    chapters is one thread - and `cut` where a list stopped at "…and N more" */
+const threadsShown = (locator) =>
+  locator.evaluateAll((places) => {
+    const keys = new Set();
+    let cut = false;
+    for (const place of places) {
+      for (const bubble of place.querySelectorAll(".note-bubble")) {
+        const state = [...bubble.classList].find((name) => name.startsWith("is-"));
+        for (const line of bubble.title.split("\n").slice(1)) {
+          if (line.startsWith("…and ")) cut = true;
+          else keys.add(`${state}|${line}`);
+        }
+      }
+    }
+    return { keys: [...keys].sort(), cut };
+  });
+
+/** where a parent's bubbles aren't its children's together - a thread on the
+    parent no child shows, or one a child shows the parent doesn't count. The
+    PR's pill is its chapters' and the comments no chapter can hold; a chapter,
+    in the contents and in the reading order, is its files'; a folder of the
+    fs tree is the files under it. Empty where it all adds up. Leaves the
+    contents in chapters, every chapter open */
+const compositeBreaks = async (page) => {
+  const breaks = [];
+  const union = (...sets) => ({ keys: [...new Set(sets.flatMap((set) => set.keys))].sort(), cut: sets.some((set) => set.cut) });
+  const same = (what, parent, children) => {
+    if (parent.cut || children.cut) {
+      breaks.push(`${what}: a tooltip cut its list short`);
+      return;
+    }
+    const mine = new Set(parent.keys);
+    const theirs = new Set(children.keys);
+    const onlyParent = parent.keys.filter((key) => !theirs.has(key));
+    const onlyChildren = children.keys.filter((key) => !mine.has(key));
+    if (onlyParent.length + onlyChildren.length > 0) {
+      breaks.push(`${what}: only on the parent ${JSON.stringify(onlyParent)}, only on its children ${JSON.stringify(onlyChildren)}`);
+    }
+  };
+  const pathOf = (key) => key.slice(key.indexOf("|") + 1).split(" - ")[0].replace(/:\d+$/, "");
+  /** clicks what matches until none does - each click can redraw the rest */
+  const clickAll = async (locator) => {
+    for (let left = 100; left > 0 && (await locator.count()) > 0; left--) {
+      await locator.first().click();
+      await sleep(80);
+    }
+  };
+
+  await page.selectOption('select[aria-label="Contents view"]', "guided");
+  await sleep(300);
+  const tree = page.locator('.sidebar .tree[role="tree"]');
+  // every chapter folded: each heading carries its files'
+  await clickAll(tree.locator('.tree-group-head .caret[aria-expanded="true"]'));
+  const chapters = [];
+  for (const head of await tree.locator(".tree-group-head").all()) {
+    chapters.push({ name: (await head.locator(".tree-group-title").innerText()).trim(), ...(await threadsShown(head)) });
+  }
+  const strayLink = await threadsShown(page.locator(".stray-comments-link"));
+  const pill = page.locator(".stack-pr.is-current");
+  if ((await pill.count()) > 0) {
+    same("the PR's pill and its chapters", await threadsShown(pill), union(...chapters, strayLink));
+  }
+  same("the stray comments' heading and the contents' link to them", await threadsShown(page.locator(".stray-comments > .group-head")), strayLink);
+  const strayFiles = await page.locator(".stray-comments .stray-file").evaluateAll((nodes) => nodes.map((node) => node.dataset.path));
+  const homeless = strayLink.keys.filter((key) => !strayFiles.includes(pathOf(key)));
+  if (homeless.length > 0) breaks.push(`the stray comments count threads whose file isn't among them: ${JSON.stringify(homeless)}`);
+
+  // every chapter open: its files are what its heading carried
+  await clickAll(tree.locator('.tree-group-head .caret[aria-expanded="false"]'));
+  const groups = await tree.locator(".tree-group").all();
+  if (groups.length !== chapters.length) breaks.push(`${chapters.length} chapter headings, but ${groups.length} chapters`);
+  for (const [index, group] of groups.entries()) {
+    if (chapters[index] !== undefined) same(`chapter "${chapters[index].name}" and its files in the contents`, chapters[index], await threadsShown(group.locator(".tree-file")));
+  }
+  // the reading order's chapters are the same chapters, and their rows the same files
+  const sections = await page.locator("main > section.group:not(.stray-comments)").all();
+  for (const [index, section] of sections.entries()) {
+    if (chapters[index] !== undefined) same(`chapter "${chapters[index].name}" and its rows in the reading order`, chapters[index], await threadsShown(section.locator(".row-head")));
+  }
+
+  // the fs tree: each folder, folded deepest first, carries the files under it
+  await page.selectOption('select[aria-label="Contents view"]', "tree");
+  await page.waitForSelector(".fs-tree [role=treeitem]").catch(() => undefined);
+  const fsTree = page.locator(".sidebar .fs-tree");
+  await clickAll(fsTree.locator('.fs-dir-head[aria-expanded="false"]'));
+  const byFile = {};
+  for (const file of await fsTree.locator(".tree-file").all()) {
+    byFile[await file.getAttribute("aria-label")] = await threadsShown(file);
+  }
+  const folders = (await fsTree.locator(".fs-dir-head[role=treeitem]").evaluateAll((nodes) => nodes.map((node) => node.getAttribute("aria-label"))))
+    .sort((left, right) => right.split("/").length - left.split("/").length);
+  for (const folder of folders) {
+    const head = fsTree.locator(`.fs-dir-head[role=treeitem][aria-label="${folder}"]`);
+    await head.click();
+    await sleep(80);
+    const under = Object.entries(byFile).filter(([path]) => path.startsWith(`${folder}/`)).map(([, set]) => set);
+    same(`folder ${folder} and the files under it`, await threadsShown(head), union(...under));
+  }
+  await clickAll(fsTree.locator('.fs-dir-head[aria-expanded="false"]'));
+  await page.selectOption('select[aria-label="Contents view"]', "guided");
+  await sleep(300);
+  return breaks;
+};
+
 /** what a row's tick box shows: ticked, half (ticked, and changed since) or
     unticked - a half box is unchecked underneath, so a click reads it again */
 const tickBoxOf = (page, path) =>
@@ -3758,7 +3864,220 @@ const scenarioAI = async () => {
   server.stop();
 };
 
-const scenarios = { AI: scenarioAI, AH: scenarioAH, AG: scenarioAG, AF: scenarioAF, AE: scenarioAE, AD: scenarioAD, AC: scenarioAC, AB: scenarioAB, AA: scenarioAA, Z: scenarioZ, Y: scenarioY, X: scenarioX, W: scenarioW, V: scenarioV, U: scenarioU, T: scenarioT, S: scenarioS, R: scenarioR, Q: scenarioQ, P: scenarioP, O: scenarioO, N: scenarioN, M: scenarioM, L: scenarioL, K: scenarioK, J: scenarioJ, I: scenarioI, H: scenarioH, G: scenarioG, A: scenarioA, B: scenarioB, C: scenarioC, D: scenarioD, E: scenarioE, F: scenarioF };
+/* ── AJ: a comment no row can show still has a place ─────────────────────────
+   a forge thread on a file the reading order leaves out, and a note waiting on
+   the reader on a file the change then stops covering: both count on the PR's
+   pill, so both sit after the last chapter, answerable, until the file is back */
+const scenarioAJ = async () => {
+  const S = "AJ";
+  const repo = fresh("repo-aj");
+  gitInit(repo);
+  write(repo, { "README.md": "aj\n", "a.ts": "export const a = 1;\n" });
+  sh("git add . && git commit -qm base && git checkout -qb feature", repo);
+  write(repo, { "a.ts": "export const a = 2;\n", "b.ts": "export const b = 1;\nexport const c = 2;\n", "lock.json": "{}\n" });
+  sh("git add . && git commit -qm change", repo);
+  const id = `aj-${Date.now()}`;
+  const { html } = build(
+    repo,
+    "aj",
+    { meta: { title: "AJ" }, groups: [{ title: "Code", items: [{ path: "a.ts", status: "M" }, { path: "b.ts", status: "A" }] }] },
+    `--mode pr --base main --head feature --id ${id}`,
+  );
+  const notesFile = join(ROOT, id, "notes.json");
+  mkdirSync(join(ROOT, id), { recursive: true });
+  writeFileSync(notesFile, JSON.stringify({
+    "a.ts": [{ line: 1, messages: [{ from: "reviewer", text: "why two?" }, { from: "agent", text: "it was asked for" }] }],
+    "b.ts": [{ line: 2, messages: [{ from: "reviewer", text: "is c needed?" }, { from: "agent", text: "Should c stay, or go?", asking: true }] }],
+  }));
+  writeFileSync(join(ROOT, id, "github.json"), JSON.stringify({
+    pr: 9, url: "https://example.invalid/pull/9", title: "AJ", state: "OPEN", fetchedAt: new Date().toISOString(), viewer: "me",
+    threads: [{
+      id: "t-lock", replyTo: 1, path: "lock.json", line: 1, side: "RIGHT", outdated: false, resolved: false, url: "https://example.invalid/t",
+      comments: [{ author: "someone", body: "why does the lockfile change?", createdAt: "", url: "" }],
+    }],
+    conversation: [],
+    verdicts: [],
+    checks: [],
+  }));
+  const server = await serve(repo, html);
+  const { page, errors } = await open(server.port);
+  const stray = (path) => page.locator(`.stray-comments .stray-file[data-path="${path}"]`);
+  /** a place's bubbles, by state */
+  const bubbles = (selector) =>
+    page.locator(`${selector} .note-bubble`).evaluateAll((nodes) =>
+      Object.fromEntries(nodes.map((node) => [[...node.classList].find((name) => name.startsWith("is-")), Number(node.textContent)])),
+    );
+
+  const forge = await until(async () => (await stray("lock.json").count()) === 1);
+  check(S, "a forge thread on a file the reading order leaves out has a place of its own", forge === true && (await stray("lock.json").innerText()).includes("why does the lockfile change?"), await page.locator(".stray-comments").innerText().catch(() => "no section"));
+  check(S, "...after the last chapter", await page.evaluate(() => document.querySelector("main > section.group:last-of-type")?.classList.contains("stray-comments") === true));
+  check(S, "...while a file with a row keeps its comments in its row", (await stray("a.ts").count()) + (await stray("b.ts").count()) === 0);
+  const holds = async (what) => {
+    const breaks = await compositeBreaks(page);
+    check(S, what, breaks.length === 0, breaks.join(" || "));
+  };
+  await holds("every chapter's bubbles are its files', with a thread on a left-out file counted apart");
+
+  // b.ts leaves the change: its note, waiting on the reader, has no row now
+  sh("git rm -q b.ts && git commit -qm 'drop b'", repo);
+  const gone = await until(async () => (await stray("b.ts").count()) === 1 && (await page.locator('.row[data-path="b.ts"]').count()) === 0, 20_000);
+  check(S, "a note on a file the change no longer covers moves to that place", gone === true && (await stray("b.ts").innerText()).includes("Should c stay, or go?"), await page.locator(".stray-comments").innerText().catch(() => "no section"));
+  const counted = await bubbles(".stray-comments > .group-head");
+  check(S, "...whose bubbles count what waits on the reader there", counted["is-for-you"] === 2, JSON.stringify(counted));
+  const linked = await bubbles(".stray-comments-link");
+  check(S, "...as does the contents' link to it", JSON.stringify(linked) === JSON.stringify(counted), JSON.stringify(linked));
+  await holds("...and with a file gone from the change, though it still has a row in the commit that added it");
+  await page.locator(".stray-comments-link").click();
+  const inView = await until(() => page.evaluate(() => {
+    const top = document.querySelector(".stray-comments")?.getBoundingClientRect().top ?? -1;
+    return top >= 0 && top < window.innerHeight / 2;
+  }), 5_000);
+  check(S, "...which goes to it", inView === true);
+  await stray("b.ts").locator("textarea").fill("c goes");
+  await stray("b.ts").getByRole("button", { name: "Send" }).click();
+  const answered = await until(() => {
+    const thread = JSON.parse(readFileSync(notesFile, "utf8"))["b.ts"]?.[0]?.messages ?? [];
+    return thread.at(-1)?.from === "reviewer" && thread.at(-1)?.text === "c goes";
+  }, 10_000);
+  check(S, "...and it can be answered there", answered === true, readFileSync(notesFile, "utf8"));
+
+  // and back
+  sh("git revert --no-edit HEAD >/dev/null", repo);
+  const back = await until(async () => (await stray("b.ts").count()) === 0 && (await page.locator('.row[data-path="b.ts"]').count()) === 1, 20_000);
+  check(S, "a file back in the change takes its comments back to its row", back === true, `stray b.ts: ${await stray("b.ts").count()}, row: ${await page.locator('.row[data-path="b.ts"]').count()}`);
+  await holds("...and back, it all still adds up");
+  check(S, "no page errors", errors.length === 0, errors.slice(0, 3).join(" | "));
+  await page.close();
+  server.stop();
+};
+
+/* ── AK: a parent's bubbles are its children's, together ─────────────────────
+   the rule, checked everywhere bubbles nest (compositeBreaks) on a stack of
+   three PRs whose comments include every way one has gone missing before: a
+   note on a file the PR no longer has, forge threads on files it never had,
+   a closed thread, every state - on the PR opened, on a sibling counted from
+   the server's summary and then opened, and after the reader acts on them */
+const scenarioAK = async () => {
+  const S = "AK";
+  const repo = join(ROOT, "repo-ak");
+  rmSync(repo, { recursive: true, force: true });
+  sh(`${SKILL}/fixtures/localStack.sh ${repo}`, ROOT);
+  sh("git checkout -q api", repo);
+  const dir = fresh("stack-ak");
+  writeFileSync(join(dir, "stack.json"), sh(`node ${SKILL}/resolveStack.ts --stack`, repo));
+  const filesOf = (base, head) =>
+    sh(`${SKILL}/changedFiles.sh pr ${base} ${head}`, repo).trim().split("\n").map((line) => line.split("\t"));
+  for (const [base, head] of [["main", "auth"], ["auth", "api"], ["api", "ui"]]) {
+    // two chapters each, so a PR is more than one chapter's worth
+    const items = filesOf(base, head).map(([status, path]) => ({ path, status: status.charAt(0) }));
+    const tests = items.filter((item) => item.path.includes(".test."));
+    const code = items.filter((item) => !item.path.includes(".test."));
+    writeFileSync(join(dir, `${head}.groups.json`), JSON.stringify({
+      meta: { title: head },
+      groups: [{ title: `${head}: code`, items: code }, ...(tests.length > 0 ? [{ title: `${head}: tests`, items: tests }] : [])],
+    }));
+  }
+  const html = join(ROOT, "ak.html");
+  sh(`node ${SKILL}/buildStack.ts --dir ${dir} --out ${html} --repo .`, repo);
+  const idOf = Object.fromEntries(shellOf(html).map((review) => [review.key, review.reviewId]));
+  const said = (from, text, extra = {}) => ({ from, text, ...extra });
+  const seed = (key, notes, threads) => {
+    mkdirSync(join(ROOT, idOf[key]), { recursive: true });
+    writeFileSync(join(ROOT, idOf[key], "notes.json"), JSON.stringify(notes));
+    if (threads !== undefined) {
+      writeFileSync(join(ROOT, idOf[key], "github.json"), JSON.stringify({
+        pr: 1, url: "https://example.invalid/pull/1", title: key, state: "OPEN", fetchedAt: new Date().toISOString(), viewer: "me",
+        threads: threads.map(([path, line, author, body, resolved], index) => ({
+          id: `t-${key}-${index}`, replyTo: index + 1, path, line, side: "RIGHT", outdated: false, resolved, url: "https://example.invalid/t",
+          comments: [{ author, body, createdAt: "", url: "" }],
+        })),
+        conversation: [{ author: "someone", body: "the PR's own conversation is about the PR, not a line of it", createdAt: "", url: "" }],
+        verdicts: [],
+        checks: [],
+      }));
+    }
+  };
+  seed("api", {
+    "src/api/routes.ts": [{ line: 2, messages: [said("reviewer", "why a map?"), said("agent", "Would a switch read better?", { asking: true })] }],
+    "src/auth/token.ts": [
+      { line: 1, messages: [said("reviewer", "is this import needed?"), said("agent", "yes, for the clock")] },
+      { line: 3, messages: [said("reviewer", "rename Token?")] },
+    ],
+    "src/api/routes.test.ts": [{ line: 1, closedThrough: 2, messages: [said("reviewer", "one more case?"), said("agent", "added")] }],
+    // the PR no longer has this file - reverted, renamed or moved since
+    "src/gone.ts": [{ line: 3, messages: [said("reviewer", "drop this?"), said("agent", "Drop it, or keep it for later?", { asking: true })] }],
+  }, [
+    ["src/api/routes.ts", 1, "someone", "routes, plural?", true],
+    // a thread on a file the PR never touched - an outdated one, say
+    ["README.md", 1, "someone", "mention the api here?", false],
+  ]);
+  seed("ui", {
+    "src/ui/LoginForm.ts": [{ line: 1, messages: [said("reviewer", "a11y?"), said("agent", "Labels on both inputs?", { asking: true })] }],
+    // the agent's own finding, on a file ui doesn't have
+    "src/old/thing.ts": [{ line: 1, messages: [said("agent", "this was moved out of ui")] }],
+  }, [
+    ["src/config.ts", 1, "me", "sixty minutes?", false],
+    ["docs/login.md", 2, "someone", "document the form?", false],
+  ]);
+
+  const server = await serve(repo, html);
+  const { page, errors } = await open(server.port);
+  const pillOf = (key) => page.locator(".stack-step", { has: page.locator(".stack-number", { hasText: new RegExp(`^${key}$`) }) }).locator(".stack-pr");
+  const holds = async (what) => {
+    const breaks = await compositeBreaks(page);
+    check(S, what, breaks.length === 0, breaks.join(" || "));
+  };
+  const switchTo = async (key) => {
+    await pillOf(key).click();
+    await until(async () => (await page.locator(".stack-pr.is-current .stack-number").innerText().catch(() => "")).trim() === key, 10_000);
+    await sleep(1500);
+  };
+
+  await page.goto(`http://127.0.0.1:${server.port}/?review=api`);
+  await page.waitForSelector(".row", { state: "attached" });
+  // the forge's threads come in after the page: wait for them before judging
+  await until(async () => (await threadsShown(page.locator(".stack-pr.is-current"))).keys.length === 7, 10_000);
+  const apiPill = await threadsShown(page.locator(".stack-pr.is-current"));
+  check(S, "the PR opened counts every thread of its own, the PR's conversation left out", apiPill.keys.length === 7, JSON.stringify(apiPill.keys));
+  await holds("on the PR opened, every parent's bubbles are its children's - a note on a file it no longer has, and a thread on one it never had, included");
+
+  // a sibling: counted from the server's summary, then opened
+  const uiFromSummary = await until(async () => {
+    const shown = await threadsShown(pillOf("ui"));
+    return shown.keys.length === 4 ? shown : undefined;
+  }, 15_000);
+  check(S, "a sibling's pill counts its threads from the server's summary", uiFromSummary !== undefined, JSON.stringify((await threadsShown(pillOf("ui"))).keys));
+  await switchTo("ui");
+  const uiOpened = await threadsShown(page.locator(".stack-pr.is-current"));
+  check(S, "...the same ones it counts once opened", JSON.stringify(uiOpened.keys) === JSON.stringify(uiFromSummary?.keys), `${JSON.stringify(uiFromSummary?.keys)} → ${JSON.stringify(uiOpened.keys)}`);
+  await holds("...and opened, its parents' bubbles are their children's");
+  await switchTo("auth");
+  check(S, "a PR with no comments has no bubbles anywhere", (await page.locator(".stack-pr.is-current .note-bubble, .tree .note-bubble, main .note-bubble").count()) === 0);
+  await holds("...nor any its children don't have");
+  await switchTo("api");
+  await until(async () => (await threadsShown(page.locator(".stack-pr.is-current"))).keys.length === 7, 10_000);
+
+  // the reader acts: a stray note answered, then closed - every bubble moves at once
+  const gone = page.locator('.stray-comments .stray-file[data-path="src/gone.ts"]');
+  await gone.locator("textarea").fill("keep it");
+  await gone.getByRole("button", { name: "Send" }).click();
+  await until(async () => (await threadsShown(page.locator(".stack-pr.is-current"))).keys.some((key) => key.startsWith("is-from-you|src/gone.ts")), 5_000);
+  await holds("a note answered where no chapter holds it moves on the PR's pill too");
+  await gone.getByRole("button", { name: "Close conversation" }).click();
+  await until(async () => (await threadsShown(page.locator(".stack-pr.is-current"))).keys.some((key) => key.startsWith("is-resolved|src/gone.ts")), 5_000);
+  await holds("...as does one closed");
+  // every file read: the chapters fold to their headings, the files to pills
+  for (const box of await page.locator(".tree-group-head input.tick").all()) {
+    if (!(await box.isChecked())) await box.click();
+    await sleep(300);
+  }
+  await holds("read to the end, the folded chapters and the pills still add up");
+  check(S, "no page errors", errors.length === 0, errors.slice(0, 3).join(" | "));
+  await page.close();
+  server.stop();
+};
+
+const scenarios = { AK: scenarioAK, AJ: scenarioAJ, AI: scenarioAI, AH: scenarioAH, AG: scenarioAG, AF: scenarioAF, AE: scenarioAE, AD: scenarioAD, AC: scenarioAC, AB: scenarioAB, AA: scenarioAA, Z: scenarioZ, Y: scenarioY, X: scenarioX, W: scenarioW, V: scenarioV, U: scenarioU, T: scenarioT, S: scenarioS, R: scenarioR, Q: scenarioQ, P: scenarioP, O: scenarioO, N: scenarioN, M: scenarioM, L: scenarioL, K: scenarioK, J: scenarioJ, I: scenarioI, H: scenarioH, G: scenarioG, A: scenarioA, B: scenarioB, C: scenarioC, D: scenarioD, E: scenarioE, F: scenarioF };
 try {
   browser = await chromium.launch();
 } catch (error) {

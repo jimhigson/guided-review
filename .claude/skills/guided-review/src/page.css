@@ -2428,6 +2428,55 @@ h2.band .commit-sha {
 .gh-stranded { margin-top: 0.4rem; }
 .gh-stranded .gh-thread { margin-left: 0; margin-right: 0; }
 
+/* comments on files no row shows (StrayComments): a card like a chapter's,
+   after the last one, each file named above its threads. Nothing in it is
+   ticked, so nothing is inset for a tick box */
+section.stray-comments { scroll-margin-top: var(--header-height, 3.2rem); }
+section.stray-comments > .group-head { cursor: default; }
+section.stray-comments .blurb { padding-left: 0; }
+
+.stray-file {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  padding: 0.6rem 0 0.5rem;
+  border-top: 1px solid var(--rule);
+}
+
+.stray-file-head .path {
+  font-family: var(--mono);
+  font-size: 1rem;
+  color: var(--ink);
+  word-break: break-all;
+}
+
+.stray-file .note-zone { padding-left: 0.9rem; }
+.stray-file .gh-thread { margin-left: 0; margin-right: 0; }
+
+/* the contents' way to it, under the chapters - its files are in none */
+.stray-comments-link {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin-top: 0.6rem;
+  padding: 0.4rem 0.25rem 0.2rem;
+  border-top: 1px solid var(--rule);
+  font-family: var(--display);
+  font-size: 1rem;
+  color: var(--ink-soft);
+  text-decoration: none;
+}
+
+.stray-comments-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.stray-comments-link:hover .stray-comments-title { color: var(--accent); }
+
 
 /* the PR's own conversation, above the reading order it is about */
 .pr-talk { border: 1px solid var(--rule); background: var(--card); }

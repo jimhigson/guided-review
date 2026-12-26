@@ -1652,6 +1652,26 @@ diffs stay in `ui-monospace`.
   chapter in the reading order, a commit's pill and a PR's. One component
   draws every one (`CommentBubbles`), from one model (`commentCounts.ts`). A ticked file marked changed since ticked keeps its pill,
   outlined in the accent.
+
+  **A parent's bubbles are exactly its children's, together. This is a hard
+  rule.** A PR's pill holds what its chapters hold. A chapter holds what its
+  files hold, in the contents and in the reading order alike. A folder of
+  the fs tree holds what the files under it hold. A sibling's pill, counted
+  from the server's summary, holds what its page shows once it is opened.
+  A bubble on a parent that no child shows sends the reader looking for a
+  comment they can't find. A comment can end up with no file row to hold
+  it: its file left the change (reverted, renamed away, moved to another
+  PR), or the PR never had the file (an outdated forge thread), or the
+  reading order leaves it out. Those comments go in a last card of their
+  own, **"Comments on files no longer in this change"**
+  (`StrayComments.tsx`), where they can be answered or closed. The contents
+  links to that card under its chapters. A row counts as holding a comment
+  only if the review as a whole shows it: a row in a single commit's view
+  (a commit stop, or its "Not in the reading order" chapter) doesn't count
+  (`payload.ts` `pathsWithRows`). `compositeBreaks` in `test/e2e.mjs`
+  checks the rule everywhere bubbles nest, and scenarios AK and AJ run it
+  under every condition that has broken it. Anything new that draws
+  bubbles over other bubbles goes into that check.
 - **The split between the two is draggable**, from `react-resizable-panels`
   (a react library, reached through `preact/compat` — `resolve.alias` in
   `buildPage.ts` and matching `paths` in `tsconfig.json` mean one preact

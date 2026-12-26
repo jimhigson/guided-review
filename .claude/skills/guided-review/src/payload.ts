@@ -215,6 +215,19 @@ export const listedPaths = (): Set<string> =>
       .flatMap((group) => group.items.map((item) => item.path)),
   );
 
+/** every file a row of the review as a whole shows - its chapters when
+    every commit is read at once, the ones the PR's own pill is made of. A
+    comment on any other file is in none of them, even one whose file still
+    has a row in a commit read on its own */
+export const pathsWithRows = (): Set<string> =>
+  new Set(
+    allGroups
+      .filter((group) => group.stop !== true)
+      .flatMap((group) =>
+        group.items.filter((item) => group.commit !== undefined || !notInScope.has(item.path)).map((item) => item.path),
+      ),
+  );
+
 /** read one commit of this review, or all of them (undefined) */
 export const selectCommit = (sha: string | undefined): void => {
   selectedCommit = sha;

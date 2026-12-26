@@ -7,6 +7,7 @@ import { DiffSizeOrder } from "./DiffSizeOrder.tsx";
 import { FsTree } from "./FsTree.tsx";
 import { GuidedOrder } from "./GuidedOrder.tsx";
 import { SelectControl } from "./SelectControl.tsx";
+import { StrayCommentsLink } from "./StrayComments.tsx";
 
 export type SidebarProps = { state: ReadingState };
 
@@ -49,6 +50,7 @@ export const Sidebar = ({ state }: SidebarProps) => {
         {contentsMode === "tree" ? <FsTree state={state} />
         : contentsMode === "size" ? <DiffSizeOrder state={state} />
         : <GuidedOrder state={state} />}
+        <StrayCommentsLink />
       </nav>
     </aside>
   );

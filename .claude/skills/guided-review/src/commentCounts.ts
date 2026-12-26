@@ -18,7 +18,8 @@
 import { githubStore } from "./github.ts";
 import { type GithubReview, type GithubThread } from "./githubTypes.ts";
 import { isClosed, messagesOf, type Note, type Notes, notesStore } from "./notes.ts";
-import { makeStore, useStore } from "./stores.ts";
+import { pathsWithRows } from "./payload.ts";
+import { makeStore, payloadVersionStore, useStore } from "./stores.ts";
 
 export type ThreadState = "for-you" | "from-you" | "resolved";
 
@@ -118,3 +119,26 @@ export const useSiblingComments = (): Record<string, CommentThread[]> => useStor
 /** the active review's threads, live */
 export const useReviewComments = (): CommentThread[] =>
   threadsOfReview(useStore(notesStore), useStore(githubStore));
+
+/** the files with comments that no row of the review shows - reverted,
+    renamed away or moved to another PR since, or left out of the reading
+    order - in path order. Their comments count on the PR's pill like any
+    other, so they get a place of their own at the end (StrayComments) */
+export const strayPathsOf = (notes: Notes, github: GithubReview | undefined, withRows: Set<string>): string[] =>
+  [
+    ...new Set([
+      ...Object.entries(notes)
+        .filter(([, forPath]) => forPath.some((note) => messagesOf(note).length > 0))
+        .map(([path]) => path),
+      ...(github?.threads ?? []).map((thread) => thread.path),
+    ]),
+  ]
+    .filter((path) => !withRows.has(path))
+    .sort();
+
+/** the active review's stray files, live: as its comments come and go, and
+    as files leave the change and come back */
+export const useStrayPaths = (): string[] => {
+  useStore(payloadVersionStore);
+  return strayPathsOf(useStore(notesStore), useStore(githubStore), pathsWithRows());
+};
