@@ -7,7 +7,7 @@ import { heldBusyStore, restack } from "../heldActions.ts";
 import { BusyButton } from "./BusyButton.tsx";
 import { staleStore } from "../heldSync.ts";
 import { pushesStore, pushLabel, pushTip, unpushedStore } from "../pushState.ts";
-import { rebuildProgressStore } from "../rebuildProgress.ts";
+import { liveStore } from "../live.ts";
 import { prName } from "../prName.ts";
 import { act } from "../live.ts";
 import { liveEditors } from "../liveEditors.ts";
@@ -121,7 +121,10 @@ export const StackBar = ({ state }: StackBarProps) => {
   const stale = useStore(staleStore);
   const unpushed = useStore(unpushedStore);
   const pushes = useStore(pushesStore);
-  const rebuilding = useStore(rebuildProgressStore);
+  // the PRs whose diff a move of their branch changed, while the server
+  // takes it in: their pills pulse, and nothing else says so
+  const updating = useStore(liveStore, (view) => (view?.page.updating as string[] | undefined)?.join("\n") ?? "");
+  const isUpdating = (key: string | undefined): boolean => key !== undefined && updating.split("\n").includes(key);
   // the PR being switched to, while it loads: its pill says so
   const switching = useStore(switchingStore);
   // HEAD: in the pill of the PR checked out, or after it once it moved on
@@ -236,7 +239,7 @@ export const StackBar = ({ state }: StackBarProps) => {
         // file of this one is read", and this means "show me all of them"
         <button
           type="button"
-          class={`stack-all ${readingEveryLayer ? "is-current" : ""} ${rebuilding?.layers[everyLayer.key] === "reading" ? "is-rebuilding" : ""}`}
+          class={`stack-all ${readingEveryLayer ? "is-current" : ""} ${isUpdating(everyLayer.key) ? "is-updating" : ""}`}
           aria-pressed={readingEveryLayer}
           title={`${prTip(everyLayer)}\nevery file once, with what each PR said about it`}
           disabled={readingEveryLayer}
@@ -250,7 +253,7 @@ export const StackBar = ({ state }: StackBarProps) => {
         <span class="stack-step" key={review.key}>
           {index > 0 && <span class="stack-arrow">→</span>}
           {review.key === active.key ?
-            <span class={`stack-pr-pill is-current${rebuilding?.layers[review.key] === "reading" ? " is-updating" : ""}`}>
+            <span class={`stack-pr-pill is-current${isUpdating(review.key) ? " is-updating" : ""}`}>
               {readCheckbox(review)}
               <span class="stack-pr in-pill is-current" title={prTip(review, `PR ${index + 1}/${layers.length}`)} aria-current="page">
                 <span class="stack-number">{review.label}</span>
@@ -262,7 +265,7 @@ export const StackBar = ({ state }: StackBarProps) => {
               <PrMenu review={review} />
             </span>
           : review.block !== undefined ?
-            <span class={`stack-pr-pill${rebuilding?.layers[review.key] === "reading" ? " is-updating" : ""}`}>
+            <span class={`stack-pr-pill${isUpdating(review.key) ? " is-updating" : ""}`}>
               {readCheckbox(review)}
               <button
                 type="button"

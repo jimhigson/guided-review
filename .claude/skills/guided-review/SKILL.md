@@ -131,8 +131,8 @@ anything else, since it changes every git command downstream:
 with `--mode pr --base <base> --head <branch name>` and serve it from the
 checkout. The served page's right side *is* the working directory: every
 uncommitted edit shows as it's made, files that exist only on disk arrive
-in the page's live chapter, and the review rebuilds itself on every commit
-and rebase.
+in the page's live chapter, and the review follows every commit and
+rebase.
 
 > **NEVER make a commit to review.** No `git commit-tree`, `git stash
 > create`, WIP commit, or "working tree snapshot" to fold uncommitted work
@@ -140,7 +140,7 @@ and rebase.
 > at) as `--head`. A review built on a copy of the working directory is
 > frozen at the moment the copy was taken. It is not the reader's code, so
 > the server can't connect it to the checkout: the editors are read-only,
-> the reader's edits never appear, and it never rebuilds. To the reader it
+> the reader's edits never appear, and it never follows the branch. To the reader it
 > looks like the review has broken. Always pass the **branch name** as
 > `--head` (`HEAD` is fine too: the build records the branch it names).
 > `build.ts` refuses a head that is on no branch.
@@ -253,11 +253,11 @@ node .claude/skills/guided-review/resolveStack.ts 34       > stack.json  # a PR:
   (`"local": true`), and its base is whichever of the base branch and its
   remote copy the head forks from nearer the head.
 - **A served stack page keeps up with those branches.** A commit, amend or
-  rebase on any of them rebuilds the page in the background, and open
-  pages take it in. Only the PRs whose diff changed are read again: an
-  amend low in the stack, and the rebase of everything above it, reads
-  that PR and "all", and keeps the rest. While it runs the page says so,
-  and which PRs it is reading. Never push, and never rebuild by hand, just
+  rebase on any of them is followed: nothing is built again, and only the
+  files whose diff the move changed are read again, into open pages as
+  they are. An amend low in the stack, and the rebase of everything above
+  it, reads that PR and "all" again and leaves the rest untouched. The
+  moved PR's pill pulses meanwhile, and nothing else says so. Never push, and never rebuild by hand, just
   to show the reviewer a change. A PR left on an old head of the PR below is
   labelled **not rebased** until "Rebase N upstack" (or `gh stack rebase`)
   moves it.
@@ -320,9 +320,9 @@ stack, in either of two shapes:
   it resolved the stack (`resolvedWith` in `stack.json`), and the server
   resolves it again the same way - every 10s for a `gh stack`, every minute
   for a stack of PRs, which asks the forge. A PR joining it, leaving it or
-  moving in it rewrites `stack.json` and rebuilds the page; open pages take
-  it in where the reader is (the stack, in the server's state: a PR's pill
-  comes or goes) - and the server's output names a PR that
+  moving in it rewrites `stack.json` and builds the page again for it; open
+  pages take it in where the reader is (the stack, in the server's state: a
+  PR's pill comes or goes) - and the server's output names a PR that
   joined with no review yet - offer to author it, or leave instructions for
   its agent, as above. A `stack.json` from before `resolvedWith` isn't
   followed; resolve it again to start.
@@ -556,10 +556,11 @@ What the page renders from is each file's **whole before and after**
 working-tree mode) — Monaco computes and folds the diff itself rather than
 being handed a patch. Files longer than `--max-side-lines` (default 2000)
 are not embedded, so the page stays small enough to open. A served page's row
-offers **Show anyway**, which fetches the file's sides from the server
-(`/sides`) for that row: the review's range, or the commit or stop being read.
-A file shown anyway is fetched again after a rebuild, which leaves it out
-again. Unserved, the row says to serve the review to see it.
+offers **Show anyway**, which asks the server to read that row whole into
+the review's state (the `show-whole` action): the review's range, or the
+commit or stop being read. The server keeps it whole from then on, through a
+change on disk or a build that leaves it out again. Unserved, the row says to
+serve the review to see it.
 
 **Image files get versions, not sides.** For each raster image in the groups,
 `build.ts` captures its bytes at every ref worth comparing — always
@@ -819,26 +820,37 @@ others degrade safely to read-only-with-notes.
   therefore survives new commits, rebases and amends. A head that is still a
   bare SHA, because no single branch points at it, matches a checkout that
   contains it.
-- **Rebuilt when the branch moves:** a commit, a rebase, an amend, or
-  merging the base in moves the head commit or the merge base. The server
-  notices on its next poll, waiting while a rebase or merge is still under
-  way, and runs `build.ts` again in the background. It uses the recipe the
-  first build embedded in the page (`#recipe`: its arguments with the head
-  named as a branch, the authored groups json, and the files it left out),
-  keeping the review's id, so notes and ticks carry over. The rebuilt HTML
-  replaces the old one, so a reload or a server restart gets it too. The
-  page takes the new build on its next poll: sides, counts, moved-code
-  boxes, renames, images and links are all exactly what a fresh build would
-  give. Notes, ticks, open diffs, scroll position and unsaved edits stay. A
-  rebuild is the same code as a build, so nothing it works out can be left
-  stale. It only applies to a single PR or working-tree review, not a stack
-  or a per-commit reading.
+- **Followed when the branch moves, never rebuilt:** a commit, a rebase,
+  an amend, or merging the base in moves the head or the fork point. The
+  server notices within a second, waiting while a rebase or merge is still
+  under way (`#followMoves` in `liveReviews.ts`). It matches the commits
+  that were remade to what they became, so ticks and the groups json
+  follow them, and reads the review at the new fork point and head from
+  then on. Then it compares the range's files before and after, blob by
+  blob (`git diff --raw`), and reads again only the files whose diff
+  changed. Each goes to open pages as its row: an open diff takes the new
+  text in place. A PR rebased onto a moved base, its own diff as it was,
+  reads nothing again. Notes, ticks, open diffs, scroll position and
+  unsaved edits stay, and nothing is said: a PR's pill pulses while it is
+  read again, and that is all. The html on disk stays as it was built, and
+  a page opened later is sent the review as it is now. A per-commit review
+  follows only its commits being remade, since its rows are history.
+- **The reading order is followed too.** The server watches the groups
+  json the review was built from (`groupsFile` in the payload, an absolute
+  path). Writing it again, or running the build again with a new one at the
+  same commit, changes the chapters in every open page within a second or
+  so, with no reload: a regrouped, retitled or re-noted chapter is redrawn,
+  the others are left as they are, and a file moved to another chapter keeps
+  its tick. A stack layer's is `<dir>/<key>.groups.json`, followed even
+  before it is written. A file the reading order names that the review has
+  no row for yet waits for the next build.
 - **The file list:** the server compares the scope as it is now with the
   reading order. A file that came into scope since the build (new,
   newly changed, or renamed) gets a row in a last chapter, "Changed since
   this review was written", with a live diff. The server prints `new in
   scope: <path> - not in the reading order` for each one. When you see that,
-  place the file in the groups json with a note and rebuild. Files that were
+  place the file in the groups json with a note: open pages move its row
+  there from the last chapter, no rebuild needed. Files that were
   in scope at build time but left out of the reading order (lockfiles,
   generated code) are recorded as `leftOut` and never offered. A listed file
   the change no longer covers (reverted, deleted after being added, renamed
@@ -857,8 +869,8 @@ others degrade safely to read-only-with-notes.
   read as what it became, the same rows and editors (`rewrites.ts`).
   A stop reads as the reading order filtered to the files it changes, plus
   a "Not in the reading order" chapter for the rest. Its sides are fetched
-  from the server (`/stop-sides`) the first time it is read, and again
-  whenever its files change. Working rows are editable and save to disk.
+  read by the server into the review's state the first time it is read
+  (the `read-stop` action), and kept as they are from then on. Working rows are editable and save to disk.
   Staged rows are read-only and say where to edit instead. A commit's rows
   hold their edits against it (see "Editing any PR"). A reload on a stop
   comes back to it. A review authored
@@ -886,10 +898,11 @@ others degrade safely to read-only-with-notes.
   it is now. Undoing the change clears the mark, and a change made while no
   page was open is half from the page's first paint. Line counts follow every change,
   whether or not the diff is open.
-- **Not followed between rebuilds:** uncommitted edits on disk update the
-  after side and counts live, but moved-code boxes and images wait for the
-  next rebuild, which only a commit or a rebase triggers. A commit review,
-  or a per-commit review, is history: its commit list and rows are fixed.
+- **Not followed:** moved-code boxes and mechanical marks are worked out by
+  the build. A file whose diff a move or an edit changed loses its moved-code
+  boxes rather than show stale ones, and images keep the build's. A commit
+  review, or a per-commit review, is history: its commit list and rows are
+  fixed.
 - **What an editor saves into:** the hint under it says - the disk, the PR's
   review edits ("edits go into the PR's review edits commit…"), or why it is read-only
   (staged changes, the every-PR review read whole).
@@ -1415,8 +1428,8 @@ palette, no hero, no flourish.
 
 ### What changes under the page changes only what it changes
 
-The page is polled every two seconds, and rebuilt under the reader whenever
-the branch, its base or the checkout moves. Each change has to land the way
+The server's state streams to the page as it changes, and the branch, its
+base or the checkout move under the reader all the time. Each change has to land the way
 a reconciling render does: the parts that changed change, and the reader's
 place - the note half typed and its focus, the folds in the sidebar and the
 reading order, the scroll, the open diffs - stays exactly where it was. A
@@ -1449,7 +1462,7 @@ file being read. So:
   (`readOnly`), a status change is `restatus`, which builds a new surface
   over the same models only when the kind (plain, diff, 3-way) changes.
 - **Text from outside lands as edits** (`applyText.ts`): an agent's edit on
-  disk, a rebuild's before side, a merge after a save, Revert and "Use
+  disk, a move's before side, a merge after a save, Revert and "Use
   theirs" change only the lines that differ, as one undo step, so the
   cursor, selection and note boxes elsewhere stay put. Never `setValue`.
 - **The file gone to stays the one read until the reader moves**
@@ -1468,10 +1481,14 @@ file being read. So:
   the server's state before it says they are done, and the page takes it in
   where the reader is, the stop being read carried on to what it became
   (`rewrites.ts`). A checkout switch (an unsaved edit and all: it saves
-  where its row saves now, merged), a rebuild, a scope change and a stack
+  where its row saves now, merged), a branch move, a scope change and a stack
   that gained or lost PRs (`stack` in the server's state, `followStack` in
   `checkoutSync.ts`: pills follow, without a word, and a PR being read that
-  left stays in view, saying so) are all taken in place. A page whose own code is older than what the server
+  left stays in view, saying so) are all taken in place - what moves the
+  page (a build, the reading order, the scope, the stack, the checkout, the
+  commit bar, review edits) once the reader pauses (`readerBusy.ts`: 3 s
+  after any input, 10 s while typing), unless the reader moved it
+  themselves; a row's text at once, as edits. A page whose own code is older than what the server
   serves now (the skill updated, the page built again; `client`, a hash of
   its script, in the bootstrap and each poll) takes the new code in itself
   (`selfUpdate.ts`) - only with the reader away (the tab hidden, or a
@@ -1483,7 +1500,7 @@ file being read. So:
   the same review and commit takes them back and scrolls to that row again.
   A file new since takes its usual starting state, and one read since folds.
 - **An edit is never dropped with its editor.** A row unmounting with an
-  edit not yet saved (a commit switch, a rebuild, a layout change) sends it
+  edit not yet saved (a commit switch, a branch move, a layout change) sends it
   as it goes and keeps it until it lands (`leftUnsaved` in
   `createDiffEditor.tsx`); an editor made again for the row starts from it.
   A save the server didn't answer is tried again every few seconds.
@@ -1523,8 +1540,8 @@ loading, never the work. What holds:
   (`repoSnapshots.ts`), worked out in a worker thread (`repoWorker.ts`,
   reading through `repoRead.ts`). Each part is worked out again only when
   what it reads from moved: the refs for nearly all of it, `git status` and
-  the changed files' mtimes for the checked-out review's disk. `POST
-  /state` and `GET /` wait for a snapshot at most a second or so old;
+  the changed files' mtimes for the checked-out review's disk. `GET /`
+  and the state the socket sends wait for a snapshot at most a second or so old;
   every write the server makes (a save, a commit, a restack, a switch,
   ticks) invalidates it, so the next answer is from after the write. Notes,
   ticks, a payload and the like never wait on git at all. A write that has
@@ -1549,12 +1566,14 @@ loading, never the work. What holds:
   PR's payload and images - tens of megabytes for a big one - and `GET /`
   sends only the review it opens on (the url's, else the first PR with a
   reading order, as `payload.ts` chooses), with its images. Switching to
-  another fetches it (`GET /payload`, the same answer a rebuild is taken in
-  from). A page opened as a file still has them all, and counts its PRs
-  from them (`stackProgress.ts`).
-- **A switch shows the PR as soon as its rows can be drawn:** its payload
-  fetched, and its ticks, marks and notes in over the socket (watched
-  beside the PR in view until then), all before the page switches. The
+  another watches it on the socket too, and takes it from its state once it
+  is all there: `built` (its shell entry, the payload but for its chapters
+  and rows, its image blocks), `chapters` and `rows` - see
+  `followReview.ts` `loadReview`. A page opened as a file still has them
+  all, and counts its PRs from them (`stackProgress.ts`).
+- **A switch shows the PR as soon as its rows can be drawn:** its payload,
+  rows and chapters, and its ticks, marks and notes in over the socket
+  (watched beside the PR in view until then), all before the page switches. The
   pill being switched to spins meanwhile, and a second click wins. Its
   GitHub comments and CI outputs (`loading.ts`) fill in after, under a
   placeholder that only shows if they're slow; each loader drops an answer
@@ -1909,7 +1928,7 @@ diffs stay in `ui-monospace`.
   the page has of it (the server's build, for a PR out of view - `headSha`
   in `prs`), and the commit HEAD is at. When the branch has moved on
   past that - commits the page doesn't show yet, on a page that doesn't
-  rebuild, or until it has - the chip sits just *after* the PR's pill, and
+  follow its branch, or until it has - the chip sits just *after* the PR's pill, and
   after the last of its commits in the commit bar. Both follow the
   server's `checkout` (`checkoutStore`), so a new commit moves it at once,
   and a switch of branch too.
@@ -2012,11 +2031,10 @@ diffs stay in `ui-monospace`.
   a commit in the middle of a branch, and needs a checkout to stop in. A
   conflict moves nothing and becomes a note to the agent (see "A conflict the
   page hit"). After a move the server remaps every review's ticks and the
-  authored groups' commit refs to the new commits and rebuilds the page from
-  its recipe (a stack page has one too, `kind: "stack"`); the page takes it
-  in where the reader is, with no reload: the commit being read carried on
-  to what it became, its rows and editors the same (`rewrites` in the
-  server's state).
+  authored groups' commit refs to the new commits (`remapAfterMove`), and
+  the reviews follow their branches there like any other move, with no
+  build and no reload: the commit being read carried on to what it became,
+  its rows and editors the same (`rewrites` in the server's state).
 - **Not rebased: a PR left on an old head of the PR below**, by the page or
   by anything else - an amend, a rebase, or a commit in a terminal. Any PR
   of the stack whose branch here doesn't contain the PR below as it is now
@@ -2033,13 +2051,15 @@ diffs stay in `ui-monospace`.
 - **A stack page follows its branches.** Each layer read from its branch
   here records the head it was built at (`headSha`) and the ref it is
   based on (`baseRef`). When any of those branches moves - a commit, an
-  amend, a rebase, made anywhere - the server rebuilds the whole page in
-  the background (`maybeRebuildStack`), matching each moved layer's commits
-  to what they became first, so ticks and commit-by-commit orders follow
-  them. Open pages take the new build in, with no push and no reload.
-  Until then, a PR's live scope is measured from where it forks off now,
-  not from the build's base, so a PR rebased onto an amended one never
-  takes the amended PR's files for its own. A file that comes into a layer
+  amend, a rebase, made anywhere - each moved layer, and "all", is followed
+  as a single review is (`#followMoves`): its commits matched to what they
+  became first, so ticks and commit-by-commit orders follow them, then only
+  the files whose diff changed read again. A PR's live scope is measured
+  from where it forks off now, not from the build's base, so a PR rebased
+  onto an amended one never takes the amended PR's files for its own. The
+  page is built again only when the stack itself changes - a PR joins it
+  or leaves it (`followStack`) - since a PR joining has no review to read
+  until it is. A file that comes into a layer
   later is shown in "Not in the reading order", live: the first build of each layer keeps what it left out on
   purpose in `<key>.left-out.json` in the stack directory, and only those
   stay out. A stack page's recipe still has `follow: false`: that is the
@@ -2061,9 +2081,9 @@ diffs stay in `ui-monospace`.
   (`renameChecksHold`), so a name brought back below the rename rebuilds
   the PR. `--fresh` reads every PR regardless. With `GR_BUILD_PROGRESS=1`
   the build prints a `GR_PROGRESS <json>` line as each review is begun and
-  done. The server passes these to the page on `/state` as `rebuild`
-  (`RebuildProgress`), and `RebuildStatus.tsx` shows them for as long as
-  the rebuild runs; the stack bar marks the PRs being read again.
+  done. A served page is never told of a build: the PRs a move is reading
+  again are in the state as `updating`, and their pills pulse
+  (`.stack-pr-pill.is-updating`).
 - **A build reads git in bulk.** Every side of every row comes from one
   `git cat-file --batch` (`readAhead`), line counts from one `--numstat`
   per range or commit, package.json lookups in one batch, and the
@@ -2182,12 +2202,42 @@ diffs stay in `ui-monospace`.
 - A note zone has two states: a textarea while it is being written or replied
   to, then the thread with Reply/Delete. Without that change of state, saving
   looks like it did nothing — the zone is torn down and rebuilt identically.
-- Served, the page **polls `/state` every 2s** with the paths of its open
-  editors. A file whose sha moved on disk is reloaded through `/file` (unless
-  that editor has unsaved edits, which win), its counts update, and a toast
-  fires. That is how an edit you make in response to a note shows up
-  without anyone reloading anything. An agent's reply needs no poll: the
-  server watches the notes file, and the thread shows it as it is written.
+- **A review's chapters are server state.** `liveReviews.ts` holds each
+  watched review's reading order as `reviews[id].chapters` (each chapter by
+  its key, `src/liveReview.ts` `chapterKeysOf`: the commit it reads and its
+  title) and `reviews[id].order`, set through `liveHub.setReview`, so one
+  changed chapter is one diff op. It reads a review in from the built
+  payload when a page first watches it (`liveHub.onWatching`), takes the
+  payload again when the html's mtime moves, and reads the groups json
+  (stat-polled each second) when it is written. After taking a build it
+  reads the groups json once more regardless, since the build may have read
+  an older one; read as the build had it, that changes nothing. The page
+  takes them in through `src/followReview.ts` → `takeChapters` in
+  `payload.ts`, and `selectCommit` keeps every chapter and file that didn't
+  change as the object it was (`inView`, `filesById`), so memoized `Group`s
+  and `Row`s redraw only for a change of their own.
+- **A review's rows are server state too**, `reviews[id].rows`, each by its
+  file key (`sideKey`): `{before, after, sha, added, removed}`, or the
+  counts alone for a row the build carried no text for. `liveReviews.ts`
+  reads them from the build, then each second, for every watched review,
+  takes in what git and the disk say (`snapshots.fresh`): where the
+  checkout is the review's, a row of the range or of what isn't committed
+  whose file's sha moved on disk is read again (stat-cached, so a round
+  where nothing moved costs a stat a file); where the checkout stops being
+  the review's, those rows go back to the branch's content. The scope goes
+  to `reviews[id].scope` (`gone`, `status`, and `live`: the files read
+  into the last chapter, their rows read with them), the stops a page has
+  read (`read-stop`) keep their rows as the commit bar's content ids say,
+  and a save sets its row at once. Each row is set alone, so one file
+  changing is one diff op. The page (`followReview.ts` `takeRow`) takes a
+  changed row into `sides`/`stats` and into its open editor -
+  `applyFromDisk` where it saves to disk, so through applyText, with the
+  cursor and undo kept; an editor with unsaved edits saves them instead,
+  merged with what changed - and says nothing: the row's change is the
+  signal. A row held edits show over keeps them (`heldSync.ts`
+  `takeUnderHeld`). That is how an edit you make in response to a note
+  shows up without anyone reloading anything.
+- Served, the page **polls nothing**: everything it follows comes over its one socket, and an agent's message shows in its thread, with no toast.
 - `serve.ts` answers `/favicon.ico` with a 204: the browser asks unprompted,
   and a 404 would put an error in the console of every review for something
   the page never wanted.

@@ -278,6 +278,11 @@ export type ReviewPayload = {
       the page then leaves it off the package chips, since it tells them
       apart from nothing */
   packageScope?: string;
+  /** the groups json the reading order was written in - what a served page
+      follows, so an agent writing it again changes the chapters under an
+      open page. Absent for a review nobody wrote one for, and a page built
+      before this */
+  groupsFile?: string;
 };
 
 /**
@@ -416,6 +421,9 @@ export type RebuildRecipe = {
   args: string[];
   /** the groups json it was built from */
   authored: unknown;
+  /** where that groups json is - read again for a rebuild, so a reading
+      order written since is the one built */
+  groupsFile?: string;
   /** the files the first build found left out of the reading order -
       carried, so a file that came into scope later isn't taken for one */
   leftOut: string[];
@@ -490,23 +498,6 @@ declare global {
     __reviewServer?: ReviewServer;
   }
 }
-
-/** a rebuild under way, as the server tells an open page: when it began,
-    what moved, and how far each review has got - so a reader whose branch
-    just moved sees the page is catching up, and with what */
-export type RebuildProgress = {
-  startedAt: number;
-  /** the reflog's word for the move ("commit: ...", "rebase (finish): ...") */
-  because: string;
-  /** the branches that moved */
-  moved: string[];
-  /** each review's build, by key: waiting its turn, being read from git
-      again, read, or kept as it was - its diff no different. Empty for a
-      page of one review */
-  layers: Record<string, "waiting" | "reading" | "read" | "kept">;
-  /** every review done: the page itself being put together */
-  page: boolean;
-};
 
 /** what the stack is, to see it changed: its PRs, in order, each at the
     commit it was built at - the page takes in a stack in the server's

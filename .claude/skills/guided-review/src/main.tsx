@@ -5,17 +5,12 @@ import { render } from "preact";
 import "./tokenRefresh.ts";
 
 import { App } from "./components/App.tsx";
-import { followBuild, type ServerBuild } from "./rebuildSync.ts";
-import { reconcileFiles, trackedPaths } from "./fileSync.ts";
-import { followScope, type ScopeFile } from "./scopeSync.ts";
 import { loadStopSides } from "./stopSync.ts";
-import { followRebuildProgress } from "./rebuildProgress.ts";
 import { type StackState } from "./checkoutSync.ts";
 import { act, liveStore, reviewArrived, startLive, watchReviews } from "./live.ts";
-import { readerBusy } from "./readerBusy.ts";
+import { followReview, loadReview, rowsTaken } from "./followReview.ts";
 import { repoTakenIn, startRepoSync } from "./repoSync.ts";
 import "./selfUpdate.ts";
-import { type RebuildProgress } from "./ReviewPayload.ts";
 import { imageStatsStore, startImageStatsSweep } from "./imageDiff/imageStats.ts";
 import { liveEditors } from "./liveEditors.ts";
 import { followPageTheme } from "./monacoLoader.ts";
@@ -23,9 +18,7 @@ import { onNotesFromElsewhere } from "./notes.ts";
 import { switchingStore } from "./loading.ts";
 import {
   activeReview,
-  activeReviewIsEditable,
   askedReviewKey,
-  loadReview,
   meta,
   reviewId,
   selectCommit,
@@ -55,71 +48,6 @@ onNotesFromElsewhere(() => {
     editor.refreshNotes();
   }
 });
-
-type ServerState = {
-  /** which page code the server serves now */
-  client?: string;
-  /** path -> the sha its content currently hashes to on disk */
-  files: Record<string, string>;
-  /** what the page the server now serves was built at */
-  build?: ServerBuild;
-  /** the files the review's scope covers now - null where it isn't followed */
-  scope?: ScopeFile[] | null;
-  /** a rebuild under way, and how far it has got */
-  rebuild?: RebuildProgress | null;
-};
-
-let missedPolls = 0;
-
-const reviewQuery = (): string => `?review=${encodeURIComponent(reviewId)}`;
-
-const pollState = async (): Promise<void> => {
-  if (server === undefined) {
-    return;
-  }
-  // file-content sync only applies to the review the served checkout can edit
-  const paths = activeReviewIsEditable() ? trackedPaths() : [];
-  const polledFor = reviewId;
-  const response = await fetch(`/state${reviewQuery()}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "X-Review-Token": server.token },
-    body: JSON.stringify({ paths }),
-  }).catch(() => undefined);
-
-  if (response?.ok !== true) {
-    missedPolls += 1;
-    // the server can be restarted under an open tab; say so rather than going
-    // quietly inert, which looks exactly like "nothing is happening"
-    if (missedPolls === 3) {
-      toast("The review server isn't answering. Edits and notes stay here and are saved as soon as it's back.", "warn");
-    }
-    return;
-  }
-  if (missedPolls >= 3) {
-    // what couldn't be saved while it was away goes now - notes and ticks
-    // go as the socket is back
-    for (const editor of liveEditors.values()) {
-      void editor.saveNow();
-    }
-  }
-  missedPolls = 0;
-
-  const state = (await response.json()) as ServerState;
-  // the reader switched review while this was asked: its files are the
-  // other review's
-  if (reviewId !== polledFor) {
-    return;
-  }
-
-  await reconcileFiles(state.files);
-  followRebuildProgress(state.rebuild);
-  // what moves the page waits while the reader is using it: the next poll
-  // takes it in once they pause
-  if (!readerBusy()) {
-    await followBuild(state.build);
-    await followScope(state.scope);
-  }
-};
 
 const mountApp = (root: HTMLElement): void => {
   document.title = meta.title;
@@ -184,6 +112,7 @@ const main = async (): Promise<void> => {
     // from it is this review's
     watchReviews([reviewId]);
     followTicks();
+    followReview(true);
     imageStatsStore.set({});
     mountApp(root);
     switchingStore.set(undefined);
@@ -223,9 +152,20 @@ const main = async (): Promise<void> => {
   // later, half read. Not waited on for long: a server slow to answer still
   // gets a page
   if (server !== undefined) {
+    // and the rows as the server has them, from the socket
+    const rowsIn = new Promise<void>((resolve) => {
+      const stop = liveStore.subscribe(() => rowsTaken() && (stop(), resolve()));
+      if (rowsTaken()) {
+        stop();
+        resolve();
+      }
+    });
+    // waited for, so the first paint is right: the rows and chapters as they
+    // are now, and which reads are half. Only a server that doesn't answer
+    // at all gets a page drawn from the build alone
     await Promise.all([
-      Promise.race([Promise.all([pollState(), repoTakenIn()]), timeout(1_000)]),
-      reviewArrived(reviewId, rowsNeed, 3_000).then((arrived) => (arrived ? Promise.race([act("judge", {}), timeout(3_000)]) : false)),
+      Promise.race([Promise.all([repoTakenIn(), rowsIn]), timeout(10_000)]),
+      reviewArrived(reviewId, rowsNeed, 10_000).then((arrived) => (arrived ? Promise.race([act("judge", {}), timeout(10_000)]) : false)),
     ]);
   }
   mountApp(root);
@@ -239,13 +179,6 @@ const main = async (): Promise<void> => {
     void show(askedReviewKey);
   }
 
-  if (server !== undefined) {
-    // each poll two seconds after the last one is done, never two at once
-    const next = (): void => {
-      setTimeout(() => void pollState().finally(next), 2_000);
-    };
-    next();
-  }
 };
 
 main().catch((error: unknown) => {

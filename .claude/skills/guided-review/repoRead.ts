@@ -57,6 +57,11 @@ export type ShellReview = {
   /** read from its branch here - see unpushed() */
   local?: boolean;
   unordered?: boolean;
+  /** what the page's build of it was of: where the review has moved since
+      (liveReviews.ts follows it with no build), the build's sides are of
+      something else, and its rows are read from git instead */
+  builtBaseSha?: string;
+  builtHeadSha?: string;
 };
 
 /** a review's store, as far as reading the repo for it goes */
@@ -697,7 +702,16 @@ export class RepoReader {
    */
   rowSides(store: StoreLike, key: string, at: RowContext): { before: string; after: string } | undefined {
     const built = this.#built(store);
-    const builtSides = built?.sides[key];
+    // the build's sides of a row, while the review is where it was built: a
+    // review followed to a new base or head since (with no build) has rows
+    // of something else now, read from git. A commit's row is that commit's
+    // whatever the branch does
+    const review = this.#shell.reviews.find((each) => each.reviewId === store.id);
+    const moved =
+      (review?.builtHeadSha !== undefined && store.headSha !== undefined && review.builtHeadSha !== store.headSha) ||
+      (review?.builtBaseSha !== undefined && review.builtBaseSha !== store.baseSha);
+    const ofCommit = /^[0-9a-f]{40}:/.test(key);
+    const builtSides = moved && !ofCommit ? undefined : built?.sides[key];
     const held = /^held:(?<anchor>[0-9a-f]{40}):(?<branch>[^:]+):(?<path>.+)$/.exec(key)?.groups;
     if (held?.anchor !== undefined && held.branch !== undefined && held.path !== undefined) {
       const kept = at.holds.find((each) => each.branch === held.branch && each.anchor === held.anchor);
@@ -741,7 +755,8 @@ export class RepoReader {
     if (kept !== undefined) {
       return { before, after: this.#blob(`${kept.commit}:${key}`) };
     }
-    return { before, after: builtSides?.after ?? this.#blob(`${store.head ?? "HEAD"}:${key}`) };
+    // by its full sha where known: a blob of one is kept
+    return { before, after: builtSides?.after ?? this.#blob(`${store.headSha ?? store.head ?? "HEAD"}:${key}`) };
   }
 
   /** each row's id, and what it was worked out from: a row that didn't

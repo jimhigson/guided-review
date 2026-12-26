@@ -7,9 +7,10 @@
  * across a switch.
  *
  * Served, the page carries only the review it opened on: a stack's other
- * reviews stay on the server until the page switches to one (loadReview),
- * since the whole of a stack can be tens of megabytes. A file opened
- * without a server carries every one of them.
+ * reviews stay on the server until the page switches to one, and come in
+ * the socket's state then (followReview.ts loadReview), since the whole of a
+ * stack can be tens of megabytes. A file opened without a server carries
+ * every one of them.
  */
 
 import {
@@ -28,6 +29,7 @@ import {
 } from "./ReviewPayload.ts";
 import { identitiesOf, rewrittenTo } from "./rewrites.ts";
 import { commitKeyFromUrl, recordCommitInUrl, recordReviewInUrl, reviewKeyFromUrl } from "./urlState.ts";
+import { chapterKeysOf, groupsOfLive, type LiveChapters } from "./liveReview.ts";
 
 const parseBlock = <Parsed,>(elementId: string): Parsed => {
   const element = document.getElementById(elementId);
@@ -55,35 +57,6 @@ export const putBlock = (id: string, text: string): void => {
 export const reviewLoaded = (key: string): boolean => {
   const block = shell.reviews.find((review) => review.key === key)?.block;
   return block !== undefined && document.getElementById(block) !== null;
-};
-
-/** a review the page doesn't hold yet, fetched from the server with its
-    images - false where it can't be (no server, or the server has no such
-    review), which leaves the page as it is */
-export const loadReview = async (key: string): Promise<boolean> => {
-  if (reviewLoaded(key)) {
-    return true;
-  }
-  const review = shell.reviews.find((candidate) => candidate.key === key);
-  if (server === undefined || review?.reviewId === undefined) {
-    return false;
-  }
-  const response = await fetch(`/payload?review=${encodeURIComponent(review.reviewId)}`).catch(() => undefined);
-  if (response?.ok !== true) {
-    return false;
-  }
-  const built = (await response.json()) as { review: ShellReview; payload: string; images: Record<string, string> };
-  if (built.review.block === undefined) {
-    return false;
-  }
-  for (const [id, text] of Object.entries(built.images)) {
-    putBlock(id, text);
-  }
-  putBlock(built.review.block, built.payload);
-  // a rebuild since the page loaded moved it on - the shell entry is the
-  // build the payload is of
-  Object.assign(review, built.review);
-  return true;
 };
 
 const carriedReview = (key: string): { review: ShellReview; block: string } => {
@@ -155,6 +128,50 @@ export const diskSyncPaths = (): string[] =>
 /** every chapter of the review; `groups` is only the ones in view */
 let allGroups: ReviewPayload["groups"] = [];
 
+const countCommitsByPath = (): void => {
+  commitsByPath = new Map();
+  for (const group of allGroups) {
+    if (group.commit === undefined || group.stop === true) {
+      continue;
+    }
+    for (const item of group.items) {
+      commitsByPath.set(item.path, [...(commitsByPath.get(item.path) ?? []), group.commit]);
+    }
+  }
+};
+
+/** the chapters in view and their files, as last drawn, by key and id: one
+    the same as it was is kept as the very object it was, so a memoized
+    chapter or row is drawn again only for a change of its own */
+let inView = new Map<string, ReviewPayload["groups"][number]>();
+let filesById = new Map<string, ReviewFile>();
+
+const sameAs = <Value,>(was: Value | undefined, now: Value): Value =>
+  was !== undefined && JSON.stringify(was) === JSON.stringify(now) ? was : now;
+
+/** the reading order as the server has it now (followReview.ts): the
+    review's own chapters replaced, the page's own - the live one, the
+    commit bar's - made again over them */
+export const takeChapters = (live: LiveChapters): void => {
+  // a file the page has no row for yet - named in the reading order since
+  // the review was built - waits for one
+  const hasRow = (path: string, commit: string | undefined): boolean => {
+    const key = sideKey(path, commit);
+    return sides[key] !== undefined || images[key] !== undefined || stats[key] !== undefined;
+  };
+  const chapters = groupsOfLive(live).flatMap((group) => {
+    const items = group.items.filter((item) => hasRow(item.path, group.commit));
+    return (
+      items.length === group.items.length ? [group]
+      : items.length === 0 ? []
+      : [{ ...group, items }]
+    );
+  });
+  allGroups = [...chapters, ...allGroups.filter((group) => group.live === true)];
+  countCommitsByPath();
+  composeStops();
+};
+
 export const selectReview = (key: string): void => {
   const { review, block } = carriedReview(key);
   activeReview = review;
@@ -177,23 +194,25 @@ export const selectReview = (key: string): void => {
   } = payload);
   allGroups = payload.groups;
   commits = payload.commits ?? [];
-  commitsByPath = new Map();
-  for (const group of groups) {
-    if (group.commit === undefined) {
-      continue;
-    }
-    for (const item of group.items) {
-      commitsByPath.set(item.path, [
-        ...(commitsByPath.get(item.path) ?? []),
-        group.commit,
-      ]);
-    }
-  }
+  countCommitsByPath();
+  inView = new Map();
+  filesById = new Map();
   recordReviewInUrl(key);
   const asked = commitKeyFromUrl();
   // a commit rewritten since the url named it: what it became
   const wanted = asked === undefined ? undefined : rewrittenTo(asked);
   selectCommit(wanted !== undefined && commits.some((commit) => commit.sha === wanted) ? wanted : undefined);
+};
+
+/** the review's build as the server has it now (followReview.ts): what the
+    payload says beyond its chapters and rows - its refs, moved code, links,
+    images, commits - taken in over what the page had. Its rows and chapters
+    are state of their own, and stay as they are */
+export const takeBuilt = (shellEntry: ShellReview, built: Omit<ReviewPayload, "groups" | "sides" | "stats">): void => {
+  Object.assign(activeReview, shellEntry);
+  payload = { ...built, groups: payload.groups, sides, stats };
+  ({ meta, moves, renamedFrom, leftOut, links, images, repoRoot, conflict, packages, packageScope } = payload);
+  composeStops();
 };
 
 /* the change as it is now, for the review's own whole-range rows: a listed
@@ -239,47 +258,48 @@ export const selectCommit = (sha: string | undefined): void => {
     sha === undefined ?
       allGroups.filter((group) => group.stop !== true)
     : allGroups.filter((group) => group.commit === sha);
-  // each chapter's key: what it is, not where it sits - the commit it reads
-  // (by its identity: a commit rewritten under the page is the same one),
-  // and its title (or that it is the live one), a repeat told apart by count
+  // each chapter's key: what it is, not where it sits (liveReview.ts) - the
+  // commit it reads by its identity: a commit rewritten under the page is
+  // the same one (rewrites.ts)
   const identity = identitiesOf(chosen.flatMap((group) => (group.commit === undefined ? [] : [group.commit])));
   const named = (commit: string | undefined): string | undefined => (commit === undefined ? undefined : (identity.get(commit) ?? commit));
-  const seen = new Map<string, number>();
-  const keyed = chosen.map((group) => {
-    const name = `${named(group.commit) ?? ""}|${group.live === true ? "\u0000live" : group.title}`;
-    const count = seen.get(name) ?? 0;
-    seen.set(name, count + 1);
-    return { group, key: count === 0 ? name : `${name}#${count}` };
-  });
-  const inViewKeyed = keyed
-    .map(({ group, key }) => ({ key, group:
-      group.commit !== undefined ? group : (
-        {
-          ...group,
-          items: group.items
-            .filter((item) => !notInScope.has(item.path))
-            .map((item) => {
-              const now = statusNow.get(item.path);
-              return now === undefined || now === item.status ? item : { ...item, status: now };
-            }),
-        }
-      ),
-    }))
+  const keys = chapterKeysOf(chosen, (commit) => named(commit) ?? commit);
+  const inViewKeyed = chosen
+    .map((group, index) => {
+      const key = keys[index] ?? String(index);
+      const now =
+        group.commit !== undefined ? group : (
+          {
+            ...group,
+            items: group.items
+              .filter((item) => !notInScope.has(item.path))
+              .map((item) => {
+                const status = statusNow.get(item.path);
+                return status === undefined || status === item.status ? item : { ...item, status };
+              }),
+          }
+        );
+      return { key, group: sameAs(inView.get(key), now) };
+    })
     .filter(({ group }) => group.items.length > 0);
-  const inView = inViewKeyed.map(({ group }) => group);
+  inView = new Map(inViewKeyed.map(({ key, group }) => [key, group]));
   groupKeys = inViewKeyed.map(({ key }) => key);
-  groups = inView;
-  files = inView.flatMap((group, groupIndex) =>
-    group.items.map((item) => ({
-      ...item,
-      groupIndex,
+  groups = inViewKeyed.map(({ group }) => group);
+  files = groups.flatMap((group, groupIndex) =>
+    group.items.map((item) => {
       // by what it is, not where it sits: rows leaving and rejoining the view
       // mustn't move open diffs and folds onto their neighbours - nor a
       // commit rewritten under it make it another row
-      id: sideKey(item.path, named(group.commit)),
-      ...(group.commit === undefined ? {} : { commit: group.commit }),
-    })),
+      const id = sideKey(item.path, named(group.commit));
+      return sameAs(filesById.get(id), {
+        ...item,
+        groupIndex,
+        id,
+        ...(group.commit === undefined ? {} : { commit: group.commit }),
+      });
+    }),
   );
+  filesById = new Map(files.map((file) => [file.id, file]));
   total = files.length;
   recordCommitInUrl(sha);
 };

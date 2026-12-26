@@ -45,6 +45,17 @@ const replaced = new Map<string, { side: Side; counts: [number, number] | undefi
 let overlaidOn: typeof sides | undefined;
 let taken: Record<string, HeldState> | undefined;
 
+/** a row as the server has it now, where held content shows over it: kept
+    for when the held edits go, and true - the held content stays */
+export const takeUnderHeld = (key: string, side: Side | undefined, counts: [number, number]): boolean => {
+  const was = replaced.get(key);
+  if (was === undefined) {
+    return false;
+  }
+  replaced.set(key, { ...was, side: side ?? was.side, counts });
+  return true;
+};
+
 /** a row's content now, into the editor showing it - unless that editor has
     edits of its own not yet saved, which win */
 const showIn = (key: string, after: string, sha: string, counts: [number, number]): void => {

@@ -14,7 +14,6 @@ import { liveEditors } from "./liveEditors.ts";
 import { activeReview, activeReviewIsEditable, committedSides, server, shell, sides, stats } from "./payload.ts";
 import { type EditIndex, type ShellReview, stackSignature } from "./ReviewPayload.ts";
 import { resetHolds } from "./heldSync.ts";
-import { rereadLiveFiles } from "./scopeSync.ts";
 import { resetStops } from "./stopSync.ts";
 import { bumpPayloadVersion, makeStore } from "./stores.ts";
 
@@ -78,7 +77,6 @@ const takeCheckoutIn = async (now: CheckoutNow): Promise<void> => {
     }
     resetStops();
     resetHolds();
-    await rereadLiveFiles();
   }
   bumpPayloadVersion();
 };
@@ -91,7 +89,7 @@ export type StackState = { order: string[]; byKey: Record<string, ShellReview>; 
  * the stack as the server has it now, taken in where the reader is: a PR
  * that joined gets its pill, one that left loses it, and one that moved is
  * fetched afresh when it is next opened. The PR being read stays as it is -
- * its own rebuild is rebuildSync's - and, if it left the stack, stays in
+ * its own moves are followReview.ts's - and, if it left the stack, stays in
  * view, saying so, until another is picked
  */
 export const followStack = (part: StackState | null | undefined): boolean => {
