@@ -2032,6 +2032,9 @@ const runAction = (action: string, review: string | undefined, args: Record<stri
     // the busy button comes back over what it did, never over what it undid
     if (movesTheRepo.has(action)) {
       await syncRepo();
+      // and the reviews' chapters and rows with it: the commit being read
+      // is what it became when the button comes back
+      await followReviews();
     }
     return done;
   });
@@ -2567,10 +2570,33 @@ const liveReviews = new LiveReviews(liveHub, reviewPage.repo, {
 });
 liveHub.onWatching = (reviews) => liveReviews.watch(reviews);
 let following: Promise<void> | undefined;
-setInterval(() => {
-  following ??= liveReviews.follow().finally(() => {
-    following = undefined;
+let followQueued: Promise<void> | undefined;
+
+/** liveReviews.follow, one at a time: asked while one runs, the one after
+    it - what the asker wants followed may have happened after the running
+    one looked */
+const followReviews = (): Promise<void> => {
+  if (following === undefined) {
+    following = liveReviews
+      .follow()
+      .catch((error: unknown) => {
+        console.error(`  following the reviews failed: ${(error as Error).message.split("\n")[0]}`);
+      })
+      .finally(() => {
+        following = undefined;
+      });
+    return following;
+  }
+  followQueued ??= following.then(() => {
+    followQueued = undefined;
+    return followReviews();
   });
+  return followQueued;
+};
+setInterval(() => {
+  if (following === undefined) {
+    void followReviews();
+  }
 }, 1_000).unref();
 
 const server = createServer((request, response) => {
