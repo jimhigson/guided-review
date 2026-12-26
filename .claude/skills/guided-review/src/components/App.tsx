@@ -21,15 +21,7 @@ import { type ReviewFile, uncommittedRef } from "../ReviewPayload.ts";
 import { keepPlace, placeToRestore, scrollBackTo } from "../readingPlace.ts";
 import { holdActiveFile, scrollToRow, watchRows } from "../rowNodes.ts";
 import { payloadVersionStore, useStore } from "../stores.ts";
-import {
-  adoptTicks,
-  changedSinceRead,
-  clearChangedSinceRead,
-  markReadAgain,
-  saveTicks,
-  setCurrentTicks,
-  withMembership,
-} from "../ticks.ts";
+import { changedSinceRead, clearAllTicks, setTicks, tickedStore, withMembership } from "../ticks.ts";
 import { filePathFromUrl, recordFileInUrl } from "../urlState.ts";
 import { Group } from "./Group.tsx";
 import { Header } from "./Header.tsx";
@@ -40,8 +32,6 @@ import { ActionOutputs } from "./ActionOutputs.tsx";
 import { contentsWouldOverlay, Layout, useContentsOverlays } from "./Layout.tsx";
 import { StrayComments } from "./StrayComments.tsx";
 import { Toasts } from "./Toasts.tsx";
-
-export type AppProps = { initialTicks: Set<string> };
 
 /** what counts as typing into something, for Space to leave alone */
 const typingInto = "input, textarea, select, [contenteditable=''], [contenteditable='true'], .monaco-editor";
@@ -61,27 +51,19 @@ window.addEventListener(
 );
 const justTyped = (): boolean => Date.now() - typedAt < 1_500;
 
-/** ticking a file already ticked, and changed since, reads it again: what it
-    shows now is what is read - the row's "Mark read". Half becomes ticked */
-const readAgain = (key: string): void => {
-  if (changedSinceRead.get().has(key)) {
-    markReadAgain(key);
-  } else {
-    clearChangedSinceRead(key);
-  }
-};
-
 /** a chapter in view's key - see payload.ts */
 const groupKeyAt = (index: number): string => groupKeys[index] ?? `#${index}`;
 
-export const App = ({ initialTicks }: AppProps) => {
+export const App = () => {
   // files coming into scope add rows, and the list renders again for them
   const payloadVersion = useStore(payloadVersionStore);
   // the file a url or a reload asks to land back on - never folded away or
   // hidden behind a closed group, whatever ticked/read state says otherwise
   const restoredFile = files.find((file) => file.path === filePathFromUrl());
 
-  const [ticked, setTicked] = useState(initialTicks);
+  // the server's, with the reader's own shown at once (ticks.ts). Ticking a
+  // file changed since it was read reads it again - half becomes ticked
+  const ticked = useStore(tickedStore);
   // the page reloading - for review edits committed, new page code, the
   // reader's own reload - comes back as the reader left it: folds, open
   // diffs, the file being read, the scroll. See readingPlace.ts
@@ -169,25 +151,7 @@ export const App = ({ initialTicks }: AppProps) => {
       }),
     [],
   );
-  const loaded = useRef(false);
   const overlays = useContentsOverlays();
-
-  // the review this page is of: it is remounted for another, and until then
-  // what it holds is this one's, whichever review is loading
-  const ownReview = useRef(reviewId).current;
-  useEffect(() => {
-    if (ownReview !== reviewId) {
-      return;
-    }
-    // what a file changing on disk checks to know whether it had been read
-    setCurrentTicks(ticked);
-    // the first run is the state that was just read back, and writing it
-    // straight out again would only race the poll with itself
-    if (loaded.current) {
-      saveTicks(ticked, ownReview);
-    }
-    loaded.current = true;
-  }, [ticked]);
 
   // a read file whose diff changed stays read - what was read still was -
   // but unfolds, so the change is there to see: its diff marks which of its
@@ -213,63 +177,36 @@ export const App = ({ initialTicks }: AppProps) => {
     [],
   );
 
-  // another tab on this review moving the file on under us: take its ticks, and
-  // fold away whatever it has read since - but never unfold anything, or it
-  // would reopen files deliberately folded here
-  useEffect(
-    () =>
-      adoptTicks.subscribe(() => {
-        const fresh = adoptTicks.get();
-        // newly ticked elsewhere - another tab, an agent - is read as of now
-        // there (one ticked again of another diff, takeEntries has cleared)
-        for (const key of fresh) {
-          if (!ticked.has(key)) {
-            clearChangedSinceRead(key);
-          }
-        }
-        setTicked(fresh);
-        setCollapsed((folded) =>
-          files.reduce(
-            (set, file) =>
-              fresh.has(tickKeyOf(file)) && !ticked.has(tickKeyOf(file)) ?
-                withMembership(set, file.id, true)
-              : set,
-            folded,
-          ),
-        );
-      }),
-    [ticked],
-  );
+  // ticked elsewhere - another tab, an agent: fold away whatever it has read
+  // since - but never unfold anything, or it would reopen files deliberately
+  // folded here
+  const tickedBefore = useRef(ticked);
+  useEffect(() => {
+    const before = tickedBefore.current;
+    tickedBefore.current = ticked;
+    if (before === ticked) {
+      return;
+    }
+    setCollapsed((folded) =>
+      files.reduce(
+        (set, file) => (ticked.has(tickKeyOf(file)) && !before.has(tickKeyOf(file)) ? withMembership(set, file.id, true) : set),
+        folded,
+      ),
+    );
+  }, [ticked]);
 
   const tickFile = (file: ReviewFile, on: boolean) => {
     // reading every commit at once, a file read in one of them is read in all
     // of them: the tick is against the file of a commit, and this is all the
     // commits it is in
-    setTicked((previous) =>
-      tickKeysOf(file).reduce((set, key) => withMembership(set, key, on), previous),
-    );
-    if (on) {
-      for (const key of tickKeysOf(file)) {
-        readAgain(key);
-      }
-    }
+    setTicks(tickKeysOf(file), on);
     // reading a file folds it away; changing your mind brings it back
     setCollapsed((previous) => withMembership(previous, file.id, on));
   };
 
   const tickGroup = (index: number, on: boolean) => {
     const groupFiles = filesInGroup(index);
-    if (on) {
-      for (const key of groupFiles.flatMap(tickKeysOf)) {
-        readAgain(key);
-      }
-    }
-    setTicked((previous) =>
-      groupFiles.reduce(
-        (set, file) => tickKeysOf(file).reduce((inner, key) => withMembership(inner, key, on), set),
-        previous,
-      ),
-    );
+    setTicks(groupFiles.flatMap(tickKeysOf), on);
     setCollapsed((previous) =>
       groupFiles.reduce((set, file) => withMembership(set, file.id, on), previous),
     );
@@ -395,7 +332,7 @@ export const App = ({ initialTicks }: AppProps) => {
       }
     },
     clearTicks() {
-      setTicked(new Set());
+      clearAllTicks();
       setCollapsed(new Set());
       setClosedGroups(new Set());
     },

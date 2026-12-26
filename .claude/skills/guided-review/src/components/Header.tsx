@@ -3,7 +3,8 @@ import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { diffViewStore, setDiffView, threeWayAvailable } from "../diffView.ts";
 import { editors, editorStore, type EditorId, setEditor } from "../editor.ts";
 import faviconUrl from "../favicon.png";
-import { notesAsMarkdown, notesStore } from "../notes.ts";
+import { act } from "../live.ts";
+import { notesAsMarkdown } from "../notes.ts";
 import { offlineStore } from "../offline.ts";
 import { activeReview, files, meta, server, shell, tickKeyOf, total } from "../payload.ts";
 import { pushesStore, pushLabel, pushTip, unpushedStore } from "../pushState.ts";
@@ -57,13 +58,9 @@ export const Header = ({ state }: HeaderProps) => {
   };
 
   const handOff = async () => {
-    const response = await fetch("/handoff", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "X-Review-Token": server?.token ?? "" },
-      body: JSON.stringify(notesStore.get()),
-    }).catch(() => undefined);
-    const result =
-      response?.ok === true ? ((await response.json()) as { count: number }) : undefined;
+    // the notes as the server has them, an agent's latest word and all
+    const answer = await act("handoff", {});
+    const result = answer.status === 200 ? (answer.result as { count: number }) : undefined;
     setHandoffLabel(
       result === undefined ? "Send failed"
       : result.count === 0 ? "No notes yet"

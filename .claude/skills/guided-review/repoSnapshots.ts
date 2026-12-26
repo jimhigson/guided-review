@@ -26,6 +26,9 @@ export type StoreSnapshot = {
   stops?: ReviewStop[] | null;
   /** its ticked rows whose diff isn't the one ticked */
   changed: string[];
+  /** the same, each with the id it was ticked as - judged against the ticks
+      file as it was then, so a tick moved on since isn't taken for half */
+  half: Record<string, string>;
   /** its rows as its page shows them now, by tick key (repoRead.ts rowsOf) */
   rows: string[];
   /** how many of them are ticked, and of those, changed since */
@@ -69,6 +72,8 @@ export class RepoSnapshots {
   #shell: { shell: ReaderShell; stores: StoreLike[] } | undefined;
   #seq = 0;
   #waiting = new Map<number, { resolve: (snapshot: RepoSnapshot) => void; reject: (error: Error) => void }>();
+  #asked = new Map<number, { resolve: (answer: unknown) => void; reject: (error: Error) => void }>();
+  #listeners = new Set<(snapshot: RepoSnapshot, started: number) => void>();
   #current: Promise<RepoSnapshot> | undefined;
   #currentStarted = 0;
   #next: Promise<RepoSnapshot> | undefined;
@@ -86,7 +91,17 @@ export class RepoSnapshots {
   #start(): Worker {
     const worker = new Worker(new URL("./repoWorker.ts", import.meta.url), { workerData: { repo: this.#repo } });
     worker.unref();
-    worker.on("message", (message: { type: "snapshot"; seq: number; snapshot?: RepoSnapshot; error?: string }) => {
+    worker.on("message", (message: { type: "snapshot" | "answer"; seq: number; snapshot?: RepoSnapshot; answer?: unknown; error?: string }) => {
+      if (message.type === "answer") {
+        const asker = this.#asked.get(message.seq);
+        this.#asked.delete(message.seq);
+        if (message.error === undefined) {
+          asker?.resolve(message.answer ?? undefined);
+        } else {
+          asker?.reject(new Error(message.error));
+        }
+        return;
+      }
       const waiter = this.#waiting.get(message.seq);
       this.#waiting.delete(message.seq);
       if (message.snapshot === undefined) {
@@ -101,10 +116,11 @@ export class RepoSnapshots {
     worker.on("exit", () => {
       // a worker that died takes its unanswered asks with it; the next ask
       // starts another
-      for (const waiter of this.#waiting.values()) {
+      for (const waiter of [...this.#waiting.values(), ...this.#asked.values()]) {
         waiter.reject(new Error("the repo worker stopped"));
       }
       this.#waiting.clear();
+      this.#asked.clear();
       this.#worker = undefined;
     });
     if (this.#shell !== undefined) {
@@ -149,8 +165,30 @@ export class RepoSnapshots {
       if (started >= this.#latestStarted) {
         this.#latest = snapshot;
         this.#latestStarted = started;
+        for (const listener of this.#listeners) {
+          listener(snapshot, started);
+        }
       }
       return snapshot;
+    });
+  }
+
+  /** told of every snapshot newer than the last, as it comes, with when it
+      began to be worked out (performance.now) */
+  onSnapshot(listener: (snapshot: RepoSnapshot, started: number) => void): void {
+    this.#listeners.add(listener);
+  }
+
+  /** a question about one review's ticks, answered by the worker, which has
+      its rows' sides: `settle` gives every tick that doesn't say what it is
+      of the row's id now (repoRead.ts settleTicks), `restamp` moves a tick
+      on with the reader's own save (restampOwnSave). In turn with snapshots */
+  ask(question: { type: "settle"; store: string; entries: unknown[] | null } | { type: "restamp"; store: string; key: string; sha: string; was: string; now: string }): Promise<unknown> {
+    this.#worker ??= this.#start();
+    const seq = ++this.#seq;
+    this.#worker.postMessage({ ...question, seq });
+    return new Promise((resolve, reject) => {
+      this.#asked.set(seq, { resolve, reject });
     });
   }
 

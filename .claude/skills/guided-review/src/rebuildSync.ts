@@ -27,7 +27,6 @@ import { resetLiveFiles } from "./scopeSync.ts";
 import { loadStopSides, resetStops } from "./stopSync.ts";
 import { resetHolds } from "./heldSync.ts";
 import { bumpPayloadVersion, toast } from "./stores.ts";
-import { markChangedSinceRead } from "./ticks.ts";
 
 /** what the server says the page it serves was built at */
 export type ServerBuild = {
@@ -130,11 +129,6 @@ export const followBuild = async (build: ServerBuild | undefined): Promise<void>
         editor.applyBefore(side.before, stats[key] ?? [0, 0], editable ? undefined : side.after, editable ? undefined : side.sha);
         editor.refreshMoves();
       }
-    }
-    // every row up to date: a read one whose diff isn't the one read is no
-    // longer read
-    for (const key of Object.keys(sides)) {
-      markChangedSinceRead(key);
     }
     // taken in without a word: what changed is there to see, and the PR's
     // pill pulsed while it was read

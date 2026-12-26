@@ -11,6 +11,7 @@
  * ticks file and the build for what changed since it was ticked.
  */
 
+import { execFileSync } from "node:child_process";
 import { statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parentPort, workerData } from "node:worker_threads";
@@ -20,6 +21,7 @@ import {
   readText,
   RepoReader,
   type ReaderShell,
+  type RowContext,
   rowsOf,
   scopeNews,
   type StoreLike,
@@ -54,7 +56,19 @@ const refsNow = (headText: string): string =>
     line. Without optional locks: a background read must never hold the
     index lock while the reader runs git themselves */
 const worktreeNow = (): string => {
-  const status = gitOut(repo, "--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all") ?? "";
+  // not trimmed: the first entry's status starts with a space where the
+  // index has no change (" M a.ts"), and its path is after the first three
+  let status: string;
+  try {
+    status = execFileSync("git", ["--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all"], {
+      cwd: repo,
+      encoding: "utf8",
+      maxBuffer: 512 * 1_024 * 1_024,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+  } catch {
+    status = "";
+  }
   const stamps = status
     .split("\0")
     .filter((entry) => entry.length > 3)
@@ -73,8 +87,19 @@ const cache: {
   worktreeKey: string;
   /** per store: its stops, and what they were worked out at */
   stops: Map<string, { key: string; stops: StoreSnapshot["stops"] }>;
-  changed: Map<string, { key: string; changed: string[] }>;
-} = { refsKey: "", shellVersion: -1, global: undefined, perStore: new Map(), worktreeKey: "", stops: new Map(), changed: new Map() };
+  /** per store: its ticks judged (repoRead.ts ticksJudged), and what at */
+  judged: Map<string, { key: string; half: Record<string, string> }>;
+} = { refsKey: "", shellVersion: -1, global: undefined, perStore: new Map(), worktreeKey: "", stops: new Map(), judged: new Map() };
+
+/** what a store's rows are judged against, as the last snapshot read it */
+const contextOf = (store: StoreLike): RowContext => {
+  const editable = cache.global?.editable ?? reader.editable();
+  return {
+    onDisk: store.id === editable.reviewId,
+    holds: cache.global?.holds ?? reader.holds(),
+    scope: cache.perStore.get(store.id)?.scope,
+  };
+};
 
 /** the keys a ticks file holds, either shape */
 const tickedKeys = (file: string): Set<string> =>
@@ -154,12 +179,16 @@ const snapshot = (ask: SnapshotAsk): RepoSnapshot => {
         cache.stops.set(store.id, { key, stops });
       }
     }
-    const changedKey = `${htmlStamp}|${mtimeOf(store.ticksFile)}|${onDisk ? `${refsKey}|${worktreeKey}` : ""}`;
-    let changed = cache.changed.get(store.id);
-    if (changed?.key !== changedKey) {
-      changed = { key: changedKey, changed: reader.changedSinceTicked(store, onDisk) };
-      cache.changed.set(store.id, changed);
+    // its ticks judged again whenever what they are judged against moved:
+    // the build, the ticks, the refs (commits, kept edits), and the disk
+    // where the checkout is this review
+    const judgedKey = `${htmlStamp}|${mtimeOf(store.ticksFile)}|${refsKey}|${onDisk ? worktreeKey : ""}`;
+    let judged = cache.judged.get(store.id);
+    if (judged?.key !== judgedKey) {
+      judged = { key: judgedKey, half: reader.ticksJudged(store, contextOf(store)) };
+      cache.judged.set(store.id, judged);
     }
+    const changed = { changed: Object.keys(judged.half) };
     // its rows, and how many of them are read: a tick of a file no longer
     // in the review is no part of reading it
     const facts = reader.factsOf(store.id);
@@ -171,6 +200,7 @@ const snapshot = (ask: SnapshotAsk): RepoSnapshot => {
       ...at,
       ...(stops === undefined ? {} : { stops }),
       changed: changed.changed,
+      half: judged.half,
       rows,
       progress: { ticked: done.length, total: rows.length, changed: done.filter((key) => since.has(key)).length },
       news: facts === undefined || at.scope === null ? [] : scopeNews(facts, at.scope),
@@ -188,13 +218,35 @@ const snapshot = (ask: SnapshotAsk): RepoSnapshot => {
 
 type Inbound =
   | { type: "shell"; shell: ReaderShell; stores: StoreLike[] }
-  | { type: "refresh"; seq: number; ask: SnapshotAsk };
+  | { type: "refresh"; seq: number; ask: SnapshotAsk }
+  | { type: "settle"; seq: number; store: string; entries: unknown[] | null }
+  | { type: "restamp"; seq: number; store: string; key: string; sha: string; was: string; now: string };
+
+/** a ticks question about one store, answered off the main thread: the
+    rows' sides it needs are the build's, the disk's and git's */
+const answer = (message: Exclude<Inbound, { type: "shell" | "refresh" }>): unknown => {
+  const store = stores.find((each) => each.id === message.store);
+  if (store === undefined) {
+    return undefined;
+  }
+  return message.type === "settle" ?
+      reader.settleTicks(store, message.entries, contextOf(store))
+    : reader.restampOwnSave(store, message.key, message.sha, message.was, message.now, contextOf(store));
+};
 
 parentPort?.on("message", (message: Inbound) => {
   if (message.type === "shell") {
     reader.setShell(message.shell);
     stores = message.stores;
     shellVersion += 1;
+    return;
+  }
+  if (message.type !== "refresh") {
+    try {
+      parentPort?.postMessage({ type: "answer", seq: message.seq, answer: answer(message) ?? null });
+    } catch (error) {
+      parentPort?.postMessage({ type: "answer", seq: message.seq, error: (error as Error).stack ?? String(error) });
+    }
     return;
   }
   try {

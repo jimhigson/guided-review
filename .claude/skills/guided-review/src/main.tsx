@@ -13,19 +13,15 @@ import { followHolds } from "./heldSync.ts";
 import { followUnpushed } from "./pushState.ts";
 import { followRebuildProgress } from "./rebuildProgress.ts";
 import { type CheckoutNow, followCheckout } from "./checkoutSync.ts";
-import { startLive, watchReviews } from "./live.ts";
+import { act, reviewArrived, startLive, watchReviews } from "./live.ts";
 import { readerBusy } from "./readerBusy.ts";
 import "./selfUpdate.ts";
 import { type HeldEdits, type PushState, type RebuildProgress, type ReviewStop, type ShellReview } from "./ReviewPayload.ts";
 import { imageStatsStore, startImageStatsSweep } from "./imageDiff/imageStats.ts";
 import { liveEditors } from "./liveEditors.ts";
 import { followPageTheme } from "./monacoLoader.ts";
-import { fetchNotes, loadNotes, messagesOf, type Note, noteAt, type Notes, notesStore, saveNotes } from "./notes.ts";
-import { githubStore, loadGithub } from "./github.ts";
-import { actionsStore, loadActions, takeActions } from "./actionsStore.ts";
-import { loadingStore, setLoading, switchingStore } from "./loading.ts";
-import { type ActionOutputs } from "./actionTypes.ts";
-import { type GithubReview } from "./githubTypes.ts";
+import { onNotesFromElsewhere } from "./notes.ts";
+import { switchingStore } from "./loading.ts";
 import {
   activeReview,
   activeReviewIsEditable,
@@ -43,36 +39,27 @@ import { toast } from "./stores.ts";
 // applies the remembered theme as a side effect of import, ahead of the
 // first render
 import "./theme.ts";
-import {
-  adoptTicks,
-  checkTickedFiles,
-  currentTicks,
-  fetchTicks,
-  getLastFromServer,
-  loadTicks,
-  setCurrentTicks,
-  setLastFromServer,
-  takeEntries,
-  type TickEntry,
-  ticksAreInFlight,
-  tickWritesStarted,
-  ticksSignature,
-} from "./ticks.ts";
+import { followTicks } from "./ticks.ts";
 import "./page.css";
 
 /* ---- the page follows the working tree ------------------------------------
-   an agent acting on a note shows up here within a couple of seconds, in the
-   diff and in the note's own thread */
+   an agent acting on a note shows up here at once, in the note's own thread
+   (its notes, ticks, PR comments and CI outputs come over the socket -
+   live.ts), and in the diff within a couple of seconds */
+
+/** the review's own state the page draws its rows with: in before it does */
+const rowsNeed = ["ticks", "marks", "notes"] as const;
+
+// a thread an agent answered draws again in an open editor
+onNotesFromElsewhere(() => {
+  for (const editor of liveEditors.values()) {
+    editor.refreshNotes();
+  }
+});
 
 type ServerState = {
   /** which page code the server serves now */
   client?: string;
-  notes: Notes;
-  ticked: TickEntry[];
-  /** the PR's comments, when this review has a PR and prComments.ts has read it */
-  github?: GithubReview | null;
-  /** what the PR's CI said, where the repo's .guidedReview/config.json asks */
-  actions?: ActionOutputs | null;
   /** path -> the sha its content currently hashes to on disk */
   files: Record<string, string>;
   /** what the page the server now serves was built at */
@@ -96,21 +83,7 @@ type ServerState = {
   rebuild?: RebuildProgress | null;
 };
 
-const agentSaid = (state: ServerState) =>
-  Object.entries(state.notes).flatMap(([path, forPath]) =>
-    forPath.flatMap((note: Note) => {
-      const was = messagesOf(noteAt(path, note.line)).length;
-      return messagesOf(note)
-        .slice(was)
-        .filter((message) => message.from === "agent")
-        .map((message) => ({ path, line: note.line, message }));
-    }),
-  );
-
 let missedPolls = 0;
-
-/** the ticked files have been checked against the diffs they were ticked of */
-let ticksChecked = false;
 
 const reviewQuery = (): string => `?review=${encodeURIComponent(reviewId)}`;
 
@@ -121,20 +94,10 @@ const pollState = async (): Promise<void> => {
   // file-content sync only applies to the review the served checkout can edit
   const paths = activeReviewIsEditable() ? trackedPaths() : [];
   const polledFor = reviewId;
-  // a tick written while this is out makes its answer the file as it was
-  const writesBefore = tickWritesStarted();
-  // what the page has of the PR's comments and CI outputs already: they
-  // come back only when they are something else - they are big, and seldom
-  // change
-  const loading = loadingStore.get();
   const response = await fetch(`/state${reviewQuery()}`, {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-Review-Token": server.token },
-    body: JSON.stringify({
-      paths,
-      ...(loading.github ? {} : { githubAt: githubStore.get()?.fetchedAt ?? null }),
-      ...(loading.actions ? {} : { actionsAt: actionsStore.get()?.fetchedAt ?? null }),
-    }),
+    body: JSON.stringify({ paths }),
   }).catch(() => undefined);
 
   if (response?.ok !== true) {
@@ -147,8 +110,8 @@ const pollState = async (): Promise<void> => {
     return;
   }
   if (missedPolls >= 3) {
-    // what couldn't be saved while it was away goes now
-    void saveNotes();
+    // what couldn't be saved while it was away goes now - notes and ticks
+    // go as the socket is back
     for (const editor of liveEditors.values()) {
       void editor.saveNow();
     }
@@ -156,39 +119,10 @@ const pollState = async (): Promise<void> => {
   missedPolls = 0;
 
   const state = (await response.json()) as ServerState;
-  // the reader switched review while this was asked: its ticks and notes
-  // are the other review's, and taken here they would be saved as this one's
+  // the reader switched review while this was asked: its files are the
+  // other review's
   if (reviewId !== polledFor) {
     return;
-  }
-
-  // a tick made in another tab on this review; while this one has a write in
-  // flight the file is the stale side, so leave it alone
-  const incoming = ticksSignature(state.ticked ?? []);
-  if (incoming !== getLastFromServer() && !ticksAreInFlight() && tickWritesStarted() === writesBefore) {
-    setLastFromServer(incoming);
-    adoptTicks.set(takeEntries(state.ticked ?? []));
-  }
-
-  if (JSON.stringify(state.notes) !== JSON.stringify(notesStore.get())) {
-    notesStore.set(state.notes);
-    for (const editor of liveEditors.values()) {
-      editor.refreshNotes();
-    }
-  }
-
-  if ("github" in state && JSON.stringify(state.github ?? null) !== JSON.stringify(githubStore.get() ?? null)) {
-    githubStore.set(state.github ?? undefined);
-  }
-  if ("actions" in state) {
-    takeActions(state.actions);
-  }
-  // either, come with the poll, is in: nothing more to wait for
-  if ("github" in state) {
-    setLoading("github", false);
-  }
-  if ("actions" in state) {
-    setLoading("actions", false);
   }
 
   await reconcileFiles(state.files);
@@ -203,23 +137,16 @@ const pollState = async (): Promise<void> => {
     followCheckout(state.checkout, state.stack);
   }
   followUnpushed(state.unpushed, state.pushes);
-  // with the rows now as the disk has them, every ticked file is checked
-  // against what it was ticked of - it may have changed while no page was
-  // open on it. Not before: the build's copy of a file with uncommitted
-  // work is no change at all
-  if (!ticksChecked) {
-    ticksChecked = true;
-    checkTickedFiles();
-  }
 };
 
-
-const mountApp = (root: HTMLElement, initialTicks: Set<string>): void => {
+const mountApp = (root: HTMLElement): void => {
   document.title = meta.title;
   // keyed by review: switching remounts the whole tree, so every component
   // re-reads payload.ts's live bindings
-  render(<App key={reviewId} initialTicks={initialTicks} />, root);
+  render(<App key={reviewId} />, root);
 };
+
+const timeout = (ms: number): Promise<false> => new Promise((resolve) => setTimeout(() => resolve(false), ms));
 
 const main = async (): Promise<void> => {
   // the page's one connection: the server's state, and every change to it
@@ -245,10 +172,11 @@ const main = async (): Promise<void> => {
     // review in view meanwhile is still the last one, whole, and anything
     // done in it is that one's
     const target = shell.reviews.find((review) => review.key === key)?.reviewId;
-    const [loaded, fetchedTicks, notes] = await Promise.all([
+    const [loaded] = await Promise.all([
       loadReview(key),
-      server === undefined || target === undefined ? undefined : fetchTicks(target),
-      server === undefined || target === undefined ? undefined : fetchNotes(target),
+      // its ticks, which of them are half, and its notes, as the server
+      // has them - watched alongside the review in view until it switches
+      server === undefined || target === undefined ? undefined : reviewArrived(target, rowsNeed, 3_000),
     ]);
     if (attempt !== showing) {
       return false;
@@ -268,21 +196,12 @@ const main = async (): Promise<void> => {
       return false;
     }
     selectReview(key);
-    // the socket sends this review's state now
+    // the socket sends this review's state now, and what the page draws
+    // from it is this review's
     watchReviews([reviewId]);
-    ticksChecked = false;
+    followTicks();
     imageStatsStore.set({});
-    if (notes !== undefined) {
-      notesStore.set(notes);
-    }
-    // the last review's, until this one's come
-    githubStore.set(undefined);
-    actionsStore.set(undefined);
-    void loadGithub();
-    void loadActions();
-    const ticks = await loadTicks(fetchedTicks);
-    setCurrentTicks(ticks);
-    mountApp(root, ticks);
+    mountApp(root);
     switchingStore.set(undefined);
     // the stack bar, remounted with it, asks for the stack's summary
     startImageStatsSweep();
@@ -308,22 +227,24 @@ const main = async (): Promise<void> => {
     // time it is read - its rows can't draw a diff without them
     void (sha === undefined ? Promise.resolve() : loadStopSides(sha)).then(() => {
       selectCommit(sha);
-      mountApp(root, currentTicks());
+      mountApp(root);
     });
   });
 
-  void loadGithub();
-  void loadActions();
-  const [initialTicks] = await Promise.all([loadTicks(), loadNotes()]);
-  setCurrentTicks(initialTicks);
-  // the first poll in before the first paint: what moved since the build,
-  // and which read files changed since they were read, come with it - drawn
-  // without it, a chapter would show read and then, a moment later, half
-  // read. Not waited on for long: a server slow to answer still gets a page
+  followTicks();
+  // the review's ticks, and which read files changed since they were read,
+  // in before the first paint - judged by the server just now, against the
+  // rows as they are now - and the first poll, with what moved since the
+  // build: drawn without them, a chapter would show read and then, a moment
+  // later, half read. Not waited on for long: a server slow to answer still
+  // gets a page
   if (server !== undefined) {
-    await Promise.race([pollState(), new Promise((resolve) => setTimeout(resolve, 1_000))]);
+    await Promise.all([
+      Promise.race([pollState(), timeout(1_000)]),
+      reviewArrived(reviewId, rowsNeed, 3_000).then((arrived) => (arrived ? Promise.race([act("judge", {}), timeout(3_000)]) : false)),
+    ]);
   }
-  mountApp(root, initialTicks);
+  mountApp(root);
 
   // the %-of-pixels summaries fill in behind the first paint
   startImageStatsSweep();

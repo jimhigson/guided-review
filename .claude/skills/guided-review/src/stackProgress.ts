@@ -2,7 +2,7 @@
    beside it in the stack bar - and ticking a whole one at once from there.
    Only the active review's ticks change live in this page. Served, the
    server counts a sibling's (stackSummary.ts) and ticks one whole
-   (POST /ticks-all), from the review it keeps - the page holds no other
+   (its socket's tick action), from the review it keeps - the page holds no other
    review's payload. Unserved, every payload is in the page, and the counts
    are made here from it and localStorage. */
 
@@ -10,7 +10,7 @@ import { isImagePath } from "./imagePaths.ts";
 import { server, shell } from "./payload.ts";
 import { type ReviewPayload, type ShellReview, tickKey } from "./ReviewPayload.ts";
 import { type ScopeFile } from "./scopeSync.ts";
-import { type TickEntry } from "./ticks.ts";
+import { type TickEntry, tickWholeReview } from "./ticks.ts";
 import { makeStore } from "./stores.ts";
 
 /** of a PR's rows: how many are ticked, how many there are, and how many of
@@ -60,22 +60,18 @@ const keysOf = (entries: TickEntry[]): string[] => entries.map((entry) => (typeo
 
 type SiblingTicks = { ticked: TickEntry[]; scope?: ScopeFile[] | null; changed?: string[] };
 
-/** a review's ticks, and served, the files it covers now and which of its
-    ticked rows changed since */
+/** a review's ticks, as an unserved page keeps them - served, the server
+    counts them (stackSummary.ts) */
 const ticksOf = async (review: ShellReview): Promise<SiblingTicks> => {
-  if (review.reviewId === undefined) {
+  if (review.reviewId === undefined || server !== undefined) {
     return { ticked: [] };
   }
-  if (server === undefined) {
-    try {
-      const stored = localStorage.getItem(`guidedReviewTicks:${review.reviewId}`);
-      return { ticked: stored === null ? [] : (JSON.parse(stored) as TickEntry[]) };
-    } catch {
-      return { ticked: [] };
-    }
+  try {
+    const stored = localStorage.getItem(`guidedReviewTicks:${review.reviewId}`);
+    return { ticked: stored === null ? [] : (JSON.parse(stored) as TickEntry[]) };
+  } catch {
+    return { ticked: [] };
   }
-  const response = await fetch(`/ticks?review=${encodeURIComponent(review.reviewId)}&scope=1`).catch(() => undefined);
-  return response?.ok === true ? ((await response.json()) as SiblingTicks) : { ticked: [] };
 };
 
 export const loadStackProgress = async (): Promise<void> => {
@@ -109,14 +105,9 @@ export const setSiblingTicked = async (
     if (was !== undefined) {
       stackProgressStore.set({ ...stackProgressStore.get(), [review.key]: { ticked: on ? was.total : 0, total: was.total, changed: 0 } });
     }
-    const response = await fetch(`/ticks-all?review=${encodeURIComponent(review.reviewId)}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "X-Review-Token": server.token },
-      body: JSON.stringify({ on }),
-    }).catch(() => undefined);
-    if (response?.ok === true) {
-      const { ticked, total } = (await response.json()) as { ticked: number; total: number };
-      stackProgressStore.set({ ...stackProgressStore.get(), [review.key]: { ticked, total, changed: 0 } });
+    const said = await tickWholeReview(review.reviewId, on);
+    if (said !== undefined) {
+      stackProgressStore.set({ ...stackProgressStore.get(), [review.key]: { ticked: said.ticked, total: said.total, changed: 0 } });
     }
     return;
   }

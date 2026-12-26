@@ -3,11 +3,9 @@
    beside the review; without a server there is nowhere for them to go, so the
    whole note-authoring surface stays off. */
 
+import { act, followLive, liveStore, onLiveOpen, reviewPart } from "./live.ts";
 import { reviewId, server } from "./payload.ts";
 import { makeStore, toast } from "./stores.ts";
-
-/** notes belong to one review of the page - the server routes on this */
-const notesUrl = (): string => `/notes?review=${encodeURIComponent(reviewId)}`;
 
 export type NoteMessage = {
   from: "agent" | "reviewer";
@@ -53,72 +51,128 @@ export const messagesOf = (note: Note | undefined): NoteMessage[] =>
 export const isClosed = (note: Note | undefined): boolean =>
   note?.closedThrough !== undefined && note.closedThrough >= messagesOf(note).length;
 
+/* Served, the notes are the server's: the review's notes file, which agents
+   write too (reply.ts, ackNote.ts), sent over the socket (live.ts) as the
+   review's `notes` whenever it changes. What the reviewer says goes up as an
+   action, and shows at once, laid over the server's notes until they have
+   it. Said while the socket is down, it goes once it is back. */
+
+/** something the reviewer said or did on a thread that the server hasn't
+    answered yet: `apply` shows it meanwhile */
+type Said = { review: string; action: string; args: Record<string, unknown>; apply: (notes: Notes) => Notes; sent: boolean; tries: number };
+const saying: Said[] = [];
+let sayingChanged = 0;
+
+/** told when the notes change other than by the reviewer's own word here -
+    an agent's reply: open editors draw their threads again */
+const fromElsewhere = new Set<() => void>();
+export const onNotesFromElsewhere = (listener: () => void): void => {
+  fromElsewhere.add(listener);
+};
+
+let notesFrom: { notes: unknown; review: string; saying: number } | undefined;
+
+/** the server's notes for the review in view, with what the reviewer said
+    that it hasn't answered yet laid over them */
+const followNotes = (): void => {
+  const fromServer = reviewPart<Notes>(liveStore.get(), "notes");
+  const from = { notes: fromServer, review: reviewId, saying: sayingChanged };
+  if (notesFrom !== undefined && from.notes === notesFrom.notes && from.review === notesFrom.review && from.saying === notesFrom.saying) {
+    return;
+  }
+  const serverMoved = notesFrom === undefined || from.notes !== notesFrom.notes || from.review !== notesFrom.review;
+  notesFrom = from;
+  const next = saying.filter((said) => said.review === reviewId).reduce((notes, said) => said.apply(notes), fromServer ?? {});
+  if (JSON.stringify(next) === JSON.stringify(notesStore.get())) {
+    return;
+  }
+  notesStore.set(next);
+  if (serverMoved) {
+    for (const listener of fromElsewhere) {
+      listener();
+    }
+  }
+};
+
+const sendSaid = (said: Said): void => {
+  said.sent = true;
+  void act(said.action, said.args, said.review).then(({ status, result }) => {
+    if (status === 0) {
+      // the server isn't there to answer: said again once it is
+      said.sent = false;
+      return;
+    }
+    if (status === 503 && said.tries < 20) {
+      // an agent was writing the notes that instant
+      said.tries += 1;
+      setTimeout(() => sendSaid(said), 150);
+      return;
+    }
+    saying.splice(saying.indexOf(said), 1);
+    sayingChanged += 1;
+    followNotes();
+    if (status !== 200) {
+      // silence here would be the worst kind: the note looks written and isn't
+      toast(`The note isn't saved: ${(result as { error?: string } | undefined)?.error ?? `the review server answered ${status}`}.`, "warn");
+    }
+  });
+};
+
+if (server !== undefined) {
+  followLive(followNotes);
+  onLiveOpen(() => {
+    for (const said of saying.filter((each) => !each.sent)) {
+      sendSaid(said);
+    }
+  });
+}
+
+const say = (action: string, args: Record<string, unknown>, apply: (notes: Notes) => Notes): void => {
+  if (server === undefined) {
+    return;
+  }
+  const said: Said = { review: reviewId, action, args, apply, sent: false, tries: 0 };
+  saying.push(said);
+  sayingChanged += 1;
+  followNotes();
+  sendSaid(said);
+};
+
 /** closes a thread, or opens it again - kept with the note, so every bubble,
     a reload and the agent all see it */
 export const setClosed = (path: string, line: number, closed: boolean): void => {
-  const note = noteAt(path, line);
-  if (note === undefined) {
+  if (noteAt(path, line) === undefined) {
     return;
   }
-  const { closedThrough: _was, ...rest } = note;
-  const updated: Note = closed ? { ...rest, closedThrough: messagesOf(note).length } : rest;
-  notesStore.set({ ...notesStore.get(), [path]: notesFor(path).map((each) => (each.line === line ? updated : each)) });
-  saveNotes();
-};
-
-/** a served review's notes - asked for before the page switches to it */
-export const fetchNotes = async (id: string): Promise<Notes> => {
-  const response = await fetch(`/notes?review=${encodeURIComponent(id)}`).catch(() => undefined);
-  return response?.ok === true ? ((await response.json().catch(() => ({}))) as Notes) : {};
-};
-
-/** the review in view's notes */
-export const loadNotes = async (): Promise<void> => {
-  if (server === undefined) {
-    return;
-  }
-  const forReview = reviewId;
-  const read = await fetchNotes(forReview);
-  if (reviewId === forReview) {
-    notesStore.set(read);
-  }
-};
-
-export const saveNotes = async (): Promise<void> => {
-  if (server === undefined) {
-    return;
-  }
-  const response = await fetch(notesUrl(), {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "X-Review-Token": server.token },
-    body: JSON.stringify(notesStore.get()),
-  }).catch(() => undefined);
-
-  // silence here would be the worst kind: the note looks written and isn't
-  if (response?.ok !== true) {
-    toast(
-      response === undefined ?
-        "The note isn't saved yet - the review server isn't answering. It's kept here and saved once the server's back."
-      : `The note isn't saved yet - the review server answered ${response.status}. It's kept here and saved with your next note.`,
-      "warn",
-    );
-  }
+  say("note-close", { path, line, closed }, (notes) => {
+    const note = (notes[path] ?? []).find((each) => each.line === line);
+    if (note === undefined) {
+      return notes;
+    }
+    const { closedThrough: _was, ...rest } = note;
+    const updated: Note = closed ? { ...rest, closedThrough: messagesOf(note).length } : rest;
+    return { ...notes, [path]: (notes[path] ?? []).map((each) => (each === note ? updated : each)) };
+  });
 };
 
 export const sayOnNote = (path: string, line: number, text: string, commit?: string): void => {
   if (text.trim() === "") {
     return;
   }
-  const forPath = notesFor(path);
   const said: NoteMessage = { from: "reviewer", text, ...(commit === undefined ? {} : { commit }) };
-  const updated =
-    noteAt(path, line) === undefined ?
-      [...forPath, { line, messages: [said] }].sort((a, b) => a.line - b.line)
-    : forPath.map((note) =>
-        note.line === line ? { ...note, line, messages: [...messagesOf(note), said] } : note,
-      );
-  notesStore.set({ ...notesStore.get(), [path]: updated });
-  saveNotes();
+  say("note-say", { path, line, text, ...(commit === undefined ? {} : { commit }) }, (notes) => {
+    const forPath = notes[path] ?? [];
+    const note = forPath.find((each) => each.line === line);
+    // the server has it already: its state came before its answer
+    if (messagesOf(note).at(-1)?.from === "reviewer" && messagesOf(note).at(-1)?.text === text) {
+      return notes;
+    }
+    const updated =
+      note === undefined ?
+        [...forPath, { line, messages: [said] }].sort((a, b) => a.line - b.line)
+      : forPath.map((each) => (each === note ? { ...each, line, messages: [...messagesOf(each), said] } : each));
+    return { ...notes, [path]: updated };
+  });
 };
 
 export const notesAsMarkdown = (): string =>

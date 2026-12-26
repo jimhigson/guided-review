@@ -876,9 +876,10 @@ others degrade safely to read-only-with-notes.
   tab and gutter bar), and any other is "changes since ticked" (accent). In
   a new file, which is one hunk, the new lines are marked instead. The server
   keeps what each tick was of, both sides, under `<review>/ticked/`, which is
-  how the page knows which hunks were read. Undoing the change clears the
-  mark, and a change made while no page was open is found once the first
-  poll has the rows as the disk has them. Line counts follow every change,
+  how the page knows which hunks were read. Whether a tick is half is the
+  server's call, never the page's: it judges every tick against the row as
+  it is now. Undoing the change clears the mark, and a change made while no
+  page was open is half from the page's first paint. Line counts follow every change,
   whether or not the diff is open.
 - **Not followed between rebuilds:** uncommitted edits on disk update the
   after side and counts live, but moved-code boxes and images wait for the
@@ -915,7 +916,8 @@ Serving buys three things a file (or a published page) can't have:
   `<store>/ticks.json` — so it survives a rebuild into a different scratchpad
   or onto a different port, two tabs on one review agree, and **you can read
   how far the reading has got** (`cat <store>/ticks.json`) rather than having
-  to ask. Unserved, ticks fall back to localStorage keyed by review id.
+  to ask. Write it yourself, plain keys (`["a.ts"]`), and the page takes
+  them up at once. Unserved, ticks fall back to localStorage keyed by review id.
 
 `<store>` is `<the html's directory>/<review id>/`, and holds all four of
 `ticks.json`, `notes.json`, `notes.md` and `token`. `serve.ts` prints it at
@@ -936,8 +938,8 @@ node .claude/skills/guided-review/prComments.ts --html <scratchpad>/review.html 
 
 Each carried review finds its own PR (its number when it is a stacked PR,
 else whatever PR its head branch has) and its comments are written to
-`<store>/github.json`, which the page's existing poll picks up within a couple
-of seconds. `--watch` keeps reading, so comments left while the review is open
+`<store>/github.json`, which the server watches and sends the page as it is
+written. `--watch` keeps reading, so comments left while the review is open
 appear in it; run it in the background beside `serve.ts`. A review with no PR
 behind it - a commit, a working tree, a stack layer nobody has pushed - is
 skipped, and the page shows none of this.
@@ -1348,7 +1350,7 @@ its own `monaco-editor` install at `/vs` and refuses to start without it, so a
 served review works fully offline (the page shows an *offline — notes queue
 locally* chip and note threads say an agent will pick them up later, but
 nothing stops working). Any static server will serve the page for reading,
-but only `serve.ts` answers `/vs`, `/save` and `/notes`.
+but only `serve.ts` answers `/vs` and `/save`, and has the socket notes go over.
 
 ### Non-reachable mode (sandbox): send the file as-is
 
@@ -1476,9 +1478,29 @@ file being read. So:
   as it goes and keeps it until it lands (`leftUnsaved` in
   `createDiffEditor.tsx`); an editor made again for the row starts from it.
   A save the server didn't answer is tried again every few seconds.
-- **The first paint is right.** The page waits for its first poll (up to a
-  second) before drawing, so a file read and changed since is half read
-  from the start, never shown read and then corrected.
+- **The first paint is right.** The page waits for its review's ticks,
+  half marks and notes to come over the socket, and for the server to
+  judge its ticks again just then (the `judge` action), before drawing (a
+  few seconds at most), so a file read and changed since is half read from
+  the start, never shown read and then corrected. Loading writes no ticks.
+- **A review's own state is the server's, over the one socket.** Its ticks
+  (`ticks`, key to true), the ticks of a diff changed since (`marks`, key to
+  the id it was ticked as), its notes, PR comments (`github`) and CI outputs
+  (`actions`, null where there are none) are parts of the review's state in
+  `liveHub.ts`, set again whenever what they are read from changes: the
+  store's files (watched, so an agent's `reply.ts` shows at once), a
+  snapshot judging the ticks again (`ticksJudged` in `repoRead.ts`), the CI
+  read again. The page asks for none of them over http. What the reader
+  does goes up as actions (`tick`, `note-say`, `note-close`, `handoff`,
+  `ticked-sides`, `github-reply`, `actions-refresh`), and shows at once,
+  laid over the server's state until the action's answer, by which time
+  the state has it (`ticks.ts`, `notes.ts`). **Half is judged in one
+  place**, the server's `rowSides` (`repoRead.ts`): what a row shows now,
+  from the build, the disk, git and every PR's kept edits - review-edit
+  rows, commit-bar stops and files come into the scope since included. The
+  page works out no half tick of its own. The reader's own save of a file
+  they had read moves its tick on (`restampOwnSave`): their edit is no news
+  to them.
 
 ### How the page loads, and what waits on what
 
@@ -1506,21 +1528,19 @@ loading, never the work. What holds:
   another fetches it (`GET /payload`, the same answer a rebuild is taken in
   from). A page opened as a file still has them all, and counts its PRs
   from them (`stackProgress.ts`).
-- **A switch shows the PR as soon as its rows can be drawn:** its payload,
-  ticks and notes, fetched together, all before the page switches - so
-  nothing is ticked or noted in a review whose ticks aren't in yet. The
+- **A switch shows the PR as soon as its rows can be drawn:** its payload
+  fetched, and its ticks, marks and notes in over the socket (watched
+  beside the PR in view until then), all before the page switches. The
   pill being switched to spins meanwhile, and a second click wins. Its
   GitHub comments and CI outputs (`loading.ts`) fill in after, under a
-  placeholder that only shows if they're slow; each loader drops an answer
-  for a review no longer in view.
+  placeholder that only shows if they're slow.
 - **The other PRs are one request.** Their pills' counts, half ticks and
   bubbles come from `GET /stack` - the server counts each PR's rows
   (`rowsOf` in `repoRead.ts`, the page's own rule), and cuts its forge
   threads to what a bubble says.
-- **Big things come back only when they changed.** The poll says which
-  GitHub and CI read it has (`githubAt`, `actionsAt`), and `/state` leaves
-  them out when they're the same; the page takes either only when it's
-  there. A file's hash is worked out again only when its stat changes.
+- **Big things come only when they changed.** The PR's comments and CI
+  outputs come over the socket, as a diff, only when they are something
+  else. A file's hash is worked out again only when its stat changes.
 
 ### It is a preact app, built by vite
 
@@ -1551,7 +1571,7 @@ Two shapes carry state between the parts:
   the sidebar and the groups. That single object is why a tick in the sidebar
   and a tick on a row are the same tick; don't add a second copy anywhere.
 - **`makeStore`/`useStore`** for the things the *imperative* side owns — notes
-  (written from monaco view zones and the server poll), toasts, and the
+  (written from monaco view zones and the server's state over the socket), ticks, toasts, and the
   inline/side-by-side choice (read by every monaco editor, mounted or not).
   Anything rendered from `notesStore` re-renders when a note lands, which is
   how the note counts appear in both the sidebar and the row heads.
@@ -1750,19 +1770,20 @@ diffs stay in `ui-monospace`.
   away when ticked (unticking brings it back). That checkbox has to
   `stopPropagation`, or the heading's own toggle would fight it.
 - Each row: a checkbox keyed by path — persisted to `<store>/ticks.json` when
-  served and to `localStorage` (keyed by review id) when not, loaded before the
-  first render either way, coalesced so ticking a group is one write, and
-  re-read from the poll so a second tab agrees. Ticks always go to the review
-  they were made in. A write is addressed when it is asked for, not when it
-  is sent. A page still showing the review being switched away from saves
-  nothing, and a poll answered after a switch is dropped, so one PR's ticks
-  never land in another's. A PR reads as read (its pill's checkbox) when
+  served and to `localStorage` (keyed by review id) when not, in before the
+  first render either way. Served, a tick is a `tick` action over the
+  socket - ticking a group, or a whole PR file by file, is one - and the
+  ticks come back as the server's state, so a second tab agrees at once.
+  A tick shows as made until the server has answered it, and never flickers
+  back; one made while the socket is down goes once it is back. Ticks always
+  go to the review they were made in: an action is addressed when it is
+  made, so one PR's ticks never land in another's. A PR reads as read (its pill's checkbox) when
   every one of its rows is ticked: ticks of files no longer in it don't
   count. Its rows are those its page shows, whichever PR is in view - the
   reading order's still in the change, and any the change gained since it
   was written (the last chapter). A PR out of view is counted by the server,
   from its ticks and its files now (`GET /stack`), and ticking it there
-  ticks those (`POST /ticks-all`) - the page holds no other PR's payload. **A tick box has three states**, one
+  ticks those (the `tick` action with `all`) - the page holds no other PR's payload. **A tick box has three states**, one
   component for all of them (`TickBox.tsx`): unticked, ticked, and **half**
   - a "–" on yellow (`--mod`) - for a file ticked whose diff changed since
   it was ticked, so some of what it shows wasn't read. A chapter, a
@@ -1770,8 +1791,7 @@ diffs stay in `ui-monospace`.
   (`tickStateOf`): one file unticked leaves it unticked, and all ticked but
   one changed since makes it half. A PR out of view is half when the server
   says one of its ticked rows changed since (`changed`, in the same
-  summary, worked out from the build and the disk with the page's own
-  id for a diff, `changeIdOf`). Ticking a half box - or Space on it - reads
+  summary, judged as the PR in view's are, `ticksJudged`). Ticking a half box - or Space on it - reads
   it again, as "Mark read" does: what it shows now is what is read — a status chip, the path as a copy-to-clipboard button (plus a "GitHub ↗" link when
   `--github` was passed), its `+N −M`, and a caret. **Ticking a file folds it
   away** (unticking opens it again), so the page collapses towards the bare
@@ -2133,8 +2153,9 @@ diffs stay in `ui-monospace`.
 - Served, the page **polls `/state` every 2s** with the paths of its open
   editors. A file whose sha moved on disk is reloaded through `/file` (unless
   that editor has unsaved edits, which win), its counts update, and a toast
-  fires; new agent messages toast too. That is how an edit you make in
-  response to a note shows up without anyone reloading anything.
+  fires. That is how an edit you make in response to a note shows up
+  without anyone reloading anything. An agent's reply needs no poll: the
+  server watches the notes file, and the thread shows it as it is written.
 - `serve.ts` answers `/favicon.ico` with a 204: the browser asks unprompted,
   and a 404 would put an error in the console of every review for something
   the page never wanted.
