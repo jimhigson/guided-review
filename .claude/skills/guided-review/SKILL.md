@@ -313,16 +313,16 @@ stack, in either of two shapes:
   is fetched.
   **Contributing is: write your PR's groups json into the directory and
   re-run the build** — the serving process re-reads the html and creates the
-  new review's store without restarting, and an open page sees the new
-  review and reloads itself.
+  new review's store without restarting, and an open page takes the new
+  review in where the reader is.
 
   **The stack is followed while it is served.** `resolveStack.ts` records how
   it resolved the stack (`resolvedWith` in `stack.json`), and the server
   resolves it again the same way - every 10s for a `gh stack`, every minute
   for a stack of PRs, which asks the forge. A PR joining it, leaving it or
-  moving in it rewrites `stack.json` and rebuilds the page; open pages reload
-  (or ask, with an edit unsaved) - which PRs a page has is settled as it
-  loads - and the server's output names a PR that
+  moving in it rewrites `stack.json` and rebuilds the page; open pages take
+  it in where the reader is (the stack, in the server's state: a PR's pill
+  comes or goes) - and the server's output names a PR that
   joined with no review yet - offer to author it, or leave instructions for
   its agent, as above. A `stack.json` from before `resolvedWith` isn't
   followed; resolve it again to start.
@@ -388,16 +388,18 @@ repo's own GitHub page, which the build reads off the origin remote
 (`ReviewShell.forge`) - nothing is asked of GitHub, and a repo on any other
 forge has no such item.
 A switch made anywhere else - a terminal, an agent's detached checkout to
-make an edit - is noticed too: each poll says which branch is checked out
-(not while git is mid-rebase or merge, whose detached steps are no switch).
-**A switch is taken in where the reader is, never by loading the page
-again** (`checkoutSync.ts`): which review saves to disk changes, a review
-that stops saving to disk reads its branch's content again (as its build
-has it) and saves into the PR's held edits, one that starts follows the
-disk from the next poll, and editors take their new save target in place
-(`retarget`). The folds, the scroll, the note being typed all stay. Only
-while an editor holds an edit not yet saved, which the switch would move
-somewhere else, does it wait: a toast says so, with a Reload button.
+make an edit - is noticed too, the moment git writes it: the server
+watches `.git` (`gitWatch.ts`: HEAD, the index, refs, packed-refs) and its
+state says which branch is checked out (not while git is mid-rebase or
+merge, whose detached steps are no switch). The page's own switch saves
+whatever is typed first, then goes over its socket (`switch`), and its
+checkout comes back the same way. **A switch is taken in where the reader
+is, never by loading the page again** (`checkoutSync.ts`): which review
+saves to disk changes, a review that stops saving to disk reads its
+branch's content again (as its build has it) and saves into the PR's held
+edits, one that starts follows the disk, and editors take their new save
+target in place (`retarget`). The folds, the scroll, the note being typed,
+an edit not saved yet all stay: it saves where its row saves now, merged.
 
 ## 2. Get the exact file list and status
 
@@ -848,8 +850,11 @@ others degrade safely to read-only-with-notes.
   its branch always has a commit bar, even with one commit: "all" (the
   review as written), each commit of the branch since its base, then
   **staged** (`HEAD` → index) and **working** (index → disk), each shown
-  only while it has something in it. The server lists them on every poll
-  (`stops` in `/state`), so a `git add`, an edit or a commit shows at once.
+  only while it has something in it. They are the review's `stops` in the
+  server's state, set whenever git or the files change, so a `git add`, an
+  edit or a commit shows at once (`stopSync.ts`). A stop rewritten under the
+  reader - amended, rebased, its review edits committed - goes on being
+  read as what it became, the same rows and editors (`rewrites.ts`).
   A stop reads as the reading order filtered to the files it changes, plus
   a "Not in the reading order" chapter for the rest. Its sides are fetched
   from the server (`/stop-sides`) the first time it is read, and again
@@ -900,7 +905,8 @@ Serving buys three things a file (or a published page) can't have:
   where both changed the same lines does the reader pick (**Keep mine** /
   **Use theirs**), never a silent clobber. Localhost only, token-gated, paths
   confined to the repo; a page open across a server restart takes the new
-  token (`GET /token`, `src/tokenRefresh.ts`) and sends the write again. Revert restores the content the review was built from *in the
+  token from its socket (`token` in the server's state, `src/tokenRefresh.ts`)
+  and sends the write again. Revert restores the content the review was built from *in the
   editor only*, leaving it dirty — nothing reaches disk without a deliberate
   Save, so a mis-click costs nothing.
 - **Notes that persist.** `alt-N` (or the editor's context menu) opens a note
@@ -1454,13 +1460,16 @@ file being read. So:
 - **Space after typing is typing.** For a moment after a key typed into a
   field, Space ticks nothing, wherever the focus has gone (`justTyped` in
   `App.tsx`) - a safety net under the rule above, not a reason to break it.
-- **The page never tells the reader to reload, and reloads itself only
-  after committing, amending or restacking from it** - with whatever was
-  typed saved first. A checkout switch (an unsaved edit and all: it saves
+- **The page never tells the reader to reload, and never reloads for
+  anything it does.** Committing, amending, discarding and restacking save
+  whatever was typed first, then go over the socket; what they moved is in
+  the server's state before it says they are done, and the page takes it in
+  where the reader is, the stop being read carried on to what it became
+  (`rewrites.ts`). A checkout switch (an unsaved edit and all: it saves
   where its row saves now, merged), a rebuild, a scope change and a stack
-  that gained or lost PRs (`GET /shell`, `takeStackIn` in `checkoutSync.ts`:
-  pills follow, and a PR being read that left stays in view, saying so) are
-  all taken in place. A page whose own code is older than what the server
+  that gained or lost PRs (`stack` in the server's state, `followStack` in
+  `checkoutSync.ts`: pills follow, without a word, and a PR being read that
+  left stays in view, saying so) are all taken in place. A page whose own code is older than what the server
   serves now (the skill updated, the page built again; `client`, a hash of
   its script, in the bootstrap and each poll) takes the new code in itself
   (`selfUpdate.ts`) - only with the reader away (the tab hidden, or a
@@ -1493,12 +1502,27 @@ loading, never the work. What holds:
   reading through `repoRead.ts`). Each part is worked out again only when
   what it reads from moved: the refs for nearly all of it, `git status` and
   the changed files' mtimes for the checked-out review's disk. `POST
-  /state`, `GET /` and `GET /stack` wait for a snapshot at most a second or
-  so old; every write the server makes (a save, a commit, a restack, a
-  switch, ticks) invalidates it, so the next answer is from after the
-  write. Notes, ticks, a payload and the like never wait on git at all. A
-  write that has to read the checkout as it is that instant (`/save`,
-  `/held/*`, `/switch`) still reads it then, on the main thread.
+  /state` and `GET /` wait for a snapshot at most a second or so old;
+  every write the server makes (a save, a commit, a restack, a switch,
+  ticks) invalidates it, so the next answer is from after the write. Notes,
+  ticks, a payload and the like never wait on git at all. A write that has
+  to read the checkout as it is that instant (`/save`, `held/*`, `switch`)
+  still reads it then, on the main thread.
+- **The branches, the checkout and the review edits are the server's
+  state** (`syncRepo` in `serve.ts`): `checkout`, `holds` (every PR's kept
+  edits, keyed by where the commit bar reads them, with their files'
+  content), `stale`, `unpushed`, `pushes`, `stack` (the PRs, by key, in
+  order), `prs` (each PR's pill), `rewrites` (commits remade, old to new)
+  and `token`, and each watched review's `stops`. They are set again
+  whenever git says anything moved (`gitWatch.ts`), a page comes or reads
+  another PR, an action moves them, and every second while a page is open
+  (the floor under the watch, and what follows the working tree), and go to
+  the page as diffs over its one socket (`liveHub.ts`), only where they
+  changed. The page takes them in in one place (`repoSync.ts`), in order:
+  rewrites first, so the stop being read, its rows and its editors carry on
+  as what they became. An action that moves them (`held/commit`,
+  `held/discard`, `restack`, `switch`) has them set before it is answered
+  `done`, so its busy button comes back over what it did.
 - **Served, the page carries one review.** A stack's page whole holds every
   PR's payload and images - tens of megabytes for a big one - and `GET /`
   sends only the review it opens on (the url's, else the first PR with a
@@ -1513,8 +1537,8 @@ loading, never the work. What holds:
   GitHub comments and CI outputs (`loading.ts`) fill in after, under a
   placeholder that only shows if they're slow; each loader drops an answer
   for a review no longer in view.
-- **The other PRs are one request.** Their pills' counts, half ticks and
-  bubbles come from `GET /stack` - the server counts each PR's rows
+- **The other PRs ask for nothing.** Their pills' counts, half ticks and
+  bubbles are `prs` in the server's state - the server counts each PR's rows
   (`rowsOf` in `repoRead.ts`, the page's own rule), and cuts its forge
   threads to what a bubble says.
 - **Big things come back only when they changed.** The poll says which
@@ -1658,14 +1682,14 @@ diffs stay in `ui-monospace`.
   longer does (amended or rebased since the push, so the next push replaces
   them), and when this clone last pushed it, from the remote-tracking ref's
   reflog. The build records it (`unpushed`, `push`, and `local` for a PR
-  read from its branch here), and the server says it again on every poll
-  (`unpushed()` and `pushes()` in `repoRead.ts`, which rerun git only when a
+  read from its branch here), and the server's state says it again as git
+  moves (`unpushed()` and `pushes()` in `repoRead.ts`, which rerun git only when a
   branch or remote-tracking ref moves). A push clears the label without a
   rebuild. A lone PR, with no stack bar, shows it beside the header's
   title. A PR or commit with comments shows **speech bubbles** on its pill,
   as a file does (see "Comments stay in sight"). The other PRs' notes and
-  threads come with the stack bar's summary (`GET /stack`, every 10s and
-  after a switch - `stackSummary.ts`), and a commit's are the notes
+  threads come with the stack's summary (`prs` in the server's state -
+  `stackSummary.ts`), and a commit's are the notes
   written while reading it (their first message's `commit`).
   The bar lives inside `header.top`, so the measured `--header-height` — and
   everything sticky under it — already accounts for it.
@@ -1761,7 +1785,7 @@ diffs stay in `ui-monospace`.
   count. Its rows are those its page shows, whichever PR is in view - the
   reading order's still in the change, and any the change gained since it
   was written (the last chapter). A PR out of view is counted by the server,
-  from its ticks and its files now (`GET /stack`), and ticking it there
+  from its ticks and its files now (`prs` in its state), and ticking it there
   ticks those (`POST /ticks-all`) - the page holds no other PR's payload. **A tick box has three states**, one
   component for all of them (`TickBox.tsx`): unticked, ticked, and **half**
   - a "–" on yellow (`--mod`) - for a file ticked whose diff changed since
@@ -1862,12 +1886,12 @@ diffs stay in `ui-monospace`.
 - **HEAD is pointed at.** A HEAD chip sits *in* the pill of what the
   checkout is exactly: the PR whose branch is checked out at the version
   the page has of it (the server's build, for a PR out of view - `headSha`
-  in `GET /stack`), and the commit HEAD is at. When the branch has moved on
+  in `prs`), and the commit HEAD is at. When the branch has moved on
   past that - commits the page doesn't show yet, on a page that doesn't
   rebuild, or until it has - the chip sits just *after* the PR's pill, and
-  after the last of its commits in the commit bar. Both follow every poll
-  (`checkoutStore`), so a new commit moves it at once, and a switch of
-  branch too.
+  after the last of its commits in the commit bar. Both follow the
+  server's `checkout` (`checkoutStore`), so a new commit moves it at once,
+  and a switch of branch too.
 - **Hovering a PR or a commit says how big it is.** The stack bar's PRs
   (and "all") give their place, commits, files and lines added and removed;
   the commit bar's commits give their place in the PR, files and lines; a
@@ -1926,16 +1950,20 @@ diffs stay in `ui-monospace`.
   like any other. They show as a **review edits** stop on the commit bar, right
   after the commit they were made at, with a row per file diffing that commit
   against them; the row they were made from shows the kept content too, so
-  editing on from there edits what is kept (`heldSync.ts`). Editing back to
-  what the commit has lets them go. **When their commit is rewritten** - by
-  the page's own amend or restack, or anywhere else (an agent's `git commit
-  --amend`, a `gh stack rebase`) - they move onto what it became: the page's
-  own moves know (`carryRefs`), and for any other the server finds the
-  commit with the same author, date and subject on the branch
-  (`rewrittenAs`) and merges the edits onto it (`carryStranded`, each poll).
-  Edits already in the new version just go; edits that clash with how it
-  changed stay, as **earlier edits** on the old version, never in the way of
-  a save, for the reader to read and redo or discard. Under the commit bar,
+  editing on from there edits what is kept (`heldSync.ts`: the files'
+  content comes with `holds` in the server's state). Editing back to what
+  the commit has lets them go. **When their commit is rewritten** - by the
+  page's own amend or restack, or anywhere else (an agent's `git commit
+  --amend`, a `gh stack rebase`) - they move onto what it became, the moment
+  git says so: the page's own moves know (`carryRefs`), and for any other
+  the server, which follows every PR's branch as it moves, matches each
+  commit it lost to what it became (`matchRewritten`: by `git patch-id`,
+  else author, date and subject) and merges the edits onto it
+  (`carryStranded`, as the move is seen - before any page is told of it).
+  Edits already in the new version just go. Only edits that change the same
+  lines as the new version stay, as **earlier edits** on the old version,
+  never in the way of a save: one line on the edits bar says so, with
+  **Show** and **Discard**. Under the commit bar,
   the **edits bar** has a row per commit edited at, offering **New commit** (a
   message, then a commit inserted after that one), **Amend into** that
   commit, and **Discard** (kept as a backup ref) - each disabled, with a
@@ -1963,13 +1991,16 @@ diffs stay in `ui-monospace`.
   a commit in the middle of a branch, and needs a checkout to stop in. A
   conflict moves nothing and becomes a note to the agent (see "A conflict the
   page hit"). After a move the server remaps every review's ticks and the
-  authored groups' commit refs to the new commits, rebuilds the page from its
-  recipe (a stack page has one too, `kind: "stack"`) and the page reloads.
+  authored groups' commit refs to the new commits and rebuilds the page from
+  its recipe (a stack page has one too, `kind: "stack"`); the page takes it
+  in where the reader is, with no reload: the commit being read carried on
+  to what it became, its rows and editors the same (`rewrites` in the
+  server's state).
 - **Not rebased: a PR left on an old head of the PR below**, by the page or
   by anything else - an amend, a rebase, or a commit in a terminal. Any PR
   of the stack whose branch here doesn't contain the PR below as it is now
   is "not rebased", and so is every PR above it (`staleAbove` in
-  `stackEdit.ts`, worked out at build and again each poll). Its pill in the
+  `stackEdit.ts`, worked out at build and again as git moves: `stale`). Its pill in the
   stack bar says **not rebased**, as does each of its commits in the commit
   bar, and **Rebase N upstack** counts it. The restack replays it from the
   old head it still sits on: the one the page recorded, else the newest

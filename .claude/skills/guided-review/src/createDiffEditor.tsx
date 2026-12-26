@@ -15,7 +15,7 @@ import { focusNoteOnLine, NoteZone } from "./components/NoteZone.tsx";
 import { type DiffView, diffViewStore, showsBothSides } from "./diffView.ts";
 import { githubStore } from "./github.ts";
 import { threadsOnLine } from "./githubTypes.ts";
-import { adoptCheckout, type CheckoutNow } from "./checkoutSync.ts";
+import { act } from "./live.ts";
 import { notifyDiskConflict } from "./diskConflict.ts";
 import { fetchFileFromDisk } from "./fileSync.ts";
 import { type FileFromDisk, liveEditors } from "./liveEditors.ts";
@@ -55,6 +55,10 @@ export type DiffEditorControls = {
       the same editor, built again over the same models only if it needs a
       different kind of surface */
   restatus: (next: string) => void;
+  /** the commit this row reads was rewritten - amended, rebased, its review
+      edits committed - and the row reads what it became: the same editor,
+      its cursor, undo and any unsaved edit, under the new key */
+  rekey: (nextKey: string, nextCommit: string | undefined) => void;
 };
 
 /** side by side has to be asked for twice: monaco drops back to the inline view
@@ -329,24 +333,34 @@ type LeftUnsaved = { text: string; sha: string; base: string };
 const leftUnsaved = new Map<string, LeftUnsaved>();
 
 type SaveAnswer =
-  | { sha: string; added: number; removed: number; merged?: string; checkout?: CheckoutNow | null; clash?: undefined; error?: undefined }
+  | { sha: string; added: number; removed: number; merged?: string; clash?: undefined; error?: undefined }
   | { clash: { current: string; sha: string }; error?: undefined }
   | { error?: string; clash?: undefined };
 
-/** one save, to disk or into the PR's review edits at the commit a row reads */
+/** how a save was answered: undefined where the server didn't answer */
+type Answered = { ok: boolean; status: number } | undefined;
+
+/** one save, to disk or into the PR's review edits at the commit a row reads
+    - those over the page's socket: what they change comes back as the
+    server's state (heldSync.ts) */
 const sendSave = async (
   target: SaveTarget,
   path: string,
   edit: { content: string; sha: string; base: string },
-): Promise<{ response: Response | undefined; result: SaveAnswer | undefined }> => {
-  const held = target.kind === "held" ? target : undefined;
-  const response = await fetch(held === undefined ? `/save?review=${encodeURIComponent(reviewId)}` : `/held/save?review=${encodeURIComponent(reviewId)}`, {
+): Promise<{ response: Answered; result: SaveAnswer | undefined }> => {
+  if (target.kind === "held") {
+    const done = await act("held/save", { commit: target.commit, row: target.row, path, ...edit });
+    return done.status === 0 ?
+        { response: undefined, result: undefined }
+      : { response: { ok: done.status >= 200 && done.status < 300, status: done.status }, result: done.result as SaveAnswer | undefined };
+  }
+  const response = await fetch(`/save?review=${encodeURIComponent(reviewId)}`, {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-Review-Token": server?.token ?? "" },
-    body: JSON.stringify({ ...(held === undefined ? {} : { commit: held.commit, row: held.row }), path, ...edit }),
+    body: JSON.stringify({ path, ...edit }),
   }).catch(() => undefined);
   const result = (await response?.json().catch(() => undefined)) as SaveAnswer | undefined;
-  return { response, result };
+  return { response: response === undefined ? undefined : { ok: response.ok, status: response.status }, result };
 };
 
 /** the left edit sent, and on until the server answers; what lands is what
@@ -385,10 +399,11 @@ export const createDiffEditor = (
   fileStatus: string,
   { setCounts, setDirty, setStatus }: DiffEditorSetters,
 ): DiffEditorControls => {
-  const side = sides[fileKey];
-  if (side === undefined) {
+  const first = sides[fileKey];
+  if (first === undefined) {
     throw new Error(`${path} has no before/after sides to diff`);
   }
+  let side = first;
   const language = languageFor(path);
   // the served checkout's own rows save to disk; any other PR's rows save into
   // that PR's held edits on the server - see editTarget.ts
@@ -571,9 +586,6 @@ export const createDiffEditor = (
           typedSince ? "unsaved"
           : `${held === undefined ? "saved" : "in review edits"}${result.merged === undefined ? "" : ", merged with a change made since"}  +${result.added} −${result.removed}`,
       });
-      if (held !== undefined) {
-        adoptCheckout(result.checkout);
-      }
       return true;
     }
     if (result?.clash !== undefined) {
@@ -1089,6 +1101,7 @@ export const createDiffEditor = (
         unwireMoves();
         unwireMoves = wireMoves(handle);
       },
+      rekey,
       retarget(committed) {
         target = saveTargetOf(commit);
         if (committed !== undefined && target?.kind !== "disk" && !dirty) {
@@ -1147,7 +1160,27 @@ export const createDiffEditor = (
     fitToContent();
   }
 
+  function rekey(nextKey: string, nextCommit: string | undefined): void {
+    if (nextKey === fileKey) {
+      return;
+    }
+    const entry = liveEditors.get(fileKey);
+    liveEditors.delete(fileKey);
+    fileKey = nextKey;
+    commit = nextCommit;
+    side = sides[fileKey] ?? side;
+    target = saveTargetOf(commit);
+    if (entry !== undefined) {
+      liveEditors.set(fileKey, entry);
+    }
+    if ((target !== undefined) !== editable) {
+      editable = target !== undefined;
+      handle.setEditable(editable);
+    }
+  }
+
   return {
+    rekey,
     restatus(next) {
       status = next;
       const nextKind = kindFor(diffViewStore.get());

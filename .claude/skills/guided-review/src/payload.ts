@@ -26,6 +26,7 @@ import {
   uncommittedRef,
   workingRef,
 } from "./ReviewPayload.ts";
+import { identitiesOf, rewrittenTo } from "./rewrites.ts";
 import { commitKeyFromUrl, recordCommitInUrl, recordReviewInUrl, reviewKeyFromUrl } from "./urlState.ts";
 
 const parseBlock = <Parsed,>(elementId: string): Parsed => {
@@ -189,7 +190,9 @@ export const selectReview = (key: string): void => {
     }
   }
   recordReviewInUrl(key);
-  const wanted = commitKeyFromUrl();
+  const asked = commitKeyFromUrl();
+  // a commit rewritten since the url named it: what it became
+  const wanted = asked === undefined ? undefined : rewrittenTo(asked);
   selectCommit(wanted !== undefined && commits.some((commit) => commit.sha === wanted) ? wanted : undefined);
 };
 
@@ -236,11 +239,14 @@ export const selectCommit = (sha: string | undefined): void => {
     sha === undefined ?
       allGroups.filter((group) => group.stop !== true)
     : allGroups.filter((group) => group.commit === sha);
-  // each chapter's key: what it is, not where it sits - the commit it reads,
+  // each chapter's key: what it is, not where it sits - the commit it reads
+  // (by its identity: a commit rewritten under the page is the same one),
   // and its title (or that it is the live one), a repeat told apart by count
+  const identity = identitiesOf(chosen.flatMap((group) => (group.commit === undefined ? [] : [group.commit])));
+  const named = (commit: string | undefined): string | undefined => (commit === undefined ? undefined : (identity.get(commit) ?? commit));
   const seen = new Map<string, number>();
   const keyed = chosen.map((group) => {
-    const name = `${group.commit ?? ""}|${group.live === true ? "\u0000live" : group.title}`;
+    const name = `${named(group.commit) ?? ""}|${group.live === true ? "\u0000live" : group.title}`;
     const count = seen.get(name) ?? 0;
     seen.set(name, count + 1);
     return { group, key: count === 0 ? name : `${name}#${count}` };
@@ -268,8 +274,9 @@ export const selectCommit = (sha: string | undefined): void => {
       ...item,
       groupIndex,
       // by what it is, not where it sits: rows leaving and rejoining the view
-      // mustn't move open diffs and folds onto their neighbours
-      id: sideKey(item.path, group.commit),
+      // mustn't move open diffs and folds onto their neighbours - nor a
+      // commit rewritten under it make it another row
+      id: sideKey(item.path, named(group.commit)),
       ...(group.commit === undefined ? {} : { commit: group.commit }),
     })),
   );
@@ -404,8 +411,23 @@ const composeStops = (): void => {
     const at = bar.findIndex((commit) => commit.sha === held.anchor);
     return at === -1 ? [...bar, entry] : [...bar.slice(0, at + 1), entry, ...bar.slice(at + 1)];
   }, listed);
-  const still = selectedCommit === undefined || commits.some((commit) => commit.sha === selectedCommit);
-  selectCommit(still ? selectedCommit : undefined);
+  selectCommit(carriedStop(selectedCommit));
+};
+
+/** the stop being read, as the commit bar is now: itself, or - where it is
+    gone - what it was rewritten as, or for review edits discarded, the
+    commit they were made at. Else every commit */
+export const carriedStop = (key: string | undefined): string | undefined => {
+  const listed = (sha: string): boolean => commits.some((commit) => commit.sha === sha);
+  if (key === undefined || listed(key)) {
+    return key;
+  }
+  const became = rewrittenTo(key);
+  if (listed(became)) {
+    return became;
+  }
+  const anchor = /^held:([0-9a-f]+):/.exec(key)?.[1];
+  return anchor !== undefined && listed(anchor) ? anchor : undefined;
 };
 
 export const setStops = (next: ReviewStop[]): void => {

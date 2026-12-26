@@ -509,7 +509,7 @@ export type RebuildProgress = {
 };
 
 /** what the stack is, to see it changed: its PRs, in order, each at the
-    commit it was built at - the server says it each poll, and the page
-    takes in a stack that says something else */
+    commit it was built at - the page takes in a stack in the server's
+    state that says something else (checkoutSync.ts) */
 export const stackSignature = (reviews: readonly { key?: string; label: string; headSha?: string }[]): string =>
   reviews.map((review) => `${review.key ?? review.label}@${review.headSha ?? ""}`).join(" ");

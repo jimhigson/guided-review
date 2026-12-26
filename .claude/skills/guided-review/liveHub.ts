@@ -43,6 +43,30 @@ export class LiveHub {
     return this.#state;
   }
 
+  /** the reviews some page is reading now - what is worth working out for */
+  watched(): Set<string> {
+    return new Set([...this.#watchers].flatMap((watcher) => [...watcher.reviews]));
+  }
+
+  /** whether any page is open on the server at all */
+  get open(): boolean {
+    return this.#watchers.size > 0;
+  }
+
+  #onWatch: (() => void)[] = [];
+
+  /** told when a page comes, or reads another review: what it reads is
+      worth working out now, not at the next round */
+  onWatch(listener: () => void): void {
+    this.#onWatch.push(listener);
+  }
+
+  #watchChanged(): void {
+    for (const listener of this.#onWatch) {
+      listener();
+    }
+  }
+
   /** a part every PR's page shares, as it is now */
   setPage(key: string, value: unknown): void {
     this.#set(["page", key], value);
@@ -102,6 +126,7 @@ export class LiveHub {
     this.#watchers.add(watcher);
     watcher.seen = this.#viewOf(watcher);
     this.#say(watcher, { type: "state", version: 0, state: watcher.seen });
+    this.#watchChanged();
     socket.onClose(() => this.#watchers.delete(watcher));
     socket.onMessage((text) => {
       let message: ClientMessage;
@@ -113,6 +138,7 @@ export class LiveHub {
       if (message.type === "watch") {
         watcher.reviews = new Set(message.reviews);
         this.#sendTo(watcher);
+        this.#watchChanged();
         return;
       }
       if (message.type === "do") {

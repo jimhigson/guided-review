@@ -11,6 +11,7 @@ import { fetchFileFromDisk } from "./fileSync.ts";
 import {
   activeReview,
   activeReviewIsEditable,
+  carriedStop,
   putBlock,
   reviewId,
   selectCommit,
@@ -95,11 +96,14 @@ export const followBuild = async (build: ServerBuild | undefined): Promise<void>
     resetHolds();
     if (listed.length > 0) {
       setStops(listed);
-      if (reading !== undefined && listed.some((stop) => stop.key === reading)) {
+      // review edits' own stops included, and one rewritten since, as what
+      // it became (rewrites.ts)
+      const carried = carriedStop(reading);
+      if (carried !== undefined) {
         // its rows can't draw without their sides, which the new payload
         // doesn't carry
-        await loadStopSides(reading);
-        selectCommit(reading);
+        await loadStopSides(carried);
+        selectCommit(carried);
       }
     }
 

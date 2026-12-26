@@ -1,27 +1,41 @@
 /* a page left open across a restart of its server holds a token the new
    server never made, and every write it sends is refused. Rather than the
-   reader being told to reload, the page asks the server for the token it
-   has now (GET /token - no more than GET / already hands out) and sends the
-   write again: once, and only for a refusal that says the token was stale.
-   Every request the page makes with a token goes through here, so none of
-   them needs to know. */
+   reader being told to reload, the page takes the token the server has now
+   from its socket (`token`, in the server's state - no more than GET /
+   already hands out) and sends the write again: once, and only for a
+   refusal that says the token was stale. Every request the page makes with
+   a token goes through here, so none of them needs to know. */
 
+import { liveStore } from "./live.ts";
 import { server } from "./payload.ts";
 
 const send = window.fetch.bind(window);
 
-let asking: Promise<string | undefined> | undefined;
-
-/** the server's token now - one request, however many writes wait on it */
-const tokenNow = (): Promise<string | undefined> => {
-  asking ??= send("/token")
-    .then(async (response) => (response.ok ? ((await response.json()) as { token?: string }).token : undefined))
-    .catch(() => undefined)
-    .finally(() => {
-      asking = undefined;
+/** the server's token, once its state has one other than `stale` - or
+    undefined, where it hasn't said one within a few seconds */
+const tokenOtherThan = (stale: string): Promise<string | undefined> =>
+  new Promise((resolve) => {
+    const now = (): string | undefined => {
+      const token = liveStore.get()?.page.token;
+      return typeof token === "string" && token !== "" && token !== stale ? token : undefined;
+    };
+    if (now() !== undefined) {
+      resolve(now());
+      return;
+    }
+    const timer = setTimeout(() => {
+      stop();
+      resolve(undefined);
+    }, 5_000);
+    const stop = liveStore.subscribe(() => {
+      const token = now();
+      if (token !== undefined) {
+        clearTimeout(timer);
+        stop();
+        resolve(token);
+      }
     });
-  return asking;
-};
+  });
 
 const tokenSent = (init: RequestInit | undefined): string | undefined => {
   const headers = init?.headers;
@@ -43,12 +57,12 @@ window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Res
     .clone()
     .json()
     .catch(() => ({}))) as { error?: string; staleToken?: boolean };
-  // a server from before GET /token said only this
+  // a server from before it said why said only this
   if (said.staleToken !== true && said.error?.startsWith("stale token") !== true) {
     return response;
   }
-  const token = await tokenNow();
-  if (token === undefined || token === sent) {
+  const token = await tokenOtherThan(sent);
+  if (token === undefined) {
     return response;
   }
   server.token = token;

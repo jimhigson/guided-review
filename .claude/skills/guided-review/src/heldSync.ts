@@ -1,23 +1,31 @@
 /* keeps the page in step with every PR's held edits - the edits saved from
-   the page into a PR and not committed yet - as the server lists them each
-   poll. Their own rows on the commit bar get their sides; and the rows they
-   were made from (the commit they are held against, or the whole PR when
-   they are held against its last commit) show the held content rather than
-   the commit's, so editing on from there edits what is held. When edits stop
-   being held, those rows go back to what the commit has. */
+   the page into a PR and not committed yet - as the server's state has them
+   (`holds`, each with its files' content: repoSync.ts takes it in). Their own
+   rows on the commit bar get their sides; and the rows they were made from
+   (the commit they are held against, or the whole PR when they are held
+   against its last commit) show the held content rather than the commit's,
+   so editing on from there edits what is held. When edits stop being held,
+   those rows go back to what the commit has - unless they were committed,
+   when the whole PR's rows keep showing them until the PR's new build is in,
+   so they never flick back to what they were before. */
 
 import { lineCounts } from "./lineCounts.ts";
 import { liveEditors } from "./liveEditors.ts";
-import { activeReview, activeReviewIsEditable, reviewId, server, setHolds, shell, sides, stats } from "./payload.ts";
+import { activeReview, activeReviewIsEditable, server, setHolds, shell, sides, stats } from "./payload.ts";
 import { type HeldEdits, heldKey, type Side, sideKey } from "./ReviewPayload.ts";
+import { rewrittenTo } from "./rewrites.ts";
 import { bumpPayloadVersion, makeStore } from "./stores.ts";
 
-type HeldSide = { before: string; after: string; sha: string; added: number; removed: number };
+export type HeldSide = { before: string; after: string; sha: string; added: number; removed: number };
+
+/** a PR's kept edits as the server's state has them: where they sit in the
+    list, and their files' content */
+export type HeldState = HeldEdits & { at: number; sides?: Record<string, HeldSide> };
 
 /** the PRs not rebased onto the PR below as it is now - it was amended,
     rebased or committed to, from the page or anywhere else - by branch. As
-    built, then as the server says each poll */
-export const staleStore = makeStore<string[]>(
+    built, then as the server's state says */
+export const staleStore = makeStore<readonly string[]>(
   shell.reviews.flatMap((review) => (review.notRebased === true && review.head !== undefined ? [review.head] : [])),
 );
 
@@ -25,26 +33,17 @@ export const staleStore = makeStore<string[]>(
 export const isNotRebased = (stale: readonly string[], head: string | undefined): boolean =>
   head !== undefined && stale.includes(head);
 
-let signature = "";
-
-/** a rebuild replaced the payload, held rows and all: the next poll's held
-    edits are taken in afresh, whatever was taken in before */
-export const resetHolds = (): void => {
-  signature = "";
-  replaced.clear();
+export const followStale = (stale: readonly string[] | null | undefined): void => {
+  if (stale !== null && stale !== undefined && stale !== staleStore.get() && JSON.stringify(stale) !== JSON.stringify(staleStore.get())) {
+    staleStore.set(stale);
+  }
 };
 
-/** what each row showed before held content replaced it */
-const replaced = new Map<string, { side: Side; counts: [number, number] | undefined }>();
-
-const fetchHeldSides = async (held: HeldEdits): Promise<Record<string, HeldSide>> => {
-  const response = await fetch(`/held/sides?review=${encodeURIComponent(reviewId)}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "X-Review-Token": server?.token ?? "" },
-    body: JSON.stringify({ branch: held.branch, anchor: held.anchor, paths: held.files.map((file) => file.path) }),
-  }).catch(() => undefined);
-  return response?.ok === true ? ((await response.json()) as Record<string, HeldSide>) : {};
-};
+/** what each row showed before held content replaced it, and whose */
+const replaced = new Map<string, { side: Side; counts: [number, number] | undefined; held: string; whole: boolean }>();
+/** the sides those were taken from - a new build replaces them all */
+let overlaidOn: typeof sides | undefined;
+let taken: Record<string, HeldState> | undefined;
 
 /** a row's content now, into the editor showing it - unless that editor has
     edits of its own not yet saved, which win */
@@ -55,26 +54,18 @@ const showIn = (key: string, after: string, sha: string, counts: [number, number
   }
 };
 
-export const followHolds = async (next: HeldEdits[] | null | undefined, stale: string[] | null | undefined): Promise<void> => {
-  if (JSON.stringify(stale ?? []) !== JSON.stringify(staleStore.get())) {
-    staleStore.set(stale ?? []);
-  }
-  if (next === null || next === undefined || server === undefined) {
-    return;
-  }
-  const nextSignature = JSON.stringify(next.map((held) => [held.branch, held.commit]));
-  if (nextSignature === signature) {
-    return;
-  }
-  signature = nextSignature;
-  const fetched = await Promise.all(next.map(async (held) => ({ held, sides: await fetchHeldSides(held) })));
+const listOf = (part: Record<string, HeldState>): HeldState[] => Object.values(part).sort((a, b) => a.at - b.at);
 
+const overlay = (part: Record<string, HeldState>): void => {
+  const next = listOf(part);
   // back to the commits' own content, then the held content over it
-  const restored = new Map(replaced);
+  const restored = overlaidOn === sides ? new Map(replaced) : new Map<string, never>();
   replaced.clear();
-  for (const { held, sides: heldSides } of fetched) {
-    for (const [path, side] of Object.entries(heldSides)) {
-      const own = sideKey(path, heldKey(held.branch, held.anchor));
+  overlaidOn = sides;
+  for (const held of next) {
+    const key = heldKey(held.branch, held.anchor);
+    for (const [path, side] of Object.entries(held.sides ?? {})) {
+      const own = sideKey(path, key);
       sides[own] = { before: side.before, after: side.after, sha: side.sha };
       stats[own] = [side.added, side.removed];
       showIn(own, side.after, side.sha, [side.added, side.removed]);
@@ -84,27 +75,53 @@ export const followHolds = async (next: HeldEdits[] | null | undefined, stale: s
         // checkout reads them from disk instead, and disk is where they save
         ...(held.tip && held.stranded === undefined && held.branch === activeReview.head && !activeReviewIsEditable() ? [path] : []),
       ];
-      for (const key of fromRows) {
-        const was = restored.get(key) ?? (sides[key] === undefined ? undefined : { side: sides[key], counts: stats[key] });
+      for (const row of fromRows) {
+        const was = restored.get(row) ?? (sides[row] === undefined ? undefined : { side: sides[row], counts: stats[row], held: key, whole: row === path });
         if (was === undefined) {
           continue;
         }
-        restored.delete(key);
-        replaced.set(key, was);
+        restored.delete(row);
+        replaced.set(row, { ...was, held: key, whole: row === path });
         const counts = lineCounts(was.side.before, side.after);
-        sides[key] = { ...was.side, after: side.after, sha: side.sha };
-        stats[key] = counts;
-        showIn(key, side.after, side.sha, counts);
+        sides[row] = { ...was.side, after: side.after, sha: side.sha };
+        stats[row] = counts;
+        showIn(row, side.after, side.sha, counts);
       }
     }
   }
-  for (const [key, was] of restored) {
-    sides[key] = was.side;
-    if (was.counts !== undefined) {
-      stats[key] = was.counts;
+  for (const [row, was] of restored) {
+    // committed: the PR's rows have them, once its new build is in - until
+    // then they show them as they are, not as they were before them
+    if (was.whole && rewrittenTo(was.held) !== was.held && part[was.held] === undefined) {
+      continue;
     }
-    showIn(key, was.side.after, was.side.sha, was.counts ?? [0, 0]);
+    sides[row] = was.side;
+    if (was.counts !== undefined) {
+      stats[row] = was.counts;
+    }
+    showIn(row, was.side.after, was.side.sha, was.counts ?? [0, 0]);
   }
   setHolds(next);
+};
+
+/** the server's held edits, taken in: every row they show in, and the
+    commit bar */
+export const followHolds = (part: Record<string, HeldState> | null | undefined): boolean => {
+  // the same edits over the same rows: nothing to do. Another PR's rows -
+  // a switch, a new build - have them laid over them afresh
+  if (part === null || part === undefined || server === undefined || (part === taken && overlaidOn === sides)) {
+    return false;
+  }
+  taken = part;
+  overlay(part);
   bumpPayloadVersion();
+  return true;
+};
+
+/** the rows were replaced - a new build, a switch of the checkout - so the
+    held edits are laid over them again, now */
+export const resetHolds = (): void => {
+  if (taken !== undefined) {
+    overlay(taken);
+  }
 };

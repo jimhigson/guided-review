@@ -31,6 +31,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 
 import { type ActionResult, LiveHub } from "./liveHub.ts";
 import { acceptSocket } from "./liveSocket.ts";
+import { watchGit } from "./gitWatch.ts";
 import { dirname, extname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs, promisify } from "node:util";
@@ -62,7 +63,7 @@ type PayloadSlice = {
 };
 
 import { forkBaseOf } from "./forkPoint.ts";
-import { gitOut, RepoReader, sha256, type ShellReview } from "./repoRead.ts";
+import { gitOut, type HeldNow, RepoReader, sha256, type ShellReview } from "./repoRead.ts";
 import { type RepoSnapshot, RepoSnapshots } from "./repoSnapshots.ts";
 import { ActionOutputReader } from "./actionOutputs.ts";
 import { requireInstalled } from "./installed.ts";
@@ -91,7 +92,7 @@ import {
   saveToHold,
   type Clash,
 } from "./stackEdit.ts";
-import { type EditIndex, type PushState, type RebuildProgress, type RebuildRecipe, type ReviewStop, stackSignature, stagedRef, uncommittedRef, workingRef } from "./src/ReviewPayload.ts";
+import { type EditIndex, heldKey, type PushState, type RebuildProgress, type RebuildRecipe, type ReviewStop, stagedRef, uncommittedRef, workingRef } from "./src/ReviewPayload.ts";
 
 const marker = "<!--REVIEW_SERVER-->";
 const shellPattern = /<script type="application\/json" id="shell">(?<json>[\s\S]*?)<\/script>/;
@@ -581,13 +582,6 @@ class ReviewPage {
     return this.reader.checkoutNow();
   }
 
-  /** the reviews the page carries, in order - what an open page compares
-      with its own, to know the stack has changed under it */
-  stackNow(): string {
-    this.#refreshShell();
-    return stackSignature(this.#reviews);
-  }
-
   /** which page code this server serves now */
   clientNow(): string {
     this.#refreshShell();
@@ -595,10 +589,54 @@ class ReviewPage {
   }
 
   /** the stack as the page is served it now, for an open page to take in
-      where it is - its PRs, and where each file is edited across them */
-  shellNow(): { reviews: ShellReview[]; edits?: EditIndex } {
+      where it is - its PRs, by key, in order, and where each file is edited
+      across them */
+  stackState(): { order: string[]; byKey: Record<string, ShellReview>; edits: EditIndex | null } {
     this.#refreshShell();
-    return { reviews: this.#reviews, ...(this.#edits === undefined ? {} : { edits: this.#edits }) };
+    const keyOf = (review: ShellReview): string => review.key ?? review.label;
+    return {
+      order: this.#reviews.map(keyOf),
+      byKey: Object.fromEntries(this.#reviews.map((review) => [keyOf(review), review])),
+      edits: this.#edits ?? null,
+    };
+  }
+
+  /* commits remade under the page, old to new - by its own commits, amends
+     and restacks, and kept edits carried onto a rewritten commit (held keys,
+     old to new). With what the server saw rewritten (the snapshot's), an
+     open page carries what it was reading across the rewrite. The newest */
+  #rewrites = new Map<string, string>();
+
+  #rewrote(pairs: Iterable<readonly [string, string]>): void {
+    for (const [from, to] of pairs) {
+      if (from !== to) {
+        this.#rewrites.delete(from);
+        this.#rewrites.set(from, to);
+      }
+    }
+    for (const from of this.#rewrites.keys()) {
+      if (this.#rewrites.size <= 500) {
+        break;
+      }
+      this.#rewrites.delete(from);
+    }
+  }
+
+  rewritesNow(): Record<string, string> {
+    return Object.fromEntries(this.#rewrites);
+  }
+
+  /** the kept edits at commits a move is about to remake: called again after
+      it, each set that moved with its commit, old key to new */
+  #heldMoving(branches: string[], replaced: Map<string, string>): () => [string, string][] {
+    const moving = branches.flatMap((branch) =>
+      holdsOn(this.repo, branch).flatMap((held) => (replaced.has(held.anchor) ? [{ branch, anchor: held.anchor }] : [])),
+    );
+    return () =>
+      moving.flatMap(({ branch, anchor }) => {
+        const to = replaced.get(anchor) ?? anchor;
+        return holdAt(this.repo, branch, to) === undefined ? [] : [[heldKey(branch, anchor), heldKey(branch, to)] as [string, string]];
+      });
   }
 
   /** the stack.json this page was built from, where it was built from one */
@@ -759,6 +797,7 @@ class ReviewPage {
     const replaced = this.#rewritten(store.baseSha, store.headSha, base, head);
     if (replaced.size > 0) {
       this.#remapTicks(replaced);
+      this.#rewrote(replaced);
     }
     const dir = join(dirname(this.html), store.id);
     const groups = join(dir, "rebuild-groups.json");
@@ -997,27 +1036,6 @@ class ReviewPage {
     }
   }
 
-  /** a set of kept edits' files: what they were at the commit they were made
-      at, and what they are kept as */
-  heldSides(
-    branch: string,
-    anchor: string | undefined,
-    paths: string[],
-  ): Record<string, { before: string; after: string; sha: string; added: number; removed: number }> {
-    const held = anchor === undefined ? holdsOn(this.repo, branch)[0] : holdAt(this.repo, branch, anchor);
-    const sides: ReturnType<ReviewPage["heldSides"]> = {};
-    if (held === undefined) {
-      return sides;
-    }
-    for (const path of paths) {
-      this.resolveInRepo(path);
-      const after = fileAt(this.repo, held.commit, path);
-      const [added, removed] = countsBetween(this.repo, held.anchor, held.commit, path);
-      sides[path] = { before: fileAt(this.repo, held.anchor, path), after, sha: sha256(after), added, removed };
-    }
-    return sides;
-  }
-
   /**
    * a save from any PR's row, into that PR's review edits at the commit the
    * row reads - `commit`, or the PR's last commit for a row read across the
@@ -1033,9 +1051,7 @@ class ReviewPage {
   saveHeld(
     store: ReviewStore,
     body: { commit?: string; row?: string; path: string; content: string; sha: string; base?: string },
-  ):
-    | { sha: string; added: number; removed: number; merged?: string; checkout: ReturnType<ReviewPage["checkoutNow"]> }
-    | { clash: { current: string; sha: string } } {
+  ): { sha: string; added: number; removed: number; merged?: string } | { clash: { current: string; sha: string } } {
     this.resolveInRepo(body.path);
     const branch = this.branchOf(store, body.commit);
     if (branch === undefined) {
@@ -1064,7 +1080,6 @@ class ReviewPage {
       added,
       removed,
       ...(saved.merged === undefined ? {} : { merged: saved.merged }),
-      checkout: this.checkoutNow(),
     };
   }
 
@@ -1312,6 +1327,7 @@ class ReviewPage {
       }
     }
     this.#remapTicks(replaced);
+    this.#rewrote(replaced);
     this.#remapStackGroups(recipe, replaced);
     const [first] = moved;
     const because = first === undefined ? "" : (gitOut(this.repo, "reflog", "-1", "--format=%gs", `refs/heads/${first.review.head ?? ""}`) ?? "");
@@ -1440,10 +1456,14 @@ class ReviewPage {
     }
     const layers = this.layers();
     const above = layers.indexOf(branch) < layers.length - 1;
+    const carried = this.#heldMoving([branch], plan.replaced);
     applyPlan(this.repo, plan, [
       ...commitHoldRefs(this.repo, branch, at, plan, above),
       ...carryRefs(this.repo, [branch], plan.replaced, held?.ref),
     ]);
+    // the edits are the commit they became now; the commits after it, and
+    // the edits kept on them, what they were replayed as
+    this.#rewrote([...plan.replaced, ...carried(), ...(plan.made === undefined ? [] : [[heldKey(branch, at), plan.made] as const])]);
     console.log(`  ${how.mode === "new" ? "committed" : "amended"} ${branch}'s edits at ${at.slice(0, 9)}`);
     this.#leaveReviewEdits(branch, editing);
     this.#afterMove(plan.replaced);
@@ -1471,12 +1491,14 @@ class ReviewPage {
 
   /** edits stranded by a commit rewritten outside the page - by an agent, in
       a terminal - moved onto what it became, where they go onto it cleanly */
-  carryStranded(): void {
-    const { carried } = carryStranded(this.repo, this.layers());
+  carryStranded(seen: ReadonlyMap<string, string> = new Map()): boolean {
+    const { carried, moved } = carryStranded(this.repo, this.layers(), seen);
+    this.#rewrote(moved.flatMap(({ branch, from, to }) => [[heldKey(branch, from), heldKey(branch, to)] as const, [from, to] as const]));
     if (carried.length > 0) {
       console.log(`  moved review edits onto the rewritten commits of ${carried.join(", ")}`);
       this.snapshots.invalidate();
     }
+    return carried.length > 0;
   }
 
   /** the PRs left on an older head of the one below, replayed onto it now */
@@ -1492,7 +1514,9 @@ class ReviewPage {
     if (plan.conflict !== undefined) {
       return { conflict: this.#conflicted(plan.conflict, "restacking"), files: plan.conflict.files, moved: [] };
     }
+    const carried = this.#heldMoving(layers, plan.replaced);
     applyPlan(this.repo, plan, [...restackRefs(this.repo, layers, plan), ...carryRefs(this.repo, layers, plan.replaced)]);
+    this.#rewrote([...plan.replaced, ...carried()]);
     console.log(`  restacked ${plan.moves.map((move) => move.branch).join(", ") || "nothing - already in step"}`);
     this.#afterMove(plan.replaced);
     return { moved: plan.moves.map((move) => move.branch) };
@@ -1829,23 +1853,6 @@ const handleGet = (
     response.end(body);
     return;
   }
-  // the token, for a page left open across a restart of this server: it
-  // takes the new one and goes on. No weaker than GET /, which carries it -
-  // another site's page can send requests here but read no answer
-  if (path === "/token") {
-    respondJson(response, 200, { token: reviewPage.token });
-    return;
-  }
-  if (path === "/shell") {
-    respondJson(response, 200, reviewPage.shellNow());
-    return;
-  }
-  if (path === "/stack") {
-    answerLater(response, async () => {
-      respondJson(response, 200, reviewPage.stackSummary(await reviewPage.snapshots.fresh(undefined, 3_000)));
-    });
-    return;
-  }
   if (path === "/notes") {
     if (store === undefined) {
       respondJson(response, 404, { error: "unknown review" });
@@ -1916,8 +1923,8 @@ const handlePost = (
       reviewPage.snapshots.invalidate();
       reviewPage.switchTo(String(body.branch ?? ""));
       console.log(`  checked out ${String(body.branch)}`);
-      // the page takes the switch in where the reader is, from this
-      respondJson(response, 200, { checkedOut: reviewPage.checkedOutBranch() ?? null, checkout: reviewPage.checkoutNow() });
+      // the page takes the switch in where the reader is, from its state
+      respondJson(response, 200, { checkedOut: reviewPage.checkedOutBranch() ?? null });
     } catch (error) {
       respondJson(response, 409, { error: (error as Error).message });
     }
@@ -1983,12 +1990,6 @@ const handlePost = (
     }
     return;
   }
-  if (path === "/held/sides") {
-    refusedOr(() =>
-      reviewPage.heldSides(String(body.branch ?? ""), typeof body.anchor === "string" ? body.anchor : undefined, (body.paths as string[]) ?? []),
-    );
-    return;
-  }
   if (path === "/held/commit") {
     refusedOr(() =>
       reviewPage.commitHeld(
@@ -2051,10 +2052,6 @@ const handlePost = (
     // snapshot's (repoSnapshots.ts), worked out off this thread
     answerLater(response, async () => {
       const snapshot = await reviewPage.snapshots.fresh(store.id);
-      // edits left on a commit rewritten outside the page follow it
-      if (snapshot.holds.some((held) => held.stranded?.rewrittenAs !== undefined && held.stranded.clash.length === 0)) {
-        reviewPage.carryStranded();
-      }
       reviewPage.maybeRebuild(store, snapshot);
       reviewPage.maybeRebuildStack(snapshot);
       const at = snapshot.stores[store.id];
@@ -2086,19 +2083,6 @@ const handlePost = (
         // the files the scope covers now - the page adds any that came into
         // it since the review was written
         scope: at?.scope ?? null,
-        // the commit bar's stops: the branch's commits, staged, working
-        stops: at?.stops ?? null,
-        // every PR's kept edits, and the PRs a commit or amend left behind
-        holds: snapshot.holds,
-        // which branch is checked out, and so which review edits it
-        checkout: snapshot.checkout,
-        // which PRs' branches have commits not pushed yet, and how each
-        // stands against its remote's copy
-        unpushed: snapshot.unpushed,
-        pushes: snapshot.pushes,
-        // the reviews the page carries now - a PR joining the stack adds one
-        stack: reviewPage.stackNow(),
-        stale: snapshot.stale,
       });
     });
     return;
@@ -2246,7 +2230,7 @@ const actionsRound = (): void => {
 /** one of the page's actions, come over its socket: done as the route of
     the same name does it, and answered with what that said */
 const runAction = (action: string, review: string | undefined, args: Record<string, unknown>): Promise<ActionResult> =>
-  new Promise((resolve) => {
+  new Promise<ActionResult>((resolve) => {
     let status = 200;
     const response: { headersSent: boolean; writeHead: (code: number) => unknown; end: (body?: Buffer | string) => unknown } = {
       headersSent: false,
@@ -2267,7 +2251,17 @@ const runAction = (action: string, review: string | undefined, args: Record<stri
       },
     };
     handlePost(reviewPage, `/${action}`, reviewPage.store(review ?? null), args, response as unknown as ServerResponse);
+  }).then(async (done) => {
+    // what it moved is in the page's state before the page hears it is done:
+    // the busy button comes back over what it did, never over what it undid
+    if (movesTheRepo.has(action)) {
+      await syncRepo();
+    }
+    return done;
   });
+
+/** the actions that move branches, the checkout or kept edits */
+const movesTheRepo = new Set(["held/commit", "held/discard", "restack", "switch"]);
 
 /** the page's state, sent to every page over its one socket - see liveHub.ts */
 const liveHub = new LiveHub(runAction);
@@ -2276,10 +2270,117 @@ const liveHub = new LiveHub(runAction);
     only where it changed */
 const publishPage = (): void => {
   liveHub.setPage("client", reviewPage.clientNow());
-  liveHub.setPage("stack", reviewPage.stackNow());
+  // the stack's PRs: one joining, leaving or moving in it is a diff of this
+  liveHub.setPage("stack", reviewPage.stackState());
+  // a page left open across a restart of this server takes the new token
+  // from here (src/tokenRefresh.ts) - no weaker than GET /, which carries it
+  liveHub.setPage("token", reviewPage.token);
 };
 publishPage();
 setInterval(publishPage, 1_000).unref();
+
+/* ---- the checkout, its PRs and their review edits, as the page's state ----
+   worked out off the main thread (repoSnapshots.ts) whenever git says
+   anything moved (gitWatch.ts), a page comes or reads another PR, the page
+   does something that moves them, and every second while a page is open -
+   the floor under the watch, and what follows the working tree. Each part
+   is set as it is now, and goes to the pages only where it changed */
+
+let prsFrom = "";
+let prsAt = 0;
+
+/** what a snapshot says, set as the pages' state */
+const publishRepo = (snapshot: RepoSnapshot): void => {
+  // mid-rebase there is no checkout to speak of: the last one stands
+  if (snapshot.checkout !== null) {
+    liveHub.setPage("checkout", snapshot.checkout);
+  }
+  // by where the commit bar reads each - a set saved again is one change
+  liveHub.setPage("holds", Object.fromEntries(snapshot.holds.map((held: HeldNow, at) => [heldKey(held.branch, held.anchor), { ...held, at }])));
+  liveHub.setPage("stale", snapshot.stale);
+  liveHub.setPage("unpushed", snapshot.unpushed);
+  liveHub.setPage("pushes", snapshot.pushes);
+  // every PR's notes and threads are read for it: when git moved, else every
+  // few seconds, for notes and comments written meanwhile
+  const prsKey = JSON.stringify([snapshot.heads, Object.values(snapshot.stores).map((store) => store.progress)]);
+  if (prsKey !== prsFrom || Date.now() - prsAt > 3_000) {
+    prsFrom = prsKey;
+    prsAt = Date.now();
+    liveHub.setPage("prs", reviewPage.stackSummary(snapshot));
+  }
+  liveHub.setPage("rewrites", { ...snapshot.rewrites, ...reviewPage.rewritesNow() });
+  for (const id of liveHub.watched()) {
+    const stops = snapshot.stores[id]?.stops;
+    if (stops !== undefined) {
+      liveHub.setReview(id, "stops", stops === null ? null : { order: stops.map((stop) => stop.key), byKey: Object.fromEntries(stops.map((stop) => [stop.key, stop])) });
+    }
+  }
+};
+
+/** how many times kept edits were carried: a snapshot begun before one
+    shows them where they were */
+let carries = 0;
+
+/** the repo read again, and published: edits left on a commit rewritten
+    anywhere carried onto what it became first, so no page ever sees them
+    left behind - only a real clash leaves them */
+const followRepo = async (): Promise<void> => {
+  reviewPage.snapshots.want(liveHub.watched());
+  const carriesBefore = carries;
+  let snapshot = await reviewPage.snapshots.refresh();
+  if (carries !== carriesBefore) {
+    snapshot = await reviewPage.snapshots.refresh();
+  }
+  if (!snapshot.mid && snapshot.holds.some((held) => held.stranded?.rewrittenAs !== undefined && held.stranded.clash.length === 0)) {
+    if (reviewPage.carryStranded(new Map(Object.entries(snapshot.rewrites)))) {
+      snapshot = await reviewPage.snapshots.refresh();
+    }
+  }
+  publishPage();
+  publishRepo(snapshot);
+};
+
+let syncRunning: Promise<void> | undefined;
+let syncQueued: Promise<void> | undefined;
+
+/** followRepo, one at a time: asked while one runs, the one after it - what
+    the asker wants seen may have happened after the running one looked */
+const syncRepo = (): Promise<void> => {
+  if (syncRunning === undefined) {
+    syncRunning = followRepo()
+      .catch((error: unknown) => {
+        console.error(`  reading the checkout failed: ${(error as Error).message.split("\n")[0]}`);
+      })
+      .finally(() => {
+        syncRunning = undefined;
+      });
+    return syncRunning;
+  }
+  syncQueued ??= syncRunning.then(() => {
+    syncQueued = undefined;
+    return syncRepo();
+  });
+  return syncQueued;
+};
+
+watchGit(reviewPage.repo, (changed) => {
+  // a branch moved: edits kept on a commit it rewrote go with it now, before
+  // anything is worked out or any page is told - what they became is plain
+  // from the commit's author, date and subject; anything less plain waits
+  // for the snapshot, which matched it as the branch moved
+  if (changed.size === 0 || [...changed].some((name) => name.startsWith("refs/heads/") || name === "packed-refs")) {
+    if (reviewPage.carryStranded(new Map(Object.entries(reviewPage.snapshots.latest?.rewrites ?? {})))) {
+      carries += 1;
+    }
+  }
+  void syncRepo();
+});
+liveHub.onWatch(() => void syncRepo());
+setInterval(() => {
+  if (liveHub.open) {
+    void syncRepo();
+  }
+}, 1_000).unref();
 
 const server = createServer((request, response) => {
   const url = new URL(request.url ?? "/", "http://localhost");
@@ -2307,7 +2408,7 @@ const server = createServer((request, response) => {
   readBody(request).then((raw) => {
     if (request.headers["x-review-token"] !== reviewPage.token) {
       // a page left open across a restart of this server holds a token that no
-      // longer exists: it fetches the new one (GET /token) and tries again
+      // longer exists: it takes the new one from its socket and tries again
       respondJson(response, 403, { error: "stale token", staleToken: true });
       return;
     }
@@ -2340,9 +2441,7 @@ server.on("upgrade", (request, socket) => {
 setInterval(() => reviewPage.foldCheckout(), 1_000).unref();
 
 // the first snapshot straight away: the first page load shouldn't wait for it
-void reviewPage.snapshots.refresh().catch((error: unknown) => {
-  console.error(`  reading the checkout failed: ${(error as Error).message}`);
-});
+void syncRepo();
 
 actionsRound();
 setInterval(actionsRound, options.actionsEvery * 1_000).unref();

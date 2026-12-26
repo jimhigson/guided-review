@@ -8,14 +8,13 @@ import { App } from "./components/App.tsx";
 import { followBuild, type ServerBuild } from "./rebuildSync.ts";
 import { reconcileFiles, trackedPaths } from "./fileSync.ts";
 import { followScope, type ScopeFile } from "./scopeSync.ts";
-import { followStops, loadStopSides } from "./stopSync.ts";
-import { followHolds } from "./heldSync.ts";
-import { followUnpushed } from "./pushState.ts";
+import { loadStopSides } from "./stopSync.ts";
 import { followRebuildProgress } from "./rebuildProgress.ts";
-import { type CheckoutNow, followCheckout } from "./checkoutSync.ts";
-import { startLive, watchReviews } from "./live.ts";
+import { type StackState } from "./checkoutSync.ts";
+import { liveStore, startLive, watchReviews } from "./live.ts";
+import { repoTakenIn, startRepoSync } from "./repoSync.ts";
 import "./selfUpdate.ts";
-import { type HeldEdits, type PushState, type RebuildProgress, type ReviewStop, type ShellReview } from "./ReviewPayload.ts";
+import { type RebuildProgress } from "./ReviewPayload.ts";
 import { imageStatsStore, startImageStatsSweep } from "./imageDiff/imageStats.ts";
 import { liveEditors } from "./liveEditors.ts";
 import { followPageTheme } from "./monacoLoader.ts";
@@ -78,19 +77,6 @@ type ServerState = {
   build?: ServerBuild;
   /** the files the review's scope covers now - null where it isn't followed */
   scope?: ScopeFile[] | null;
-  /** the commit bar's stops now - null where the review has none */
-  stops?: ReviewStop[] | null;
-  /** every PR's held edits, and the PRs left on an older head of the one below */
-  holds?: HeldEdits[] | null;
-  stale?: string[] | null;
-  /** which branch is checked out now - null while git is mid-rebase */
-  checkout?: CheckoutNow | null;
-  /** the reviews the page carries now, as the server reads them */
-  stack?: string | null;
-  /** the branches of its PRs with commits not pushed yet */
-  unpushed?: string[] | null;
-  /** each of its PRs' branches against the remote's copy */
-  pushes?: Record<string, PushState> | null;
   /** a rebuild under way, and how far it has got */
   rebuild?: RebuildProgress | null;
 };
@@ -198,10 +184,6 @@ const pollState = async (): Promise<void> => {
   followRebuildProgress(state.rebuild);
   await followBuild(state.build);
   await followScope(state.scope);
-  await followStops(state.stops);
-  await followHolds(state.holds, state.stale);
-  followCheckout(state.checkout, state.stack);
-  followUnpushed(state.unpushed, state.pushes);
   // with the rows now as the disk has them, every ticked file is checked
   // against what it was ticked of - it may have changed while no page was
   // open on it. Not before: the build's copy of a file with uncommitted
@@ -223,6 +205,7 @@ const mountApp = (root: HTMLElement, initialTicks: Set<string>): void => {
 const main = async (): Promise<void> => {
   // the page's one connection: the server's state, and every change to it
   startLive();
+  startRepoSync();
   followPageTheme();
 
   const root = document.getElementById("app");
@@ -255,12 +238,13 @@ const main = async (): Promise<void> => {
     if (!loaded) {
       switchingStore.set(undefined);
       const review = shell.reviews.find((candidate) => candidate.key === key);
-      // the server's stack, taken in now: a PR it no longer has loses its pill
-      const shellNow = await fetch("/shell").then(async (response) => (response.ok ? ((await response.json()) as { reviews: ShellReview[] }) : undefined)).catch(() => undefined);
+      // the server's stack, as its state has it: a PR it no longer has has
+      // lost its pill already
+      const stackNow = liveStore.get()?.page.stack as StackState | undefined;
       const name = review === undefined ? key : /^\d+$/.test(review.label) ? `#${review.label}` : review.label;
       toast(
-        shellNow === undefined ? `Couldn't open ${name}: the review server isn't answering.`
-        : shellNow.reviews.some((candidate) => candidate.reviewId === review?.reviewId) ? `Couldn't open ${name}: the review server had no page for it just now. Try it again in a moment.`
+        stackNow === undefined ? `Couldn't open ${name}: the review server isn't answering.`
+        : Object.values(stackNow.byKey).some((candidate) => candidate.reviewId === review?.reviewId) ? `Couldn't open ${name}: the review server had no page for it just now. Try it again in a moment.`
         : `${name} isn't part of this stack any more, so there's nothing to open.`,
         "warn",
       );
@@ -320,7 +304,7 @@ const main = async (): Promise<void> => {
   // without it, a chapter would show read and then, a moment later, half
   // read. Not waited on for long: a server slow to answer still gets a page
   if (server !== undefined) {
-    await Promise.race([pollState(), new Promise((resolve) => setTimeout(resolve, 1_000))]);
+    await Promise.race([Promise.all([pollState(), repoTakenIn()]), new Promise((resolve) => setTimeout(resolve, 1_000))]);
   }
   mountApp(root, initialTicks);
 

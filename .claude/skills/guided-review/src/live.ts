@@ -18,7 +18,7 @@ import { makeStore } from "./stores.ts";
 
 export type LiveView = {
   /** what every PR's page shares */
-  page: { client?: string; stack?: string; [part: string]: unknown };
+  page: { client?: string; [part: string]: unknown };
   /** each watched review's own, by review id */
   reviews: Record<string, Record<string, unknown> | undefined>;
 };

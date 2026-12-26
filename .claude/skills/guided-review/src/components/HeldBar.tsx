@@ -3,6 +3,7 @@ import { useState } from "preact/hooks";
 import { amendHeld, busyKeyOf, commitHeld, discardHeld, heldBusyStore } from "../heldActions.ts";
 import { holdsHere } from "../payload.ts";
 import { type HeldEdits, heldKey } from "../ReviewPayload.ts";
+import { identitiesOf } from "../rewrites.ts";
 import { selectCommitAndRemount } from "../reviewSwitch.ts";
 import { useStore } from "../stores.ts";
 import { BusyButton } from "./BusyButton.tsx";
@@ -118,10 +119,13 @@ export const HeldBar = () => {
     return null;
   }
   const branches = new Set(here.map((held) => held.branch));
+  // by identity: edits carried onto a rewritten commit are the same row, a
+  // commit message half typed in it and all
+  const named = identitiesOf(here.map((held) => heldKey(held.branch, held.anchor)));
   return (
     <div class="held-bar" aria-label="Review edits">
       {here.map((held) => (
-        <HeldRow key={`${held.branch} ${held.anchor}`} held={held} many={branches.size > 1} />
+        <HeldRow key={named.get(heldKey(held.branch, held.anchor))} held={held} many={branches.size > 1} />
       ))}
     </div>
   );
