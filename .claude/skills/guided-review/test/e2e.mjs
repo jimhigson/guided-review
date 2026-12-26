@@ -118,6 +118,14 @@ const open = async (port, scheme = "dark") => {
 
 // a page can be reloading when asked - reloading is how it takes some changes in
 const toasts = (page) => page.locator(".toast").allInnerTexts().catch(() => []);
+/** the page has taken in the build of the commit the repo is at now - which
+    it does without a word, so this is what there is to wait on */
+const takenIn = (page, repo, ms = 30_000) => {
+  const head = sh("git rev-parse HEAD", repo).trim();
+  return until(async () => ((await page.evaluate(() => document.documentElement.dataset.head).catch(() => "")) === head ? true : undefined), ms);
+};
+/** no toast says the page was rebuilt, or that a branch moved */
+const saidNothingOfRebuilds = async (page) => !(await toasts(page)).some((text) => /rebuil|moved/i.test(text));
 
 /** the commits holding a PR's review edits - at one of its commits, or at
     any (space-separated) - or "" where there are none */
@@ -384,8 +392,8 @@ const scenarioA = async () => {
   // 1. a commit of an unrelated file - the head moves, the review rebuilds
   write(repo, { "c.ts": "export const c = 'committed after the build';\n" });
   sh("git add c.ts && git commit -qm 'add c'", repo);
-  const rebuilt1 = await until(async () => (await toasts(page)).some((t) => t.includes("rebuilt")), 30_000);
-  check(S, "a commit rebuilds the review, and the page says so", rebuilt1 === true);
+  const rebuilt1 = await takenIn(page, repo);
+  check(S, "a commit is taken into the open page, without a word", rebuilt1 === true && (await saidNothingOfRebuilds(page)), JSON.stringify(await toasts(page)));
   check(S, "server logged the rebuild", /rebuilt the review at/.test(server.log()));
   const headNow = sh("git rev-parse HEAD", repo).trim();
   check(S, "the html on disk is the new build", shellOf(html)[0].headSha === headNow);
@@ -488,8 +496,8 @@ const scenarioB = async () => {
   check(S, "no rebuild while the rebase is stopped", !/rebuilding the review/.test(server.log()));
   write(repo, { "a.ts": "const one = 1099;\nconst two = 2;\n" });
   sh("git add a.ts && git rebase --continue", repo);
-  const rebuilt = await until(async () => (await toasts(page)).some((t) => t.includes("rebuilt")), 30_000);
-  check(S, "once the rebase finishes, the review rebuilds", rebuilt === true);
+  const rebuilt = await takenIn(page, repo);
+  check(S, "once the rebase finishes, the page takes it in, without a word", rebuilt === true && (await saidNothingOfRebuilds(page)), JSON.stringify(await toasts(page)));
   check(S, "no page errors", errors.length === 0, errors.join(" | "));
   await page.close();
   server.stop();
@@ -533,8 +541,8 @@ const scenarioD = async () => {
   const first = await rowInfo(page, "a.ts");
   check(S, "working-tree review counts the uncommitted edit", first?.stat?.startsWith("+1 −1"), first?.stat);
   sh("git commit -qam 'commit the work'", repo);
-  const rebuilt = await until(async () => (await toasts(page)).some((t) => t.includes("rebuilt")), 30_000);
-  check(S, "a commit rebuilds a working-tree review", rebuilt === true);
+  const rebuilt = await takenIn(page, repo);
+  check(S, "a commit is taken into an open working-tree review", rebuilt === true);
   // nothing uncommitted is left, so the file drops out of the review
   const gone = await until(async () => !(await rowsOf(page)).includes("a.ts"));
   check(S, "after the commit, the file with nothing uncommitted drops out", gone === true, JSON.stringify(await rowsOf(page)));
@@ -573,7 +581,7 @@ const scenarioE = async () => {
   const started = Date.now();
   let polls = 0;
   page.on("request", (request) => request.url().includes("/state") && polls++);
-  const rebuilt = await until(async () => (await toasts(page)).some((t) => t.includes("rebuilt")), 120_000);
+  const rebuilt = await takenIn(page, repo, 120_000);
   const took = Date.now() - started;
   check(S, "rebuilds after a commit", rebuilt === true, `${Math.round(took / 1000)}s`);
   check(S, "the page kept polling while it rebuilt", polls >= Math.floor(took / 2500), `${polls} polls in ${Math.round(took / 1000)}s`);
@@ -2112,8 +2120,8 @@ const scenarioS = async () => {
   const oldCommits = sh("git rev-list main..feature", repo).trim().split("\n");
   sh("git rebase -q main", repo);
   check(S, "(the rebase remade the branch's commits)", !oldCommits.includes(sh("git rev-parse HEAD", repo).trim()));
-  const rebuilt = await until(async () => (await toasts(page)).some((text) => text.includes("rebuilt")), 30_000);
-  check(S, "the rebase rebuilds the review", rebuilt === true);
+  const rebuilt = await takenIn(page, repo);
+  check(S, "the rebase is taken into the open page", rebuilt === true);
   await sleep(4000);
   const stored = JSON.parse(readFileSync(join(ROOT, id, "ticks.json"), "utf8")).map((entry) => entry.key ?? entry);
   check(S, "the commits' rows' ticks follow them to what the rebase made of them", stored.length === 5 && !stored.some((key) => oldCommits.some((sha) => key.startsWith(sha))), JSON.stringify(stored));
@@ -2137,7 +2145,7 @@ const scenarioS = async () => {
   const before = sh("git rev-parse HEAD", repo).trim();
   sh("git commit -q --amend --no-edit --date='2001-01-01T00:00:00'", repo);
   check(S, "(the amend made a new commit)", sh("git rev-parse HEAD", repo).trim() !== before);
-  const rebuiltAgain = await until(async () => (await toasts(page)).filter((text) => text.includes("rebuilt")).length > 0 && (await page.locator(".commit-bar .commit-step", { hasText: "feature: more b" }).count()) > 0, 30_000);
+  const rebuiltAgain = (await takenIn(page, repo)) === true && (await until(async () => ((await page.locator(".commit-bar .commit-step", { hasText: "feature: more b" }).count()) > 0 ? true : undefined), 30_000)) === true;
   await sleep(4000);
   await openCommit("feature: more b");
   check(S, "a commit amended with nothing changed keeps its row's tick", rebuiltAgain === true && (await isTicked("b.ts")) && !(await changed("b.ts")));
@@ -2686,15 +2694,17 @@ const scenarioX = async () => {
       await route.fulfill({ response, json: { ...(await response.json()), rebuild: progress } });
     },
   );
-  const status = await until(async () => {
-    const text = await page.locator(".toast-rebuild").innerText().catch(() => "");
-    return text === "" ? undefined : text;
+  const pulsing = () =>
+    page.locator(".stack-step .stack-pr-pill.is-updating").evaluateAll((nodes) => nodes.map((node) => node.querySelector(".stack-number")?.textContent));
+  const marked = await until(async () => {
+    const now = await pulsing();
+    return now.length === 0 ? undefined : now;
   }, 10_000);
-  check(S, "while a rebuild runs the page says so, and what it is reading", /Rebuilding the page - one and 2 more PRs moved/.test(status ?? "") && /reading three again/.test(status ?? "") && /2 of 4 done, 1 unchanged/.test(status ?? ""), status);
-  const marked = await page.locator(".stack-step .stack-rebuilding").evaluateAll((nodes) => nodes.map((node) => node.closest(".stack-step")?.querySelector(".stack-number")?.textContent));
-  check(S, "...and the PR being read again says so on its pill", JSON.stringify(marked) === '["three"]', JSON.stringify(marked));
-  await page.unroute(polls);
-  const cleared = await until(async () => (await page.locator(".toast-rebuild").count()) === 0, 10_000);
+  check(S, "while a rebuild runs, the PR being read again pulses on its pill", JSON.stringify(marked) === '["three"]', JSON.stringify(marked));
+  const said = await page.locator(".toast").allInnerTexts();
+  check(S, "...and nothing on the page says the page is rebuilding", !said.some((text) => /rebuil|moved/i.test(text)) && (await page.getByText(/rebuilding/i).count()) === 0, JSON.stringify(said));
+  await page.unrouteAll({ behavior: "ignoreErrors" });
+  const cleared = await until(async () => ((await pulsing()).length === 0 ? true : undefined), 10_000);
   check(S, "...until it is done", cleared === true);
   check(S, "no page errors", errors.length === 0, errors.slice(0, 3).join(" | "));
   await page.close();

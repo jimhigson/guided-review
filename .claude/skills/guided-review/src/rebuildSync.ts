@@ -41,6 +41,13 @@ export type ServerBuild = {
 
 type Built = { review: ShellReview; payload: string; images: Record<string, string> };
 
+/** which commit the page has taken in, on the root element: nothing to
+    see, but what a test (or anyone) can wait on where the page says nothing */
+const markTakenIn = (): void => {
+  document.documentElement.dataset.head = activeReview.headSha ?? "";
+};
+markTakenIn();
+
 let inFlight = false;
 let toldFailure = "";
 
@@ -132,6 +139,7 @@ export const followBuild = async (build: ServerBuild | undefined): Promise<void>
     // taken in without a word: what changed is there to see, and the PR's
     // pill pulsed while it was read
     bumpPayloadVersion();
+    markTakenIn();
   } finally {
     inFlight = false;
   }
