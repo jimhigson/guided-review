@@ -92,7 +92,7 @@ import {
   saveToHold,
   type Clash,
 } from "./stackEdit.ts";
-import { type EditIndex, type PushState, type RebuildProgress, type RebuildRecipe, type ReviewPayload, type ReviewStop, stackSignature, stagedRef, uncommittedRef, workingRef } from "./src/ReviewPayload.ts";
+import { type EditIndex, type PushState, type RebuildProgress, type RebuildRecipe, type ReviewPayload, type ShellReview as PageShellReview, type ReviewStop, stackSignature, stagedRef, uncommittedRef, workingRef } from "./src/ReviewPayload.ts";
 
 const marker = "<!--REVIEW_SERVER-->";
 const shellPattern = /<script type="application\/json" id="shell">(?<json>[\s\S]*?)<\/script>/;
@@ -794,51 +794,37 @@ class ReviewPage {
     });
   }
 
-  /** one carried review as the page has it now: its shell entry, payload and
-      image blocks, raw - what a page takes in after a rebuild */
-  built(store: ReviewStore): { review: ShellReview; payload: string; images: Record<string, string> } | undefined {
+  /** a carried review as the page is built now - its shell entry, its
+      payload parsed, its image blocks raw - and when the page was built:
+      what liveReviews.ts reads a review in from */
+  builtReview(reviewId: string): { builtAt: number; shell: PageShellReview; review: ReviewPayload; images: Record<string, string> } | undefined {
     this.#refreshShell();
-    const review = this.#reviews.find((candidate) => candidate.reviewId === store.id);
-    if (review?.block === undefined) {
+    const shell = this.#reviews.find((candidate) => candidate.reviewId === reviewId);
+    if (shell?.block === undefined) {
       return undefined;
     }
-    // the page's blocks are indexed once per build of it (#indexed): a
-    // switch asks for one, and the page whole is tens of megabytes
-    const { text, blocks } = this.#indexed();
+    // the page's blocks are indexed once per build of it (#indexed): the
+    // page whole is tens of megabytes
+    const { text, blocks, mtimeMs } = this.#indexed();
     const raw = (id: string): string | undefined => {
       const range = blocks.get(id);
       return range === undefined ? undefined : text.slice(text.indexOf(">", range.start) + 1, range.end - "</script>".length);
     };
-    const payload = raw(review.block);
+    const payload = raw(shell.block);
     if (payload === undefined) {
       return undefined;
     }
-    const imageRefs = (JSON.parse(payload) as { images?: Record<string, { block: string }> }).images ?? {};
-    const images: Record<string, string> = {};
-    for (const { block } of Object.values(imageRefs)) {
-      const content = block === "" ? undefined : raw(block);
-      if (content !== undefined) {
-        images[block] = content;
-      }
-    }
-    return { review, payload, images };
-  }
-
-  /** a carried review as the page is built now, its payload parsed, and
-      when the page was built - what liveReviews.ts reads a review in from */
-  builtReview(reviewId: string): { builtAt: number; review: ReviewPayload } | undefined {
-    this.#refreshShell();
-    const review = this.#reviews.find((candidate) => candidate.reviewId === reviewId);
-    if (review?.block === undefined) {
-      return undefined;
-    }
-    const { text, blocks, mtimeMs } = this.#indexed();
-    const range = blocks.get(review.block);
-    if (range === undefined) {
-      return undefined;
-    }
     try {
-      return { builtAt: mtimeMs, review: JSON.parse(text.slice(text.indexOf(">", range.start) + 1, range.end - "</script>".length)) as ReviewPayload };
+      const review = JSON.parse(payload) as ReviewPayload;
+      const images: Record<string, string> = {};
+      for (const { block } of Object.values(review.images ?? {})) {
+        const content = block === "" ? undefined : raw(block);
+        if (content !== undefined) {
+          images[block] = content;
+        }
+      }
+      // the shell entry as the page has it: every field of it, as built
+      return { builtAt: mtimeMs, shell: shell as unknown as PageShellReview, review, images };
     } catch {
       return undefined;
     }
@@ -1905,16 +1891,6 @@ const handleGet = (
     respondJson(response, 200, actionOutputs.get(store.id) ?? null);
     return;
   }
-  if (path === "/payload") {
-    const built = store === undefined ? undefined : reviewPage.built(store);
-    if (built === undefined) {
-      respondJson(response, 404, { error: "unknown review" });
-      return;
-    }
-    // the blocks go back as the page carries them, escaped json text
-    respondJson(response, 200, built);
-    return;
-  }
   if (path === "/ticks") {
     if (store === undefined) {
       respondJson(response, 404, { error: "unknown review" });
@@ -1992,6 +1968,9 @@ const handlePost = (
         return;
       }
       console.log(`  saved ${body.path as string}${result.merged === undefined ? "" : " (merged with a change made on disk since)"}`);
+      if (store !== undefined) {
+        liveReviews.saved(store.id, body.path as string);
+      }
       respondJson(response, 200, result);
     } catch (error) {
       respondJson(response, 400, { error: (error as Error).message });
@@ -2096,7 +2075,6 @@ const handlePost = (
       if (at !== undefined) {
         store.announceScope(at.news);
       }
-      const editableNow = store.id === snapshot.editable.reviewId;
       const github = store.readGithub() ?? null;
       const actions = actionOutputs.get(store.id) ?? null;
       respondJson(response, 200, {
@@ -2106,7 +2084,6 @@ const handlePost = (
         // have them as they are already - they are big, and seldom change
         ...(body.githubAt === undefined || body.githubAt !== (github?.fetchedAt ?? null) ? { github } : {}),
         ...(body.actionsAt === undefined || body.actionsAt !== (actions?.fetchedAt ?? null) ? { actions } : {}),
-        files: editableNow ? reviewPage.fileState((body.paths as string[]) ?? []) : {},
         // a rebuild under way, PR by PR
         rebuild: reviewPage.rebuildProgress(store),
         // what the page now being served was built at - a page built at
@@ -2118,9 +2095,6 @@ const handlePost = (
           movedBecause: store.movedBecause,
           failure: store.failure,
         },
-        // the files the scope covers now - the page adds any that came into
-        // it since the review was written
-        scope: at?.scope ?? null,
         // the commit bar's stops: the branch's commits, staged, working
         stops: at?.stops ?? null,
         // every PR's kept edits, and the PRs a commit or amend left behind
@@ -2170,65 +2144,38 @@ const handlePost = (
     }
     return;
   }
-  if (path === "/stop-sides") {
-    try {
-      respondJson(
-        response,
-        200,
-        reviewPage.stopSides(String(body.stop ?? ""), (body.files as { path: string; from?: string }[]) ?? []),
-      );
-    } catch (error) {
-      respondJson(response, 400, { error: (error as Error).message });
+  /* a page reads a stop of the commit bar: its rows are read into the
+     review's state, and kept as they are from then on */
+  if (path === "/read-stop") {
+    if (store === undefined) {
+      respondJson(response, 404, { error: "unknown review" });
+      return;
     }
+    answerLater(response, async () => {
+      await liveReviews.readStop(store.id, String(body.stop ?? ""));
+      respondJson(response, 200, { ok: true });
+    });
     return;
   }
-  if (path === "/sides") {
-    // a file the build left out for its length, asked for anyway: its sides
-    // as the row would have had them - the review's range (the disk, when
-    // the checkout is this review), or one commit or stop of it
+  /* a file the build left out for its length, asked for anyway: its row
+     read whole into the review's state - the review's range (the disk, when
+     the checkout is this review), or one commit or stop of it */
+  if (path === "/show-whole") {
     const file = String(body.path ?? "");
     const from = typeof body.from === "string" ? body.from : undefined;
     const commit = typeof body.commit === "string" ? body.commit : undefined;
     try {
       reviewPage.resolveInRepo(file);
+      if (store === undefined) {
+        throw new Error("unknown review");
+      }
       if (commit !== undefined && ![stagedRef, workingRef, uncommittedRef].includes(commit) && !/^[0-9a-f]{7,64}$/.test(commit)) {
         throw new Error(`${commit} is not a commit of this review`);
       }
-      respondJson(
-        response,
-        200,
-        commit === undefined ?
-          reviewPage.before(store, file, from, editable())
-        : reviewPage.stopSides(commit, [{ path: file, ...(from === undefined ? {} : { from }) }])[file],
-      );
+      respondJson(response, 200, { ok: liveReviews.showWhole(store.id, file, commit, from) });
     } catch (error) {
       respondJson(response, 400, { error: (error as Error).message });
     }
-    return;
-  }
-  if (path === "/before") {
-    const files = (body.files as { path: string; from?: string }[] | undefined) ?? [];
-    const result: Record<string, ReturnType<ReviewPage["before"]>> = {};
-    const onDisk = editable();
-    for (const file of files) {
-      try {
-        reviewPage.resolveInRepo(file.path);
-        result[file.path] = reviewPage.before(store, file.path, file.from, onDisk);
-      } catch {
-        // outside the repo: not this review's file to read
-      }
-    }
-    respondJson(response, 200, { base: store.baseSha, files: result });
-    return;
-  }
-  if (path === "/file") {
-    if (!editable()) {
-      respondJson(response, 403, {
-        error: "this review's branch is not the served checkout",
-      });
-      return;
-    }
-    respondJson(response, 200, reviewPage.fileContent(body.path as string, store.baseSha));
     return;
   }
   respondJson(response, 404, { error: "not found" });
@@ -2318,7 +2265,25 @@ setInterval(publishPage, 1_000).unref();
 
 /** each review's reading order, and what it is read from, followed - see
     liveReviews.ts */
-const liveReviews = new LiveReviews(liveHub, reviewPage.repo, (id) => reviewPage.builtReview(id));
+const liveReviews = new LiveReviews(liveHub, reviewPage.repo, {
+  built: (id) => reviewPage.builtReview(id),
+  now: async (id) => {
+    const snapshot = await reviewPage.snapshots.fresh(id);
+    const at = snapshot.stores[id];
+    return at === undefined ? undefined : { editable: snapshot.editable.reviewId === id, scope: at.scope, stops: at.stops ?? null };
+  },
+  shaOnDisk: (path) => reviewPage.fileState([path])[path],
+  onDisk: (id, path) => reviewPage.fileContent(path, reviewPage.store(id)?.baseSha ?? "HEAD"),
+  atBase: (id, path, from, onDisk) => {
+    const store = reviewPage.store(id);
+    if (store === undefined) {
+      throw new Error("unknown review");
+    }
+    reviewPage.resolveInRepo(path);
+    return reviewPage.before(store, path, from, onDisk);
+  },
+  ofStop: (stop, files) => reviewPage.stopSides(stop, files),
+});
 liveHub.onWatch = (reviews) => liveReviews.watch(reviews);
 let following: Promise<void> | undefined;
 setInterval(() => {

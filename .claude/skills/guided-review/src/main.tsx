@@ -6,15 +6,13 @@ import "./tokenRefresh.ts";
 
 import { App } from "./components/App.tsx";
 import { followBuild, type ServerBuild } from "./rebuildSync.ts";
-import { reconcileFiles, trackedPaths } from "./fileSync.ts";
-import { followScope, type ScopeFile } from "./scopeSync.ts";
 import { followStops, loadStopSides } from "./stopSync.ts";
 import { followHolds } from "./heldSync.ts";
 import { followUnpushed } from "./pushState.ts";
 import { followRebuildProgress } from "./rebuildProgress.ts";
 import { type CheckoutNow, followCheckout } from "./checkoutSync.ts";
-import { startLive, watchReviews } from "./live.ts";
-import { followReview } from "./followReview.ts";
+import { liveStore, startLive, watchReviews } from "./live.ts";
+import { followReview, loadReview, rowsTaken } from "./followReview.ts";
 import "./selfUpdate.ts";
 import { type HeldEdits, type PushState, type RebuildProgress, type ReviewStop, type ShellReview } from "./ReviewPayload.ts";
 import { imageStatsStore, startImageStatsSweep } from "./imageDiff/imageStats.ts";
@@ -28,9 +26,7 @@ import { type ActionOutputs } from "./actionTypes.ts";
 import { type GithubReview } from "./githubTypes.ts";
 import {
   activeReview,
-  activeReviewIsEditable,
   askedReviewKey,
-  loadReview,
   meta,
   reviewId,
   selectCommit,
@@ -73,12 +69,8 @@ type ServerState = {
   github?: GithubReview | null;
   /** what the PR's CI said, where the repo's .guidedReview/config.json asks */
   actions?: ActionOutputs | null;
-  /** path -> the sha its content currently hashes to on disk */
-  files: Record<string, string>;
   /** what the page the server now serves was built at */
   build?: ServerBuild;
-  /** the files the review's scope covers now - null where it isn't followed */
-  scope?: ScopeFile[] | null;
   /** the commit bar's stops now - null where the review has none */
   stops?: ReviewStop[] | null;
   /** every PR's held edits, and the PRs left on an older head of the one below */
@@ -118,8 +110,6 @@ const pollState = async (): Promise<void> => {
   if (server === undefined) {
     return;
   }
-  // file-content sync only applies to the review the served checkout can edit
-  const paths = activeReviewIsEditable() ? trackedPaths() : [];
   const polledFor = reviewId;
   // a tick written while this is out makes its answer the file as it was
   const writesBefore = tickWritesStarted();
@@ -131,7 +121,6 @@ const pollState = async (): Promise<void> => {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-Review-Token": server.token },
     body: JSON.stringify({
-      paths,
       ...(loading.github ? {} : { githubAt: githubStore.get()?.fetchedAt ?? null }),
       ...(loading.actions ? {} : { actionsAt: actionsStore.get()?.fetchedAt ?? null }),
     }),
@@ -195,19 +184,17 @@ const pollState = async (): Promise<void> => {
     setLoading("actions", false);
   }
 
-  await reconcileFiles(state.files);
   followRebuildProgress(state.rebuild);
   await followBuild(state.build);
-  await followScope(state.scope);
   await followStops(state.stops);
   await followHolds(state.holds, state.stale);
   followCheckout(state.checkout, state.stack);
   followUnpushed(state.unpushed, state.pushes);
-  // with the rows now as the disk has them, every ticked file is checked
-  // against what it was ticked of - it may have changed while no page was
-  // open on it. Not before: the build's copy of a file with uncommitted
-  // work is no change at all
-  if (!ticksChecked) {
+  // with the rows now as the server has them (followReview.ts), every
+  // ticked file is checked against what it was ticked of - it may have
+  // changed while no page was open on it. Not before: the build's copy of a
+  // file with uncommitted work is no change at all
+  if (!ticksChecked && rowsTaken()) {
     ticksChecked = true;
     checkTickedFiles();
   }
@@ -322,7 +309,19 @@ const main = async (): Promise<void> => {
   // without it, a chapter would show read and then, a moment later, half
   // read. Not waited on for long: a server slow to answer still gets a page
   if (server !== undefined) {
-    await Promise.race([pollState(), new Promise((resolve) => setTimeout(resolve, 1_000))]);
+    // and the rows as the server has them, from the socket
+    const rowsIn = new Promise<void>((resolve) => {
+      const stop = liveStore.subscribe(() => rowsTaken() && (stop(), resolve()));
+      if (rowsTaken()) {
+        stop();
+        resolve();
+      }
+    });
+    await Promise.race([Promise.all([pollState(), rowsIn]), new Promise((resolve) => setTimeout(resolve, 1_000))]);
+    if (!ticksChecked && rowsTaken()) {
+      ticksChecked = true;
+      checkTickedFiles();
+    }
   }
   mountApp(root, initialTicks);
 

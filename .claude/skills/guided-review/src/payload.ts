@@ -7,9 +7,10 @@
  * across a switch.
  *
  * Served, the page carries only the review it opened on: a stack's other
- * reviews stay on the server until the page switches to one (loadReview),
- * since the whole of a stack can be tens of megabytes. A file opened
- * without a server carries every one of them.
+ * reviews stay on the server until the page switches to one, and come in
+ * the socket's state then (followReview.ts loadReview), since the whole of a
+ * stack can be tens of megabytes. A file opened without a server carries
+ * every one of them.
  */
 
 import {
@@ -55,35 +56,6 @@ export const putBlock = (id: string, text: string): void => {
 export const reviewLoaded = (key: string): boolean => {
   const block = shell.reviews.find((review) => review.key === key)?.block;
   return block !== undefined && document.getElementById(block) !== null;
-};
-
-/** a review the page doesn't hold yet, fetched from the server with its
-    images - false where it can't be (no server, or the server has no such
-    review), which leaves the page as it is */
-export const loadReview = async (key: string): Promise<boolean> => {
-  if (reviewLoaded(key)) {
-    return true;
-  }
-  const review = shell.reviews.find((candidate) => candidate.key === key);
-  if (server === undefined || review?.reviewId === undefined) {
-    return false;
-  }
-  const response = await fetch(`/payload?review=${encodeURIComponent(review.reviewId)}`).catch(() => undefined);
-  if (response?.ok !== true) {
-    return false;
-  }
-  const built = (await response.json()) as { review: ShellReview; payload: string; images: Record<string, string> };
-  if (built.review.block === undefined) {
-    return false;
-  }
-  for (const [id, text] of Object.entries(built.images)) {
-    putBlock(id, text);
-  }
-  putBlock(built.review.block, built.payload);
-  // a rebuild since the page loaded moved it on - the shell entry is the
-  // build the payload is of
-  Object.assign(review, built.review);
-  return true;
 };
 
 const carriedReview = (key: string): { review: ShellReview; block: string } => {
@@ -227,6 +199,17 @@ export const selectReview = (key: string): void => {
   recordReviewInUrl(key);
   const wanted = commitKeyFromUrl();
   selectCommit(wanted !== undefined && commits.some((commit) => commit.sha === wanted) ? wanted : undefined);
+};
+
+/** the review's build as the server has it now (followReview.ts): what the
+    payload says beyond its chapters and rows - its refs, moved code, links,
+    images, commits - taken in over what the page had. Its rows and chapters
+    are state of their own, and stay as they are */
+export const takeBuilt = (shellEntry: ShellReview, built: Omit<ReviewPayload, "groups" | "sides" | "stats">): void => {
+  Object.assign(activeReview, shellEntry);
+  payload = { ...built, groups: payload.groups, sides, stats };
+  ({ meta, moves, renamedFrom, leftOut, links, images, repoRoot, conflict, packages, packageScope } = payload);
+  composeStops();
 };
 
 /* the change as it is now, for the review's own whole-range rows: a listed

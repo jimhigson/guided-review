@@ -13,7 +13,6 @@ import { liveEditors } from "./liveEditors.ts";
 import { activeReview, activeReviewIsEditable, committedSides, server, shell, sides, stats } from "./payload.ts";
 import { type EditIndex, type ShellReview, stackSignature } from "./ReviewPayload.ts";
 import { resetHolds } from "./heldSync.ts";
-import { rereadLiveFiles } from "./scopeSync.ts";
 import { resetStops } from "./stopSync.ts";
 import { loadStackSummary } from "./stackSummary.ts";
 import { bumpPayloadVersion, makeStore, toast } from "./stores.ts";
@@ -88,7 +87,6 @@ const takeCheckoutIn = async (now: CheckoutNow): Promise<void> => {
     }
     resetStops();
     resetHolds();
-    await rereadLiveFiles();
     for (const key of Object.keys(sides)) {
       markChangedSinceRead(key);
     }

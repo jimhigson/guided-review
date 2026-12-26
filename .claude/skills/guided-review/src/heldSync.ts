@@ -37,6 +37,17 @@ export const resetHolds = (): void => {
 /** what each row showed before held content replaced it */
 const replaced = new Map<string, { side: Side; counts: [number, number] | undefined }>();
 
+/** a row as the server has it now, where held content shows over it: kept
+    for when the held edits go, and true - the held content stays */
+export const takeUnderHeld = (key: string, side: Side | undefined, counts: [number, number]): boolean => {
+  const was = replaced.get(key);
+  if (was === undefined) {
+    return false;
+  }
+  replaced.set(key, { side: side ?? was.side, counts });
+  return true;
+};
+
 const fetchHeldSides = async (held: HeldEdits): Promise<Record<string, HeldSide>> => {
   const response = await fetch(`/held/sides?review=${encodeURIComponent(reviewId)}`, {
     method: "POST",

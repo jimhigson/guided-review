@@ -1,17 +1,14 @@
 /* keeps a served review's commit bar in step with the branch: its commits,
    what is staged, and what is only in the working tree, as the server lists
-   them each poll. A stop's files are fetched when it is first read, and again
-   whenever the stop being read changes under the reader - a `git add`, an
-   edit - so staged and working read as they are now. */
+   them each poll. A stop's rows are read into the review's state by the
+   server when it is first read, and kept as they are from then on - a `git
+   add`, an edit - so staged and working read as they are now. */
 
-import { liveEditors } from "./liveEditors.ts";
-import { askForCommit, commitAskedFor, reviewId, selectedCommit, server, setStops, sides, stats, stops } from "./payload.ts";
-import { type ReviewStop, sideKey } from "./ReviewPayload.ts";
+import { act } from "./live.ts";
+import { askForCommit, commitAskedFor, selectedCommit, server, setStops, stops } from "./payload.ts";
+import { type ReviewStop } from "./ReviewPayload.ts";
 import { selectCommitAndRemount } from "./reviewSwitch.ts";
 import { bumpPayloadVersion } from "./stores.ts";
-import { markChangedSinceRead } from "./ticks.ts";
-
-type StopSide = { before: string; after: string; sha: string; added: number; removed: number };
 
 const fileSignature = (file: ReviewStop["files"][number]): string =>
   `${file.status} ${file.from ?? ""} ${file.sha ?? ""}`;
@@ -24,34 +21,16 @@ export const resetStops = (): void => {
   signature = "";
 };
 
-/** fetches a stop's sides - every file of it, or just the ones named */
+/** a stop is being read: the server reads its rows into the review's state
+    (liveReviews.ts), and keeps them as they are from then on - a `git add`,
+    an edit - so this is once per stop. Resolved once they are in */
 export const loadStopSides = async (key: string, only?: Set<string>): Promise<void> => {
   const stop = stops.find((candidate) => candidate.key === key);
-  if (stop === undefined || server === undefined) {
+  // the server keeps a stop's rows as they are once it is read
+  if (stop === undefined || server === undefined || only !== undefined) {
     return;
   }
-  const wanted = stop.files.filter((file) =>
-    only === undefined ? sides[sideKey(file.path, key)] === undefined : only.has(file.path),
-  );
-  if (wanted.length === 0) {
-    return;
-  }
-  const response = await fetch(`/stop-sides?review=${encodeURIComponent(reviewId)}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "X-Review-Token": server.token },
-    body: JSON.stringify({ stop: key, files: wanted.map((file) => ({ path: file.path, from: file.from })) }),
-  }).catch(() => undefined);
-  if (response?.ok !== true) {
-    return;
-  }
-  const fresh = (await response.json()) as Record<string, StopSide>;
-  for (const [path, side] of Object.entries(fresh)) {
-    const fileKey = sideKey(path, key);
-    sides[fileKey] = { before: side.before, after: side.after, sha: side.sha };
-    stats[fileKey] = [side.added, side.removed];
-    liveEditors.get(fileKey)?.applyBefore(side.before, [side.added, side.removed], side.after);
-    markChangedSinceRead(fileKey);
-  }
+  await act("read-stop", { stop: key });
 };
 
 export const followStops = async (next: ReviewStop[] | null | undefined): Promise<void> => {

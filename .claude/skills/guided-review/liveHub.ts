@@ -55,6 +55,11 @@ export class LiveHub {
     this.#set(["reviews", review, key], value);
   }
 
+  /** the reviews some page is watching now */
+  watched(): Set<string> {
+    return new Set([...this.#watchers].flatMap((watcher) => [...watcher.reviews]));
+  }
+
   #set(path: Path, value: unknown): void {
     const next = withValueAt(this.#state, path, value);
     if (diffState(this.#state, next).length === 0) {

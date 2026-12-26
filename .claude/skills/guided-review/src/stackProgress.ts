@@ -9,7 +9,8 @@
 import { isImagePath } from "./imagePaths.ts";
 import { server, shell } from "./payload.ts";
 import { type ReviewPayload, type ShellReview, tickKey } from "./ReviewPayload.ts";
-import { type ScopeFile } from "./scopeSync.ts";
+/** a file the change covers now, as the server lists it */
+type ScopeFile = { path: string; status: string; from?: string };
 import { type TickEntry } from "./ticks.ts";
 import { makeStore } from "./stores.ts";
 
@@ -45,7 +46,7 @@ export const rowsOf = (payload: ReviewPayload | undefined, scope: ScopeFile[] | 
   const inScope = new Set(scope.map((file) => file.path));
   const listed = new Set(payload.groups.filter((group) => group.commit === undefined).flatMap((group) => group.items.map((item) => item.path)));
   const skipped = new Set(payload.leftOut ?? []);
-  // as scopeSync.ts places them: no image comes in live
+  // as the server places them (liveReviews.ts): no image comes in live
   const gained = scope
     .map((file) => file.path)
     .filter((path) => !listed.has(path) && !skipped.has(path) && !isImagePath(path));

@@ -116,6 +116,28 @@ const open = async (port, scheme = "dark") => {
   return { page, errors };
 };
 
+/** the server's state for these reviews, as a page's socket is sent it -
+    once `ready` says it is what is waited for, or as it is after `ms` */
+const liveState = async (port, reviews, ready = () => true, ms = 10_000) => {
+  const { applyDiff } = await import(`${SKILL}/src/stateDiff.ts`);
+  return new Promise((resolve) => {
+    const socket = new WebSocket(`ws://127.0.0.1:${port}/live?reviews=${encodeURIComponent(reviews.join(","))}`);
+    let state;
+    const done = () => {
+      clearTimeout(timer);
+      socket.close();
+      resolve(state);
+    };
+    const timer = setTimeout(done, ms);
+    socket.onmessage = (event) => {
+      const message = JSON.parse(String(event.data));
+      if (message.type === "state") state = message.state;
+      else if (message.type === "diff") state = applyDiff(state ?? { page: {}, reviews: {} }, message.ops);
+      if (state !== undefined && ready(state)) done();
+    };
+  });
+};
+
 // a page can be reloading when asked - reloading is how it takes some changes in
 const toasts = (page) => page.locator(".toast").allInnerTexts().catch(() => []);
 /** the page has taken in the build of the commit the repo is at now - which
@@ -2671,11 +2693,12 @@ const scenarioX = async () => {
     state.rebuild !== null && state.rebuild?.moved?.includes("one") === true && Object.keys(state.rebuild?.layers ?? {}).sort().join() === "all,one,three,two",
     JSON.stringify(state.rebuild),
   );
+  const twoScope = (await liveState(server.port, [idOf.two], (live) => live.reviews[idOf.two]?.scope !== undefined))?.reviews[idOf.two]?.scope;
   check(
     S,
     "while it runs, a PR rebased onto the amended one doesn't take its files for its own",
-    Array.isArray(state.scope) && state.scope.every((file) => file.path !== "one-new.ts" && file.path !== "a.ts"),
-    JSON.stringify(state.scope),
+    twoScope !== undefined && [...twoScope.live, ...twoScope.gone.map((path) => ({ path }))].every((file) => file.path !== "one-new.ts" && file.path !== "a.ts"),
+    JSON.stringify(twoScope),
   );
   const done = await until(() => /rebuilt the stack in [\d.]+s \(2 of 4 reviews unchanged, kept\)/.test(server.log()), 60_000);
   check(S, "the served rebuild keeps the PRs it didn't change", done === true, server.log().split("\n").filter((line) => /moved|rebuilt|failed/.test(line)).join(" / "));
@@ -3713,8 +3736,8 @@ const scenarioAG = async () => {
   check(S, "a switch shows the PR switched to, its rows its own", switched === true && JSON.stringify(await rowsOf()) === JSON.stringify(filesOf("api", "ui").map(([, path]) => path)), JSON.stringify(await rowsOf()));
   check(
     S,
-    "...fetching it, and one summary of the stack - not a request for every PR",
-    asked.filter((url) => url.startsWith("/payload")).length === 1 && asked.some((url) => url === "/stack") && forOthers.length === 0,
+    "...taking it from the socket's state, and one summary of the stack - not a request for every PR",
+    !asked.some((url) => url.startsWith("/payload")) && asked.some((url) => url === "/stack") && forOthers.length === 0,
     JSON.stringify(asked),
   );
   check(S, "...and now holds the two PRs it has shown", (await page.locator('script[type="application/json"][id^="review-"]').count()) === 2);
@@ -3724,38 +3747,47 @@ const scenarioAG = async () => {
   await sleep(500);
   check(S, "a PR already shown is switched back to without fetching it again", !asked.some((url) => url.startsWith("/payload")), JSON.stringify(asked));
 
-  // its payload slow to come: the pill says so, and the PR in view stays
-  const slowPayload = (key, ms) =>
-    page.route(
-      (url) => url.pathname === "/payload" && url.searchParams.get("review") === idOf[key],
-      async (route) => {
-        await sleep(ms);
-        await route.continue().catch(() => undefined);
-      },
-    );
+  // its state slow to come over the socket: the pill says so, and the PR in
+  // view stays. Everything the server sends from the PR's state on is held
+  // up, in order
+  let slow;
+  await page.routeWebSocket(/\/live/, (socket) => {
+    const toServer = socket.connectToServer();
+    let sent = Promise.resolve();
+    toServer.onMessage((message) => {
+      const holds = slow !== undefined && String(message).includes(`"reviews","${slow.id}"`);
+      const ms = holds ? slow.ms : 0;
+      if (holds) {
+        slow = undefined;
+      }
+      sent = sent.then(() => (ms > 0 ? sleep(ms) : undefined)).then(() => socket.send(message));
+    });
+  });
+  const slowState = (key, ms) => {
+    slow = { id: idOf[key], ms };
+  };
   await page.goto(`${base}/?review=api`);
   await page.waitForSelector(".row", { state: "attached" });
   await sleep(800);
-  await slowPayload("auth", 2_000);
+  slowState("auth", 2_000);
   await step("auth").locator("button.stack-pr").click();
   await sleep(600);
   check(S, "the pill of a PR still loading spins, the PR in view still shown", (await step("auth").locator(".stack-pr.is-loading").count()) === 1 && (await current()) === "api" && (await rowsOf()).length > 0);
   const landed = await until(async () => (await current()) === "auth", 6_000);
   check(S, "...until it is in, and shown", landed === true && (await page.locator(".stack-pr.is-loading").count()) === 0);
-  await page.unroute(() => true);
 
   // a second click, while the first PR is still loading, wins
   await page.goto(`${base}/?review=api`);
   await page.waitForSelector(".row", { state: "attached" });
   await sleep(800);
-  await slowPayload("auth", 2_500);
+  slowState("auth", 2_500);
   await step("auth").locator("button.stack-pr").click();
   await sleep(300);
   await step("ui").locator("button.stack-pr").click();
   await until(async () => (await current()) === "ui", 6_000);
   await sleep(3_500);
   check(S, "a second switch, made while the first is loading, wins", (await current()) === "ui" && new URL(page.url()).searchParams.get("review") === "ui", `${await current()} ${page.url()}`);
-  await page.unroute(() => true);
+  slow = undefined;
 
   check(S, "no page errors", errors.length === 0, errors.slice(0, 3).join(" | "));
   await page.close();
@@ -4642,7 +4674,109 @@ const scenarioBA = async () => {
   server.stop();
 };
 
-const scenarios = { BA: scenarioBA, AN: scenarioAN, AM: scenarioAM, AL: scenarioAL, AK: scenarioAK, AJ: scenarioAJ, AI: scenarioAI, AH: scenarioAH, AG: scenarioAG, AF: scenarioAF, AE: scenarioAE, AD: scenarioAD, AC: scenarioAC, AB: scenarioAB, AA: scenarioAA, Z: scenarioZ, Y: scenarioY, X: scenarioX, W: scenarioW, V: scenarioV, U: scenarioU, T: scenarioT, S: scenarioS, R: scenarioR, Q: scenarioQ, P: scenarioP, O: scenarioO, N: scenarioN, M: scenarioM, L: scenarioL, K: scenarioK, J: scenarioJ, I: scenarioI, H: scenarioH, G: scenarioG, A: scenarioA, B: scenarioB, C: scenarioC, D: scenarioD, E: scenarioE, F: scenarioF };
+/* ---- BB: rows and their text are the server's, sent as they change -------
+   a file's two sides and its counts are state the server holds and sends:
+   an agent editing a file on disk changes that row alone, in place, and a
+   file coming into scope arrives as a row of its own. The page asks for no
+   file's text, and says nothing about any of it: the row's change is the
+   signal */
+const scenarioBB = async () => {
+  const S = "BB";
+  const repo = fresh("repo-bb");
+  gitInit(repo);
+  const text = (name, value) => Array.from({ length: 6 }, (_, at) => `export const ${name}${at} = ${value};\n`).join("");
+  write(repo, { "a.ts": text("a", 1), "b.ts": text("b", 1), "c.ts": text("c", 1) });
+  sh("git add -A && git commit -qm base && git checkout -qb feature", repo);
+  write(repo, { "a.ts": text("a", 2), "b.ts": text("b", 2), "c.ts": text("c", 2) });
+  sh("git commit -qam change", repo);
+  const id = `bb-${Date.now()}`;
+  const item = (path, status = "M") => ({ path, status, note: `${path} first` });
+  const groups = { meta: { title: "BB" }, groups: [{ title: "One", items: [item("a.ts"), item("b.ts")] }, { title: "Two", items: [item("c.ts")] }] };
+  const { html } = build(repo, "bb", groups, `--mode pr --base main --head HEAD --id ${id}`);
+  const groupsFile = join(ROOT, "bb.json");
+  const server = await serve(repo, html);
+
+  // what the page is sent, and what it asks for, from the start
+  const page = await browser.newPage({ viewport: { width: 1400, height: 900 } });
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  const frames = [];
+  page.on("websocket", (socket) => socket.on("framereceived", (frame) => frames.push(String(frame.payload))));
+  const asked = [];
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (url.host === `127.0.0.1:${server.port}`) asked.push(url.pathname);
+  });
+  await page.goto(`http://127.0.0.1:${server.port}/`);
+  await page.waitForSelector(".row", { state: "attached" });
+  await sleep(1_500);
+  // an agent edits a file whose diff is open, the reader's cursor in it
+  await openDiff(page, "a.ts");
+  await page.evaluate(() => {
+    window.__notReloaded = true;
+    document.querySelector('.row[data-path="a.ts"] .monaco-editor').dataset.marked = "1";
+    window.monaco.editor
+      .getEditors()
+      .find((editor) => decodeURIComponent(editor.getModel()?.uri.toString() ?? "") === "inmemory://review/modified/a.ts")
+      .setPosition({ lineNumber: 2, column: 3 });
+  });
+  write(repo, { "a.ts": `${text("a", 2)}export const agent = 1;\n` });
+  const tookA = await until(async () => (await model(page, "modified", "a.ts"))?.includes("agent = 1"), 10_000);
+  const keptA = await page.evaluate(() => ({
+    page: window.__notReloaded === true,
+    editor: document.querySelector('.row[data-path="a.ts"] .monaco-editor')?.dataset.marked === "1",
+    line: window.monaco.editor
+      .getEditors()
+      .find((editor) => decodeURIComponent(editor.getModel()?.uri.toString() ?? "") === "inmemory://review/modified/a.ts")
+      ?.getPosition()?.lineNumber,
+  }));
+  check(S, "a file an agent edits on disk updates its open diff in place - the page, the editor and the reader's cursor kept", tookA === true && keptA.page && keptA.editor && keptA.line === 2, JSON.stringify(keptA));
+  check(S, "...without a word", (await toasts(page)).length === 0, JSON.stringify(await toasts(page)));
+
+  // one with no diff open: its counts, and only its row sent
+  const statBefore = (await rowInfo(page, "b.ts"))?.stat;
+  const mark = frames.length;
+  write(repo, { "b.ts": `${text("b", 2)}export const more = 1;\nexport const more2 = 2;\n` });
+  const statNow = await until(async () => {
+    const stat = (await rowInfo(page, "b.ts"))?.stat;
+    return stat !== statBefore ? stat : undefined;
+  }, 10_000);
+  check(S, "a file edited on disk with no diff open has its row's counts updated", statNow !== undefined, `${statBefore} → ${statNow}`);
+  await sleep(1_500);
+  const rowOps = frames
+    .slice(mark)
+    .flatMap((frame) => {
+      const message = JSON.parse(frame);
+      return message.type === "diff" ? message.ops : [];
+    })
+    .filter((op) => op.path[0] === "reviews" && ["rows", "chapters", "order"].includes(op.path[2]) || (op.path[0] === "reviews" && op.path.length < 3));
+  check(S, "...sent as that one row alone", rowOps.length > 0 && rowOps.every((op) => `${op.path.join("/")}/`.startsWith(`reviews/${id}/rows/b.ts/`)), JSON.stringify(rowOps.map((op) => op.path)));
+
+  // a file comes into scope: a row of its own, in the last chapter
+  write(repo, { "d.ts": "export const d = 1;\n" });
+  sh("git add d.ts", repo);
+  const titles = () => page.locator("main > section.group .group-title").allInnerTexts();
+  const dIn = await until(async () => (await rowInfo(page, "d.ts")) ?? undefined, 10_000);
+  const last = (await titles()).at(-1) ?? "";
+  check(S, "a file that comes into scope gets a row in the last chapter", dIn !== undefined && /Changed since this review was written/.test(last), JSON.stringify(await titles()));
+  check(S, "...without a word", (await toasts(page)).length === 0, JSON.stringify(await toasts(page)));
+
+  // the agent places it: its row moves there, with no build
+  writeFileSync(groupsFile, JSON.stringify({ ...groups, groups: [groups.groups[0], { title: "Two", items: [item("c.ts"), { path: "d.ts", status: "A", note: "placed" }] }] }));
+  const placed = await until(
+    async () => (await titles()).length === 2 && (await page.locator("main > section.group").nth(1).locator('.row[data-path="d.ts"]').count()) === 1,
+    10_000,
+  );
+  check(S, "a file placed in the groups json moves from the last chapter to its place, with no build", placed === true, JSON.stringify(await titles()));
+
+  const forText = asked.filter((path) => ["/file", "/before", "/stop-sides", "/sides", "/payload"].includes(path));
+  check(S, "the page asked the server for no file's text - it all came over the socket", forText.length === 0, JSON.stringify(forText));
+  check(S, "no page errors", errors.length === 0, errors.slice(0, 3).join(" | "));
+  await page.close();
+  server.stop();
+};
+
+const scenarios = { BB: scenarioBB, BA: scenarioBA, AN: scenarioAN, AM: scenarioAM, AL: scenarioAL, AK: scenarioAK, AJ: scenarioAJ, AI: scenarioAI, AH: scenarioAH, AG: scenarioAG, AF: scenarioAF, AE: scenarioAE, AD: scenarioAD, AC: scenarioAC, AB: scenarioAB, AA: scenarioAA, Z: scenarioZ, Y: scenarioY, X: scenarioX, W: scenarioW, V: scenarioV, U: scenarioU, T: scenarioT, S: scenarioS, R: scenarioR, Q: scenarioQ, P: scenarioP, O: scenarioO, N: scenarioN, M: scenarioM, L: scenarioL, K: scenarioK, J: scenarioJ, I: scenarioI, H: scenarioH, G: scenarioG, A: scenarioA, B: scenarioB, C: scenarioC, D: scenarioD, E: scenarioE, F: scenarioF };
 try {
   browser = await chromium.launch();
 } catch (error) {

@@ -554,10 +554,11 @@ What the page renders from is each file's **whole before and after**
 working-tree mode) — Monaco computes and folds the diff itself rather than
 being handed a patch. Files longer than `--max-side-lines` (default 2000)
 are not embedded, so the page stays small enough to open. A served page's row
-offers **Show anyway**, which fetches the file's sides from the server
-(`/sides`) for that row: the review's range, or the commit or stop being read.
-A file shown anyway is fetched again after a rebuild, which leaves it out
-again. Unserved, the row says to serve the review to see it.
+offers **Show anyway**, which asks the server to read that row whole into
+the review's state (the `show-whole` action): the review's range, or the
+commit or stop being read. The server keeps it whole from then on, through a
+change on disk or a build that leaves it out again. Unserved, the row says to
+serve the review to see it.
 
 **Image files get versions, not sides.** For each raster image in the groups,
 `build.ts` captures its bytes at every ref worth comparing — always
@@ -845,7 +846,8 @@ others degrade safely to read-only-with-notes.
   newly changed, or renamed) gets a row in a last chapter, "Changed since
   this review was written", with a live diff. The server prints `new in
   scope: <path> - not in the reading order` for each one. When you see that,
-  place the file in the groups json with a note and rebuild. Files that were
+  place the file in the groups json with a note: open pages move its row
+  there from the last chapter, no rebuild needed. Files that were
   in scope at build time but left out of the reading order (lockfiles,
   generated code) are recorded as `leftOut` and never offered. A listed file
   the change no longer covers (reverted, deleted after being added, renamed
@@ -861,8 +863,8 @@ others degrade safely to read-only-with-notes.
   (`stops` in `/state`), so a `git add`, an edit or a commit shows at once.
   A stop reads as the reading order filtered to the files it changes, plus
   a "Not in the reading order" chapter for the rest. Its sides are fetched
-  from the server (`/stop-sides`) the first time it is read, and again
-  whenever its files change. Working rows are editable and save to disk.
+  read by the server into the review's state the first time it is read
+  (the `read-stop` action), and kept as they are from then on. Working rows are editable and save to disk.
   Staged rows are read-only and say where to edit instead. A commit's rows
   hold their edits against it (see "Editing any PR"). A reload on a stop
   comes back to it. A review authored
@@ -1512,9 +1514,11 @@ loading, never the work. What holds:
   PR's payload and images - tens of megabytes for a big one - and `GET /`
   sends only the review it opens on (the url's, else the first PR with a
   reading order, as `payload.ts` chooses), with its images. Switching to
-  another fetches it (`GET /payload`, the same answer a rebuild is taken in
-  from). A page opened as a file still has them all, and counts its PRs
-  from them (`stackProgress.ts`).
+  another watches it on the socket too, and takes it from its state once it
+  is all there: `built` (its shell entry, the payload but for its chapters
+  and rows, its image blocks), `chapters` and `rows` - see
+  `followReview.ts` `loadReview`. A page opened as a file still has them
+  all, and counts its PRs from them (`stackProgress.ts`).
 - **A switch shows the PR as soon as its rows can be drawn:** its payload,
   ticks and notes, fetched together, all before the page switches - so
   nothing is ticked or noted in a review whose ticks aren't in yet. The
@@ -2153,11 +2157,28 @@ diffs stay in `ui-monospace`.
   `payload.ts`, and `selectCommit` keeps every chapter and file that didn't
   change as the object it was (`inView`, `filesById`), so memoized `Group`s
   and `Row`s redraw only for a change of their own.
-- Served, the page **polls `/state` every 2s** with the paths of its open
-  editors. A file whose sha moved on disk is reloaded through `/file` (unless
-  that editor has unsaved edits, which win), its counts update, and a toast
-  fires; new agent messages toast too. That is how an edit you make in
-  response to a note shows up without anyone reloading anything.
+- **A review's rows are server state too**, `reviews[id].rows`, each by its
+  file key (`sideKey`): `{before, after, sha, added, removed}`, or the
+  counts alone for a row the build carried no text for. `liveReviews.ts`
+  reads them from the build, then each second, for every watched review,
+  takes in what git and the disk say (`snapshots.fresh`): where the
+  checkout is the review's, a row of the range or of what isn't committed
+  whose file's sha moved on disk is read again (stat-cached, so a round
+  where nothing moved costs a stat a file); where the checkout stops being
+  the review's, those rows go back to the branch's content. The scope goes
+  to `reviews[id].scope` (`gone`, `status`, and `live`: the files read
+  into the last chapter, their rows read with them), the stops a page has
+  read (`read-stop`) keep their rows as the commit bar's content ids say,
+  and a save sets its row at once. Each row is set alone, so one file
+  changing is one diff op. The page (`followReview.ts` `takeRow`) takes a
+  changed row into `sides`/`stats` and into its open editor -
+  `applyFromDisk` where it saves to disk, so through applyText, with the
+  cursor and undo kept; an editor with unsaved edits saves them instead,
+  merged with what changed - and says nothing: the row's change is the
+  signal. A row held edits show over keeps them (`heldSync.ts`
+  `takeUnderHeld`). That is how an edit you make in response to a note
+  shows up without anyone reloading anything.
+- Served, the page **polls `/state` every 2s**; new agent messages toast.
 - `serve.ts` answers `/favicon.ico` with a 204: the browser asks unprompted,
   and a 404 would put an error in the console of every review for something
   the page never wanted.

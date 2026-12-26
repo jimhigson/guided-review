@@ -6,7 +6,30 @@
    by a page opened as a file, which makes the same shape of its own
    payload. No runtime dependency on the DOM: serve.ts imports it. */
 
-import { type ReviewGroup } from "./ReviewPayload.ts";
+import { type ReviewGroup, type ReviewPayload, type ShellReview } from "./ReviewPayload.ts";
+
+/** one row's diff as the server has it now, by its file key (sideKey): both
+    sides and its line counts. A row the build left the text out of - too
+    long, an image - has its counts alone, until it is asked for whole */
+export type LiveRow = { before?: string; after?: string; sha?: string; added: number; removed: number };
+
+/** the change as it is now against the reading order: listed files it no
+    longer covers, the status each listed file has now, and the files it
+    covers that the reading order doesn't list - the page's last chapter */
+export type LiveScope = {
+  gone: string[];
+  status: Record<string, string>;
+  live: { path: string; status: string; from?: string }[];
+};
+
+/** what a page needs to show a review it doesn't carry: the review's shell
+    entry, its payload but for its chapters and rows (which are state of
+    their own), and its image blocks */
+export type LiveBuilt = {
+  shell: ShellReview;
+  payload: Omit<ReviewPayload, "groups" | "sides" | "stats">;
+  images: Record<string, string>;
+};
 
 /** the reading order: each chapter by its key, and the keys in order */
 export type LiveChapters = { order: string[]; chapters: Record<string, ReviewGroup> };

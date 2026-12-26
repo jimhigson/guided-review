@@ -17,7 +17,6 @@ import { githubStore } from "./github.ts";
 import { threadsOnLine } from "./githubTypes.ts";
 import { adoptCheckout, type CheckoutNow } from "./checkoutSync.ts";
 import { notifyDiskConflict } from "./diskConflict.ts";
-import { fetchFileFromDisk } from "./fileSync.ts";
 import { type FileFromDisk, liveEditors } from "./liveEditors.ts";
 import {
   type MonacoApi,
