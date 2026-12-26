@@ -91,6 +91,11 @@ export const threadsOfFile = (notes: Note[], github: GithubReview | undefined, p
   ...ofForge((github?.threads ?? []).filter((thread) => thread.path === path), github?.viewer),
 ];
 
+/** a thread still open on a file - waiting for the reader, or for an answer
+    to them: the file isn't done with, read or not */
+export const hasOpenThread = (notes: Note[], github: GithubReview | undefined, path: string): boolean =>
+  threadsOfFile(notes, github, path).some((thread) => thread.state !== "resolved");
+
 /** every file's of these, once each */
 export const threadsOfFiles = (notes: Notes, github: GithubReview | undefined, paths: string[]): CommentThread[] =>
   [...new Set(paths)].flatMap((path) => threadsOfFile(notes[path] ?? [], github, path));

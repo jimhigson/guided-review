@@ -102,6 +102,10 @@ const until = async (fn, ms = 15_000) => {
 };
 
 let browser;
+/** a page as a reader has it - one chapter at a time, reading by chapter.
+    Every other page the scenarios open shows all the chapters at once, as
+    they read across them (see where the browser starts) */
+let readerPage;
 const open = async (port, scheme = "dark") => {
   const page = await browser.newPage({ viewport: { width: 1400, height: 900 }, colorScheme: scheme });
   const errors = [];
@@ -430,6 +434,11 @@ const scenarioA = async () => {
   const rebuilt1 = await takenIn(page, repo);
   check(S, "a commit is taken into the open page, without a word", rebuilt1 === true && (await saidNothingOfRebuilds(page)), JSON.stringify(await toasts(page)));
   check(S, "the server reads again only the file the commit added", /moved \(commit: add c\) - reading again c\.ts/.test(server.log()), server.log().split("\n").filter((line) => line.includes("moved")).join(" / "));
+  const catchAll = await until(async () => {
+    const titles = await page.locator(".group-title").allInnerTexts();
+    return titles.includes("CATCH ALL") ? titles : undefined;
+  }, 10_000);
+  check(S, "a file new to the PR waits in a chapter called CATCH ALL, with no number", catchAll !== undefined, JSON.stringify(await page.locator(".group-title").allInnerTexts()));
   const headNow = sh("git rev-parse HEAD", repo).trim();
   check(S, "nothing is built again: the html on disk is as it was built", shellOf(html)[0].headSha !== headNow && !/rebuil/i.test(server.log()));
 
@@ -2343,7 +2352,13 @@ const scenarioT = async () => {
   await sideChapter.locator(".caret").click();
   await sleep(300);
   check(S, "unfolded, the chapter carries no bubble of its own", (await sideChapter.locator(".note-bubble").count()) === 0);
-  check(S, "...and the ticked file's pill shows it", (await page.locator(".tree-file.is-ticked .note-bubble.is-from-you").count()) === 1);
+  // a question still open on it: a whole row, still ticked, not a pill
+  const openRow = page.locator(".tree-file", { has: page.locator(".note-bubble.is-from-you") });
+  check(
+    S,
+    "...and the ticked file shows it, a whole row while its question is open",
+    (await openRow.count()) === 1 && !(await openRow.evaluate((node) => node.classList.contains("is-ticked"))) && (await openRow.locator("input.tick").isChecked()),
+  );
   check(S, "...as does its folded row", (await row("b.ts").locator(".row-head .note-bubble").count()) === 1);
   const commitBubble = await until(() => page.locator(".commit-bar .commit-step", { hasText: "first: a and b" }).locator(".note-bubble.is-from-you").count());
   check(S, "the commit the comment was written on shows a bubble on its pill", commitBubble === 1);
@@ -4662,6 +4677,59 @@ const scenarioAM = async () => {
   server.stop();
 };
 
+/* ---- AQ: reading by chapter, one chapter at a time -----------------------
+   The page shows only the chapter being read, with the chapters either side
+   a click away under it; a file chosen in another chapter shows that one.
+   Read by file tree or diff size, every file is on the page, as before. */
+const scenarioAQ = async () => {
+  const S = "AQ";
+  const repo = fresh("repo-aq");
+  gitInit(repo);
+  write(repo, { "a.ts": "a\n", "b.ts": "b\n", "c.ts": "c\n" });
+  sh("git add -A && git commit -qm base && git checkout -qb feature", repo);
+  write(repo, { "a.ts": "a changed\n", "b.ts": "b changed\n", "c.ts": "c changed\n" });
+  sh("git commit -qam change", repo);
+  const { html } = build(
+    repo,
+    "aq",
+    {
+      meta: { title: "AQ" },
+      groups: [
+        { title: "One", items: [{ path: "a.ts", status: "M" }] },
+        { title: "Two", items: [{ path: "b.ts", status: "M" }] },
+        { title: "Three", items: [{ path: "c.ts", status: "M" }] },
+      ],
+    },
+    `--mode pr --base main --head HEAD --id aq-${Date.now()}`,
+  );
+  const server = await serve(repo, html);
+  const page = await readerPage({ viewport: { width: 1400, height: 900 } });
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await page.goto(`http://127.0.0.1:${server.port}/`);
+  await page.waitForSelector(".row", { state: "attached" });
+  const rows = () => page.locator("main .row").evaluateAll((nodes) => nodes.map((node) => node.dataset.path));
+  const shows = async (want) => (await until(async () => (JSON.stringify(await rows()) === JSON.stringify(want) ? true : undefined), 5_000)) === true;
+  check(S, "reading by chapter, the page shows only the chapter being read", await shows(["a.ts"]), JSON.stringify(await rows()));
+  const next = page.locator(".chapter-nav-next");
+  check(S, "...with the next chapter a click away under it", (await next.innerText().catch(() => "")).includes("Chapter 2: Two"), await next.innerText().catch(() => "none"));
+  await next.click();
+  check(S, "the next chapter shows in place of this one", await shows(["b.ts"]), JSON.stringify(await rows()));
+  check(S, "...the one before a click away too", (await page.locator(".chapter-nav-prev").innerText().catch(() => "")).includes("Chapter 1: One"));
+  await page.locator('.sidebar .tree-file-link[title="c.ts"]').click();
+  check(S, "a file chosen in the contents shows its chapter", await shows(["c.ts"]), JSON.stringify(await rows()));
+  check(S, "...the last chapter has no next", (await page.locator(".chapter-nav-next").count()) === 0);
+  await page.locator(".sidebar select").selectOption("tree");
+  check(S, "read by file tree, every file is on the page, as before", await shows(["a.ts", "b.ts", "c.ts"]), JSON.stringify(await rows()));
+  await page.locator(".sidebar select").selectOption("size");
+  check(S, "...and by diff size", (await rows()).length === 3, JSON.stringify(await rows()));
+  await page.locator(".sidebar select").selectOption("guided");
+  check(S, "back to reading by chapter, one chapter again: the one being read", await shows(["c.ts"]), JSON.stringify(await rows()));
+  check(S, "no page errors", errors.length === 0, errors.slice(0, 3).join(" | "));
+  await page.close();
+  server.stop();
+};
+
 /* ---- AP: the first paint is right, and half reads are the server's -------
    The page draws once the server has said what is in scope now and which
    reads changed since: never the build's files first, then fewer. Whether a
@@ -4725,6 +4793,24 @@ const scenarioAP = async () => {
   await sleep(3_000);
   const reloaded = await meter();
   check(S, "a file read again is read after a reload, not half", reloaded.count === "1/1" && reloaded.half === 0 && (await page.locator('.row[data-path="a.ts"] input.tick.is-half').count()) === 0, JSON.stringify(reloaded));
+
+  // a question still open on a read file keeps it a whole row in the
+  // contents, still ticked; closed, it's a pill again
+  const sideRow = page.locator("li.tree-file", { has: page.locator('.tree-file-link[title="a.ts"]') });
+  const sideState = async () =>
+    (await sideRow.count()) === 0 ?
+      { missing: await page.locator(".sidebar").evaluate((node) => `${node.hidden} ${node.innerText.slice(0, 200)} | ${node.querySelectorAll("li").length} li`).catch((error) => String(error)) }
+    : { pill: await sideRow.evaluate((node) => node.classList.contains("is-ticked")), ticked: await sideRow.locator("input.tick").isChecked() };
+  const notesFile = join(ROOT, id, "notes.json");
+  // read to the end, the chapter folds in the contents: opened, to see the row
+  await page.locator(".tree-group-head", { hasText: "All" }).first().locator(".caret").click();
+  await sleep(500);
+  writeFileSync(notesFile, JSON.stringify({ "a.ts": [{ line: 1, messages: [{ from: "reviewer", text: "why this?" }] }] }));
+  const opened = await until(async () => (JSON.stringify(await sideState()) === '{"pill":false,"ticked":true}' ? true : undefined), 10_000);
+  check(S, "a read file with a question still open is a whole row in the contents, still ticked", opened === true, JSON.stringify(await sideState()));
+  writeFileSync(notesFile, JSON.stringify({ "a.ts": [{ line: 1, closedThrough: 1, messages: [{ from: "reviewer", text: "why this?" }] }] }));
+  const closed = await until(async () => (JSON.stringify(await sideState()) === '{"pill":true,"ticked":true}' ? true : undefined), 10_000);
+  check(S, "...and a pill again once the thread is closed", closed === true, JSON.stringify(await sideState()));
 
   // each commit's pill: a pie of how much of it is read, until all of it is
   const commitPill = (subject) => page.locator(".commit-pill", { has: page.locator(".commit-subject", { hasText: new RegExp(`^${subject}$`) }) });
@@ -5256,9 +5342,21 @@ const scenarioBD = async () => {
   server.stop();
 };
 
-const scenarios = { AP: scenarioAP, BD: scenarioBD, BC: scenarioBC, BB: scenarioBB, BA: scenarioBA, AO: scenarioAO, AN: scenarioAN, AM: scenarioAM, AL: scenarioAL, AK: scenarioAK, AJ: scenarioAJ, AI: scenarioAI, AH: scenarioAH, AG: scenarioAG, AF: scenarioAF, AE: scenarioAE, AD: scenarioAD, AC: scenarioAC, AB: scenarioAB, AA: scenarioAA, Z: scenarioZ, Y: scenarioY, X: scenarioX, W: scenarioW, V: scenarioV, U: scenarioU, T: scenarioT, S: scenarioS, R: scenarioR, Q: scenarioQ, P: scenarioP, O: scenarioO, N: scenarioN, M: scenarioM, L: scenarioL, K: scenarioK, J: scenarioJ, I: scenarioI, H: scenarioH, G: scenarioG, A: scenarioA, B: scenarioB, C: scenarioC, D: scenarioD, E: scenarioE, F: scenarioF };
+const scenarios = { AQ: scenarioAQ, AP: scenarioAP, BD: scenarioBD, BC: scenarioBC, BB: scenarioBB, BA: scenarioBA, AO: scenarioAO, AN: scenarioAN, AM: scenarioAM, AL: scenarioAL, AK: scenarioAK, AJ: scenarioAJ, AI: scenarioAI, AH: scenarioAH, AG: scenarioAG, AF: scenarioAF, AE: scenarioAE, AD: scenarioAD, AC: scenarioAC, AB: scenarioAB, AA: scenarioAA, Z: scenarioZ, Y: scenarioY, X: scenarioX, W: scenarioW, V: scenarioV, U: scenarioU, T: scenarioT, S: scenarioS, R: scenarioR, Q: scenarioQ, P: scenarioP, O: scenarioO, N: scenarioN, M: scenarioM, L: scenarioL, K: scenarioK, J: scenarioJ, I: scenarioI, H: scenarioH, G: scenarioG, A: scenarioA, B: scenarioB, C: scenarioC, D: scenarioD, E: scenarioE, F: scenarioF };
 try {
   browser = await chromium.launch();
+  readerPage = browser.newPage.bind(browser);
+  browser.newPage = async (options) => {
+    const page = await readerPage(options);
+    await page.addInitScript(() => {
+      try {
+        localStorage.setItem("guidedReviewAllChapters", "1");
+      } catch {
+        /* no storage: one chapter at a time */
+      }
+    });
+    return page;
+  };
 } catch (error) {
   console.error(`couldn't start Chromium - install it once with: pnpm exec playwright install chromium\n${error.message}`);
   rmSync(ROOT, { recursive: true, force: true });

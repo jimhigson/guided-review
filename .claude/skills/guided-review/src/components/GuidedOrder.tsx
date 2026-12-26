@@ -78,7 +78,7 @@ export const GuidedOrder = ({ state }: GuidedOrderProps) => {
           tabIndex={-1}
           onClick={(event) => event.preventDefault()}
         >
-          Chapter {index + 1}: {group.title}
+          {group.live === true ? group.title : `Chapter ${index + 1}: ${group.title}`}
         </a>
       ),
       tail: ({ open, toggle }) => (

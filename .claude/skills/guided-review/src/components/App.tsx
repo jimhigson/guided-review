@@ -1,6 +1,7 @@
 import { Fragment } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 
+import { contentsModeStore } from "../contentsMode.ts";
 import { setMovedCodeOpener } from "../movedCode.ts";
 import { nextUnread } from "../nextUnread.ts";
 import {
@@ -53,6 +54,17 @@ const justTyped = (): boolean => Date.now() - typedAt < 1_500;
 
 /** a chapter in view's key - see payload.ts */
 const groupKeyAt = (index: number): string => groupKeys[index] ?? `#${index}`;
+
+/** every chapter on the page at once, even reading by chapter - set by the
+    e2e tests, which read across chapters; a reader reads one at a time */
+const allChaptersAtOnce = (() => {
+  try {
+    return localStorage.getItem("guidedReviewAllChapters") === "1";
+  } catch {
+    return false;
+  }
+})();
+const oneChapterMode = (): boolean => contentsModeStore.get() === "guided" && !allChaptersAtOnce;
 
 export const App = () => {
   // files coming into scope add rows, and the list renders again for them
@@ -118,8 +130,17 @@ export const App = () => {
   );
   const [showContents, setShowContents] = useState(() => !contentsWouldOverlay());
   const [activeId, setActiveId] = useState(
-    (place?.activeId !== undefined && files.some((file) => file.id === place.activeId) ? place.activeId : undefined) ?? restoredFile?.id ?? files[0]?.id,
+    (place?.activeId !== undefined && files.some((file) => file.id === place.activeId) ? place.activeId : undefined) ??
+      restoredFile?.id ??
+      // one chapter at a time, a review starts where reading left off
+      (oneChapterMode() ? files.find((file) => !readNow(file))?.id : undefined) ??
+      files[0]?.id,
   );
+  // reading by chapter, the one chapter shown - by key, so a chapter coming
+  // or going elsewhere doesn't change which it is
+  const contentsMode = useStore(contentsModeStore);
+  const oneChapter = contentsMode === "guided" && !allChaptersAtOnce;
+  const [shownChapter, setShownChapter] = useState(() => groupKeyAt(files.find((file) => file.id === activeId)?.groupIndex ?? 0));
   const [scrollTo, setScrollTo] = useState<string | undefined>(() => (place === undefined ? restoredFile?.id : undefined));
   // the place kept is scrolled back to once the rows are drawn
   useEffect(() => {
@@ -218,6 +239,7 @@ export const App = () => {
       return;
     }
     setClosedGroups((previous) => withMembership(previous, groupKeyAt(file.groupIndex), false));
+    setShownChapter(groupKeyAt(file.groupIndex));
     setCollapsed((previous) => withMembership(previous, file.id, false));
     setOpenDiffs((previous) => withMembership(previous, file.id, true));
     setActiveId(file.id);
@@ -361,6 +383,26 @@ export const App = () => {
     });
   };
 
+  // the chapter shown, reading one at a time: the one chosen, else the one
+  // the file being read is in, else the first
+  const shownIndex = (() => {
+    const chosen = groups.findIndex((_group, index) => groupKeyAt(index) === shownChapter);
+    return chosen !== -1 ? chosen : (files.find((file) => file.id === activeId)?.groupIndex ?? 0);
+  })();
+  const showChapter = (index: number) => {
+    const chapterFiles = filesInGroup(index);
+    const first = chapterFiles.find((file) => !ticked.has(tickKeyOf(file))) ?? chapterFiles[0];
+    if (first !== undefined) {
+      goTo(first);
+    } else {
+      setShownChapter(groupKeyAt(index));
+    }
+  };
+  const chapterName = (index: number): string => {
+    const group = groups[index];
+    return group === undefined ? "" : group.live === true ? group.title : `Chapter ${index + 1}: ${group.title}`;
+  };
+
   return (
     <>
       <Header state={state} />
@@ -371,7 +413,13 @@ export const App = () => {
           <ActionOutputs />
           <PrConversation />
           <main>
-            {bandedGroups().map(({ group, index, pr, commit }) => (
+            {bandedGroups()
+              .filter(({ index }) => !oneChapter || index === shownIndex)
+              .map(({ group, index, pr: newPr, commit: newCommit }) => {
+                // alone on the page, a chapter says which PR and commit it is of
+                const pr = oneChapter ? group.pr : newPr;
+                const commit = oneChapter && newCommit === undefined && group.commit !== undefined && new Set(groups.map((each) => each.commit)).size > 1 ? commits.find((entry) => entry.sha === group.commit) : newCommit;
+                return (
               // keyed by what the chapter is: one coming or going mustn't hand
               // its neighbours' rows - editors, notes being typed - to others
               <Fragment key={groupKeyAt(index)}>
@@ -392,7 +440,22 @@ export const App = () => {
                   state={state}
                 />
               </Fragment>
-            ))}
+                );
+              })}
+            {oneChapter && groups.length > 1 && (
+              <nav class="chapter-nav" aria-label="Other chapters">
+                {shownIndex > 0 && (
+                  <button type="button" class="chapter-nav-prev" onClick={() => showChapter(shownIndex - 1)}>
+                    ← {chapterName(shownIndex - 1)}
+                  </button>
+                )}
+                {shownIndex < groups.length - 1 && (
+                  <button type="button" class="chapter-nav-next" onClick={() => showChapter(shownIndex + 1)}>
+                    {chapterName(shownIndex + 1)} →
+                  </button>
+                )}
+              </nav>
+            )}
             <StrayComments />
           </main>
           <footer dangerouslySetInnerHTML={{ __html: meta.footer ?? "" }} />

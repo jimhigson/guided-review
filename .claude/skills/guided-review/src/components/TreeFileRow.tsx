@@ -1,5 +1,5 @@
 import { isImagePath } from "../imagePaths.ts";
-import { threadsOfFile } from "../commentCounts.ts";
+import { threadsOfFile, hasOpenThread } from "../commentCounts.ts";
 import { githubStore } from "../github.ts";
 import { type Note } from "../notes.ts";
 import { basename, dirname } from "../paths.ts";
@@ -55,15 +55,18 @@ export const TreeFileRow = ({ file, state, notes, showDir, pillDir, item }: Tree
   // read as it is now shrinks to a pill
   const changed = useStore(changedSinceRead, (keys) => keys.has(tickKeyOf(file))) && read;
   const ticked = read && !changed;
+  // a question still open on it keeps it a whole row, ticked or not: it
+  // isn't done with until the thread is
+  const pill = ticked && !hasOpenThread(notes, github, file.path);
   const label = (
     <>
-      {!ticked && (
+      {!pill && (
         <span
           class={`file-icon ${isImagePath(file.path) ? "file-icon-image" : "file-icon-text"}`}
           aria-hidden="true"
         />
       )}
-      {ticked && pillDir !== undefined ?
+      {pill && pillDir !== undefined ?
         <span class="tree-pill-name">
           <span class="tree-pill-dir">
             <span>{pillDir}/</span>
@@ -71,13 +74,13 @@ export const TreeFileRow = ({ file, state, notes, showDir, pillDir, item }: Tree
           <span class="tree-base">{basename(file.path)}</span>
         </span>
       : <span class="tree-base">{basename(file.path)}</span>}
-      {showDir && !ticked && <TruncatedPathLabel class="tree-dir" path={dirname(file.path)} />}
+      {showDir && !pill && <TruncatedPathLabel class="tree-dir" path={dirname(file.path)} />}
     </>
   );
   return (
     <li
       {...item?.props}
-      class={`tree-file tree-file-${file.status} ${ticked ? "is-ticked" : ""} ${changed ? "is-changed" : ""} ${state.activeId === file.id ? "is-active" : ""} ${item?.selected === true ? "is-selected" : ""}`}
+      class={`tree-file tree-file-${file.status} ${pill ? "is-ticked" : ""} ${changed ? "is-changed" : ""} ${state.activeId === file.id ? "is-active" : ""} ${item?.selected === true ? "is-selected" : ""}`}
     >
       <TickBox
         small
@@ -88,7 +91,7 @@ export const TreeFileRow = ({ file, state, notes, showDir, pillDir, item }: Tree
         onClick={item === undefined ? undefined : (event) => event.stopPropagation()}
         onTick={(on) => (item === undefined ? state.tickFile(file, on) : item.onTick(on))}
       />
-      {!ticked && <FileStatusChip path={file.path} status={file.status} />}
+      {!pill && <FileStatusChip path={file.path} status={file.status} />}
       {/* a tree's item is itself what's clicked and focused; a button inside
           it would be a second tab stop doing the same thing */}
       {item === undefined ?
