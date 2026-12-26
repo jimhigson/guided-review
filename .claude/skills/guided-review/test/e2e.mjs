@@ -2414,6 +2414,14 @@ const scenarioW = async () => {
   const authFiles = filesOf("main", "auth").map(([, path]) => path);
   const saved = await until(async () => (await ticksOf("auth")).length === authFiles.length);
   check(S, "(auth's files ticked from its pill)", saved === true, JSON.stringify(await ticksOf("auth")));
+  const pieSaid = (name) => step(name).locator(".read-pie").getAttribute("aria-label", { timeout: 500 }).catch(() => null);
+  const authDone = await until(async () => ((await step("auth").locator(".read-pie").count()) === 0 ? true : undefined), 8_000);
+  check(S, "a PR read through has no pie in its pill", authDone === true, await pieSaid("auth"));
+  const apiPie = await until(async () => {
+    const said = await pieSaid("api");
+    return /^0 of \d+ read$/.test(said ?? "") ? said : undefined;
+  }, 8_000);
+  check(S, "...and one not read yet has one, none of it read", apiPie !== undefined, await pieSaid("api"));
   await page.route(
     (url) => url.pathname === "/state" && url.searchParams.get("review") === idOf.auth,
     async (route) => {
@@ -4591,6 +4599,19 @@ const scenarioAP = async () => {
   await sleep(3_000);
   const reloaded = await meter();
   check(S, "a file read again is read after a reload, not half", reloaded.count === "1/1" && reloaded.half === 0 && (await page.locator('.row[data-path="a.ts"] input.tick.is-half').count()) === 0, JSON.stringify(reloaded));
+
+  // each commit's pill: a pie of how much of it is read, until all of it is
+  const commitPill = (subject) => page.locator(".commit-pill", { has: page.locator(".commit-subject", { hasText: new RegExp(`^${subject}$`) }) });
+  const pieSays = (subject) => commitPill(subject).locator(".read-pie").getAttribute("aria-label", { timeout: 500 }).catch(() => null);
+  check(S, "a commit with nothing read has a pie in its pill, none of it read", (await pieSays("change")) === "0 of 2 read", await pieSays("change"));
+  await commitPill("change").locator(".commit-step").click();
+  await page.waitForSelector('.row[data-path="b.ts"]', { state: "attached" });
+  await page.locator('.row[data-path="a.ts"] .row-head input.tick').check();
+  const partly = await until(async () => ((await pieSays("change")) === "1 of 2 read" ? true : undefined), 5_000);
+  check(S, "...a commit partly read, that much of it", partly === true, await pieSays("change"));
+  await page.locator('.row[data-path="b.ts"] .row-head input.tick').check();
+  const gone = await until(async () => ((await commitPill("change").locator(".read-pie").count()) === 0 ? true : undefined), 5_000);
+  check(S, "...and a commit read through, none", gone === true, await pieSays("change"));
   check(S, "no page errors", errors.length === 0, errors.slice(0, 3).join(" | "));
   await page.close();
   server.stop();

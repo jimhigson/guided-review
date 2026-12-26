@@ -2,8 +2,10 @@ import { Fragment } from "preact";
 import { useEffect, useRef } from "preact/hooks";
 
 import { commitTip, prTip } from "../barTips.ts";
-import { activeReview, commits, holds, selectedCommit, shell, stops } from "../payload.ts";
-import { heldKey, isHeldKey, stagedRef, uncommittedRef, workingRef } from "../ReviewPayload.ts";
+import { activeReview, commits, files, holds, selectedCommit, shell, stops } from "../payload.ts";
+import { heldKey, isHeldKey, stagedRef, tickKey, uncommittedRef, workingRef } from "../ReviewPayload.ts";
+import { changedSinceRead } from "../ticks.ts";
+import { ReadPie, readCounts } from "./ReadPie.tsx";
 import { selectCommitAndRemount } from "../reviewSwitch.ts";
 import { checkoutStore } from "../checkoutSync.ts";
 import { threadsOfCommit } from "../commentCounts.ts";
@@ -23,8 +25,9 @@ import { githubItem, MoreMenu } from "./MoreMenu.tsx";
  * heading, and is where a review starts - the PR as a whole is still the
  * thing being reviewed.
  */
-export const CommitBar = () => {
+export const CommitBar = ({ ticked }: { ticked: ReadonlySet<string> }) => {
   const bar = useRef<HTMLElement>(null);
+  const changed = useStore(changedSinceRead);
   const { head, branch: checkedOut } = useStore(checkoutStore);
   const notes = useStore(notesStore);
   const stale = useStore(staleStore);
@@ -36,6 +39,10 @@ export const CommitBar = () => {
   if (commits.length < 2 && stops.length === 0 && !commits.some((commit) => isHeldKey(commit.sha))) {
     return null;
   }
+  // a commit's files: as the server lists its stop, or its rows here
+  const filesOfCommit = (sha: string): string[] =>
+    stops.find((stop) => stop.key === sha)?.files.map((file) => file.path) ??
+    files.filter((file) => file.commit === sha).map((file) => file.path);
   const local = (sha: string): boolean =>
     sha === uncommittedRef || sha === stagedRef || sha === workingRef || isHeldKey(sha);
   // the branch a commit is from: in the every-PR review, the PR the edit
@@ -100,6 +107,7 @@ export const CommitBar = () => {
               title={commitTip(commit)}
               onClick={() => selectCommitAndRemount(commit.sha)}
             >
+              <ReadPie {...readCounts(filesOfCommit(commit.sha).map((path) => tickKey(path, commit.sha)), ticked, changed)} />
               <span class={`commit-sha ${local(commit.sha) ? "is-uncommitted" : ""} ${isHeldKey(commit.sha) ? "is-held" : ""}`}>
                 {commit.short}
               </span>

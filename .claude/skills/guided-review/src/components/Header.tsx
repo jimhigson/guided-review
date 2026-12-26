@@ -81,7 +81,7 @@ export const Header = ({ state }: HeaderProps) => {
   return (
     <header class="top" ref={headerRef}>
       <StackBar state={state} />
-      <CommitBar />
+      <CommitBar ticked={state.ticked} />
       <HeldBar />
       <div class="top-inner">
         <p class="top-title">{meta.headerTitle ?? meta.title}</p>
