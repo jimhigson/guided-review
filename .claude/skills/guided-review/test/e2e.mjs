@@ -486,8 +486,10 @@ const scenarioA = async () => {
   check(S, "a file whose before side moved, but not its change, stays read", a2?.ticked === true && !a2.chips.some((chip) => chip.startsWith("Changed since")), JSON.stringify(a2?.chips));
   await page.locator('.row[data-path="a.ts"] input.tick').uncheck();
   await sleep(1000);
-  const b2 = await model(page, "modified", "b.ts");
-  check(S, "uncommitted edit kept through the rebase", b2?.includes("added = true") === true);
+  // the edit popped back onto the disk after the rebase: in the page as soon
+  // as the server has read it, however busy the machine
+  const b2 = await until(async () => ((await model(page, "modified", "b.ts"))?.includes("added = true") ? true : undefined), 15_000);
+  check(S, "uncommitted edit kept through the rebase", b2 === true, await model(page, "modified", "b.ts"));
 
   // notes: waiting, then answered - the speech bubble
   const id = shellOf(html)[0].reviewId;
