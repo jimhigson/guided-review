@@ -5,7 +5,8 @@
  * threads differently. A review whose branch has no PR simply has none of this.
  */
 
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
+import { promisify } from "node:util";
 
 import {
   type GithubCheck,
@@ -23,24 +24,56 @@ const gh = (repo: string, ...args: string[]): string =>
     stdio: ["ignore", "pipe", "pipe"],
   });
 
-/** owner/name of the repo's origin, as the api wants them */
-export const repoSlug = (repo: string): { owner: string; name: string } => {
-  const full = JSON.parse(gh(repo, "repo", "view", "--json", "nameWithOwner")) as {
-    nameWithOwner: string;
-  };
+const execFileAsync = promisify(execFile);
+
+/** gh, without holding up the server while it asks */
+const ghLater = async (repo: string, ...args: string[]): Promise<string> =>
+  (await execFileAsync("gh", args, { cwd: repo, encoding: "utf8", maxBuffer: 32 * 1_024 * 1_024 })).stdout;
+
+export type RepoSlug = { owner: string; name: string; url: string };
+
+/* asked once per repo: a repo's origin doesn't move under a running server,
+   and each ask is a GraphQL query against the hourly budget */
+const slugs = new Map<string, RepoSlug>();
+
+const slugFrom = (repo: string, said: string): RepoSlug => {
+  const full = JSON.parse(said) as { nameWithOwner: string; url?: string };
   const [owner = "", name = ""] = full.nameWithOwner.split("/");
-  return { owner, name };
+  const slug = { owner, name, url: full.url ?? `https://github.com/${full.nameWithOwner}` };
+  slugs.set(repo, slug);
+  return slug;
+};
+
+/** owner/name of the repo's origin, as the api wants them, and its address */
+export const repoSlug = (repo: string): RepoSlug =>
+  slugs.get(repo) ?? slugFrom(repo, gh(repo, "repo", "view", "--json", "nameWithOwner,url"));
+
+/** repoSlug, without holding up the server */
+export const repoSlugLater = async (repo: string): Promise<RepoSlug> =>
+  slugs.get(repo) ?? slugFrom(repo, await ghLater(repo, "repo", "view", "--json", "nameWithOwner,url"));
+
+const prListArgs = (branch: string): string[] => ["pr", "list", "--head", branch, "--state", "all", "--json", "number,state", "--limit", "10"];
+
+/** an open PR wins over a closed one for the same branch */
+const prOfList = (said: string): number | undefined => {
+  const found = JSON.parse(said) as { number: number; state: string }[];
+  return (found.find((pr) => pr.state === "OPEN") ?? found[0])?.number;
 };
 
 /** the open PR for a branch, where there is one - a stack layer nobody has
     pushed has no PR, and neither has a commit or working-tree review */
 export const prForBranch = (repo: string, branch: string): number | undefined => {
   try {
-    const found = JSON.parse(
-      gh(repo, "pr", "list", "--head", branch, "--state", "all", "--json", "number,state", "--limit", "10"),
-    ) as { number: number; state: string }[];
-    // an open PR wins over a closed one for the same branch
-    return (found.find((pr) => pr.state === "OPEN") ?? found[0])?.number;
+    return prOfList(gh(repo, ...prListArgs(branch)));
+  } catch {
+    return undefined;
+  }
+};
+
+/** prForBranch, without holding up the server */
+export const prForBranchLater = async (repo: string, branch: string): Promise<number | undefined> => {
+  try {
+    return prOfList(await ghLater(repo, ...prListArgs(branch)));
   } catch {
     return undefined;
   }
@@ -178,24 +211,33 @@ const checksOf = (pull: RawPullRequest): { checks: GithubCheck[]; checksTotal?: 
   return total > checks.length ? { checks, checksTotal: total } : { checks };
 };
 
+const queryArgs = ({ owner, name }: RepoSlug, pr: number): string[] => [
+  "api",
+  "graphql",
+  "-f",
+  `query=${query}`,
+  "-F",
+  `owner=${owner}`,
+  "-F",
+  `name=${name}`,
+  "-F",
+  `pr=${pr}`,
+];
+
 /** everything the forge has to say about one PR */
 export const fetchPrComments = (repo: string, pr: number): GithubReview => {
-  const { owner, name } = repoSlug(repo);
-  const answer = JSON.parse(
-    gh(
-      repo,
-      "api",
-      "graphql",
-      "-f",
-      `query=${query}`,
-      "-F",
-      `owner=${owner}`,
-      "-F",
-      `name=${name}`,
-      "-F",
-      `pr=${pr}`,
-    ),
-  ) as { data?: { viewer?: { login?: string }; repository?: { pullRequest?: RawPullRequest } } };
+  const slug = repoSlug(repo);
+  return reviewOf(gh(repo, ...queryArgs(slug, pr)), slug, pr);
+};
+
+/** fetchPrComments, without holding up the server */
+export const fetchPrCommentsLater = async (repo: string, pr: number): Promise<GithubReview> => {
+  const slug = await repoSlugLater(repo);
+  return reviewOf(await ghLater(repo, ...queryArgs(slug, pr)), slug, pr);
+};
+
+const reviewOf = (said: string, { owner, name }: RepoSlug, pr: number): GithubReview => {
+  const answer = JSON.parse(said) as { data?: { viewer?: { login?: string }; repository?: { pullRequest?: RawPullRequest } } };
 
   const pull = answer.data?.repository?.pullRequest;
   if (pull === undefined) {

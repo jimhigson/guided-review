@@ -26,7 +26,7 @@
 
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 
 import { type ActionResult, LiveHub } from "./liveHub.ts";
@@ -69,7 +69,8 @@ import { gitOut, type HeldNow, RepoReader, sha256, type ShellReview } from "./re
 import { type RepoSnapshot, RepoSnapshots } from "./repoSnapshots.ts";
 import { ActionOutputReader } from "./actionOutputs.ts";
 import { requireInstalled } from "./installed.ts";
-import { commentOnPr, fetchPrComments, replyToThread } from "./github.ts";
+import { commentOnPr, fetchPrComments, fetchPrCommentsLater, prForBranchLater, replyToThread, repoSlugLater } from "./github.ts";
+import { PrStreams, type PrHappening } from "./prEvents.ts";
 import { type ActionOutputs } from "./src/actionTypes.ts";
 import { type GithubReview } from "./src/githubTypes.ts";
 import {
@@ -235,6 +236,8 @@ const asMarkdown = (notes: Notes): string => {
 /** one review's persistence: its ticks and notes files, named by its id */
 class ReviewStore {
   id: string;
+  /** the review's key in the page: a PR's number, for a stack's PR */
+  key = "";
   /** how this review is named in the server's own output */
   label: string;
   /** the commit this review's diff is measured from - live line counts diff
@@ -552,6 +555,7 @@ class ReviewPage {
       const store = this.#stores.get(review.reviewId);
       // a rebuild writes a new page: the store follows what it was built at
       if (store !== undefined) {
+        store.key = review.key ?? "";
         store.baseSha = review.baseSha ?? store.baseSha;
         store.headSha = review.headSha;
         store.baseRef = review.baseRef;
@@ -819,15 +823,17 @@ class ReviewPage {
     }
   }
 
-  /** how often to resolve the stack again: a local gh stack is cheap to
-      read; a stack of PRs is asked of the forge, so less often */
+  /** how often to resolve the stack again whatever happens - the floor
+      under following it as branches come and go (serve.ts stackMayHaveMoved).
+      Either way it is asked of the forge: one read of a local gh stack is a
+      GraphQL query per PR in it */
   followEveryMs(): number | undefined {
     const file = this.#stackFile();
     if (file === undefined || !existsSync(file)) {
       return undefined;
     }
     const resolvedWith = (JSON.parse(readFileSync(file, "utf8")) as { resolvedWith?: string[] }).resolvedWith;
-    return resolvedWith === undefined ? undefined : resolvedWith.includes("--stack") ? 10_000 : 60_000;
+    return resolvedWith === undefined ? undefined : 5 * 60_000;
   }
 
   /** the branch the served checkout is on, or undefined when it is on none */
@@ -2505,6 +2511,8 @@ watchGit(reviewPage.repo, (changed) => {
       carries += 1;
     }
   }
+  // a branch come or gone: the stack may have changed (see followEvery)
+  branchesMayHaveMoved(changed);
   void syncRepo();
 });
 liveHub.onWatch(() => void syncRepo());
@@ -2665,11 +2673,176 @@ void syncRepo();
 actionsRound();
 setInterval(actionsRound, options.actionsEvery * 1_000).unref();
 
-// the stack is followed as PRs join it or leave
+// the stack is followed as PRs join it or leave: read again as a branch
+// comes or goes here, or GitHub says a PR of it was pushed, merged or
+// closed - and every few minutes whatever happens, for what nothing says
 const followEvery = reviewPage.followEveryMs();
 if (followEvery !== undefined) {
   setInterval(() => void reviewPage.followStack(), followEvery).unref();
 }
+
+/* GitHub telling the server when a PR an open page reads changes - see
+   prEvents.ts. The PR's comments and checks are read again when it says so,
+   and its CI outputs with them as a check suite finishes. While it does,
+   github.live beside the PR's github.json says so, and prComments.ts leaves
+   that PR alone */
+const prOfStores = new Map<string, { pr: number | undefined; at: number }>();
+const prOfStore = async (store: ReviewStore): Promise<number | undefined> => {
+  if (/^\d+$/.test(store.key)) {
+    return Number(store.key);
+  }
+  const known = prOfStores.get(store.id);
+  // a branch with no PR yet may have one later: asked again now and then
+  if (known !== undefined && (known.pr !== undefined || Date.now() - known.at < 10 * 60_000)) {
+    return known.pr;
+  }
+  const pr = store.readGithub()?.pr ?? (store.head === undefined ? undefined : await prForBranchLater(reviewPage.repo, store.head));
+  prOfStores.set(store.id, { pr, at: Date.now() });
+  return pr;
+};
+
+/** each PR listened to, by number: the review it is */
+const listenedTo = new Map<number, ReviewStore>();
+/** when each review's PR was last read, and its read waiting or running */
+const prReads = new Map<string, { at: number; timer?: ReturnType<typeof setTimeout>; running?: Promise<void>; again?: boolean }>();
+
+const readPr = async (store: ReviewStore, pr: number): Promise<void> => {
+  const read = prReads.get(store.id) ?? { at: 0 };
+  prReads.set(store.id, read);
+  if (read.running !== undefined) {
+    read.again = true;
+    return;
+  }
+  // tried, whether or not it comes back: a failing read waits its turn too
+  read.at = Date.now();
+  read.running = fetchPrCommentsLater(reviewPage.repo, pr)
+    .then((fresh) => {
+      store.writeGithub(fresh);
+    })
+    .catch((error: unknown) => {
+      console.error(`  #${pr}: reading it off GitHub failed: ${(error as Error).message.split("\n")[0]}`);
+    })
+    .finally(() => {
+      read.running = undefined;
+      if (read.again === true) {
+        read.again = false;
+        void readPr(store, pr);
+      }
+    });
+  await read.running;
+};
+
+/** a PR read again in a moment: what GitHub says comes in bursts - a push
+    and its checks, a review and its comments */
+const readPrSoon = (store: ReviewStore, pr: number, inMs = 1_000): void => {
+  const read = prReads.get(store.id) ?? { at: 0 };
+  prReads.set(store.id, read);
+  clearTimeout(read.timer);
+  read.timer = setTimeout(() => void readPr(store, pr), inMs);
+  read.timer.unref();
+};
+
+let stackTimers: ReturnType<typeof setTimeout>[] = [];
+/** the stack read again in a moment, and once more a minute on: a PR is
+    opened a moment after its branch is pushed */
+const stackMayHaveMoved = (): void => {
+  if (followEvery === undefined) {
+    return;
+  }
+  for (const timer of stackTimers) {
+    clearTimeout(timer);
+  }
+  stackTimers = [3_000, 60_000].map((inMs) => setTimeout(() => void reviewPage.followStack(), inMs).unref());
+};
+
+/** the branches here and as last fetched or pushed, by name: one coming or
+    going may be the stack changing, a commit moving one isn't */
+const branchNamesNow = (): string => gitOut(reviewPage.repo, "for-each-ref", "--format=%(refname)", "refs/heads", "refs/remotes") ?? "";
+let branchNames = followEvery === undefined ? "" : branchNamesNow();
+const branchesMayHaveMoved = (changed: Set<string>): void => {
+  if (followEvery === undefined) {
+    return;
+  }
+  if (changed.size > 0 && ![...changed].some((name) => name.startsWith("refs/heads/") || name.startsWith("refs/remotes/") || name === "packed-refs")) {
+    return;
+  }
+  const now = branchNamesNow();
+  if (now !== branchNames) {
+    branchNames = now;
+    stackMayHaveMoved();
+  }
+};
+
+const prStreams = new PrStreams(
+  reviewPage.repo,
+  async () => (await repoSlugLater(reviewPage.repo)).url,
+  (pr: number, what: PrHappening) => {
+    const store = listenedTo.get(pr);
+    if (store === undefined) {
+      return;
+    }
+    readPrSoon(store, pr);
+    if (what === "attached") {
+      // github.live now, not at the next round
+      listenNow();
+    }
+    if (what === "head") {
+      // a push's checks are queued a moment after it
+      setTimeout(() => readPrSoon(store, pr, 0), 20_000).unref();
+    }
+    if (what === "head" || what === "checks") {
+      void readActionOutputs([store]);
+    }
+    if (what === "head" || what === "state") {
+      stackMayHaveMoved();
+    }
+  },
+);
+
+/** what no event says - a thread resolved, a comment edited - read now and
+    then all the same */
+const quietReadMs = 10 * 60_000;
+
+const listenToWhatPagesRead = async (): Promise<void> => {
+  const watched = liveHub.watched();
+  const wanted: number[] = [];
+  for (const store of reviewPage.stores()) {
+    if (!watched.has(store.id)) {
+      continue;
+    }
+    const pr = await prOfStore(store);
+    if (pr !== undefined) {
+      listenedTo.set(pr, store);
+      wanted.push(pr);
+    }
+  }
+  prStreams.want(wanted);
+  for (const [pr, store] of listenedTo) {
+    const liveFile = join(dirname(store.githubFile), "github.live");
+    if (prStreams.live(pr)) {
+      if (!existsSync(liveFile) || Date.now() - statSync(liveFile).mtimeMs > 60_000) {
+        writeFileSync(liveFile, `${new Date().toISOString()}\n`, "utf8");
+      }
+      if (Date.now() - (prReads.get(store.id)?.at ?? 0) > quietReadMs) {
+        readPrSoon(store, pr, 0);
+      }
+    } else if (existsSync(liveFile)) {
+      rmSync(liveFile, { force: true });
+    }
+  }
+};
+let listening: Promise<void> | undefined;
+const listenNow = (): void => {
+  listening ??= listenToWhatPagesRead()
+    .catch((error: unknown) => {
+      console.error(`  listening to GitHub failed: ${(error as Error).message.split("\n")[0]}`);
+    })
+    .finally(() => {
+      listening = undefined;
+    });
+};
+liveHub.onWatch(listenNow);
+setInterval(listenNow, 5_000).unref();
 
 server.listen(options.port, "127.0.0.1", () => {
   const address = server.address();

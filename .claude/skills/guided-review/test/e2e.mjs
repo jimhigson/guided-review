@@ -12,7 +12,7 @@
 //   GR_E2E_BIG_REPO=<a checkout>  [GR_E2E_BIG_BRANCH=<branch>]  [GR_E2E_BIG_BASE=origin/main]
 // and is skipped without one.
 import { execFileSync, execSync, spawn } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -1528,7 +1528,14 @@ const scenarioN = async () => {
   }
   const stackHtml = join(ROOT, "n-stack.html");
   sh(`node ${SKILL}/buildStack.ts --dir ${dir} --out ${stackHtml} --repo .`, repo);
-  const stackServer = await serve(repo, stackHtml);
+  // gh as the server runs it, logged: a read of a gh stack asks GitHub once
+  // per PR in it, so it is never on a short timer
+  const ghShim = fresh("gh-shim-n");
+  const ghCalls = join(ghShim, "calls.log");
+  writeFileSync(join(ghShim, "gh"), `#!/bin/sh\necho "$*" >> ${JSON.stringify(ghCalls)}\nexec ${JSON.stringify(sh("command -v gh", repo).trim())} "$@"\n`, { mode: 0o755 });
+  const stackReads = () => (existsSync(ghCalls) ? readFileSync(ghCalls, "utf8").split("\n").filter((line) => line.startsWith("stack view")).length : 0);
+  const stackServer = await serve(repo, stackHtml, { env: { PATH: `${ghShim}:${process.env.PATH}` } });
+  const servedAt = Date.now();
   const stacked = await open(stackServer.port);
   const stackStep = (name) => stacked.page.locator(".stack-step", { has: stacked.page.locator(".stack-number", { hasText: new RegExp(`^${name}$`) }) });
   await stackStep("auth").locator(".stack-pr-more").click();
@@ -1548,7 +1555,8 @@ const scenarioN = async () => {
 
   // a PR joining the stack under the open page joins its bar
   sh("git checkout -q ui", repo);
-  await sleep(2500);
+  await sleep(Math.max(2_500, 14_000 - (Date.now() - servedAt)));
+  check(S, "an open stack isn't read again on a timer: nothing came or went", stackReads() === 0, `${stackReads()} reads in ${Math.round((Date.now() - servedAt) / 1000)}s`);
   const askedOfStack = [];
   stacked.page.on("request", (request) => {
     const { pathname } = new URL(request.url());
@@ -1568,6 +1576,7 @@ const scenarioN = async () => {
   check(S, "a PR joining the stack shows its pill without a poll, as soon as the server knows", joined === true && tookMs < 2_500 && askedOfStack.length === 0, `${tookMs}ms, asked ${JSON.stringify(askedOfStack)}`);
   check(S, "...without a word about it", !(await toasts(stacked.page)).some((text) => /joined|left the stack/i.test(text)), JSON.stringify(await toasts(stacked.page)));
   check(S, "...and the agent is told it has no review yet", stackServer.log().includes("extra joined it (no review yet"), stackServer.log().split("\n").slice(-3).join(" / "));
+  check(S, "...read again because a branch came, a moment after", stackReads() >= 1 && stackReads() <= 2, `${stackReads()} reads`);
   await stacked.page.close();
   stackServer.stop();
 };
@@ -4681,6 +4690,106 @@ const scenarioAM = async () => {
   server.stop();
 };
 
+/* ---- AR: GitHub tells the server when a PR changes ------------------------
+   gh event listen holds a stream open on the PR the page reads: the server
+   reads the PR as the stream attaches and again only when it says
+   something happened - never on a timer. Here gh is a stand-in on the
+   server's PATH: its stream prints what the test appends to a file, its
+   GraphQL answers what the test writes, and it logs what it was asked */
+const scenarioAR = async () => {
+  const S = "AR";
+  const repo = fresh("repo-ar");
+  gitInit(repo);
+  write(repo, { "README.md": "ar\n" });
+  sh("git add -A && git commit -qm trunk && git checkout -qb feature", repo);
+  write(repo, { "a.ts": "export const a = 1;\n" });
+  sh("git add -A && git commit -qm 'feature: add a'", repo);
+
+  const fake = fresh("fake-gh-ar");
+  writeFileSync(
+    join(fake, "gh"),
+    `#!/usr/bin/env node
+const fs = require("node:fs");
+const path = require("node:path");
+const dir = ${JSON.stringify(fake)};
+const args = process.argv.slice(2);
+fs.appendFileSync(path.join(dir, "calls.log"), args.join(" ").replace(/\\s+/g, " ").slice(0, 120) + "\\n");
+const say = (value) => process.stdout.write(typeof value === "string" ? value : JSON.stringify(value));
+if (args[0] === "repo" && args[1] === "view") { say({ nameWithOwner: "acme/widgets", url: "https://github.com/acme/widgets" }); process.exit(0); }
+if (args[0] === "pr" && args[1] === "list") { say([{ number: 7, state: "OPEN" }]); process.exit(0); }
+if (args[0] === "api" && args[1] === "graphql") { say(fs.readFileSync(path.join(dir, "graphql.json"), "utf8")); process.exit(0); }
+if (args[0] === "event" && args[1] === "listen") {
+  process.stderr.write("Listening for events.\\nChanges made before this point are not reported; read the current state now.\\n");
+  const events = path.join(dir, "events.jsonl");
+  let sent = 0;
+  let orphaned;
+  setInterval(() => {
+    // left behind by the server: gone a while later, so a run that fails
+    // here leaves nothing running - later than the server should end it
+    if (process.ppid === 1) orphaned ??= Date.now();
+    if (orphaned !== undefined && Date.now() - orphaned > 4000) process.exit(0);
+    const lines = fs.existsSync(events) ? fs.readFileSync(events, "utf8").split("\\n").filter(Boolean) : [];
+    for (const line of lines.slice(sent)) process.stdout.write(line + "\\n");
+    sent = lines.length;
+  }, 100);
+} else {
+  process.stderr.write("fake gh: not this\\n");
+  process.exit(1);
+}
+`,
+    { mode: 0o755 },
+  );
+  const said = (texts) => ({
+    data: {
+      viewer: { login: "me" },
+      repository: {
+        pullRequest: {
+          number: 7, url: "https://github.com/acme/widgets/pull/7", title: "AR", state: "OPEN",
+          comments: { nodes: texts.map((body) => ({ author: { login: "someone" }, body, createdAt: "2026-12-27T08:00:00Z", url: "" })) },
+          reviews: { nodes: [] },
+          reviewThreads: { nodes: [] },
+          commits: { nodes: [] },
+        },
+      },
+    },
+  });
+  writeFileSync(join(fake, "graphql.json"), JSON.stringify(said(["first word"])));
+  const asked = (what) => (existsSync(join(fake, "calls.log")) ? readFileSync(join(fake, "calls.log"), "utf8").split("\n").filter((line) => line.startsWith(what)).length : 0);
+
+  const groups = join(ROOT, "ar.json");
+  writeFileSync(groups, JSON.stringify({ meta: { title: "feature" }, groups: [{ title: "x", items: [{ path: "a.ts", status: "A" }] }] }));
+  const html = join(ROOT, "ar.html");
+  const id = `ar-${Date.now()}`;
+  sh(`node ${SKILL}/build.ts --groups ${groups} --out ${html} --repo . --mode pr --base main --head feature --id ${id}`, repo);
+  const server = await serve(repo, html, { env: { PATH: `${fake}:${process.env.PATH}` } });
+  const { page, errors } = await open(server.port);
+  const counts = () => page.locator(".pr-talk-counts").innerText().catch(() => "");
+
+  const first = await until(async () => (/\b1 comment\b/.test(await counts()) ? true : undefined), 15_000);
+  check(S, "with gh's events, the server reads the PR itself as its stream attaches", first === true, `${await counts()} | ${existsSync(join(fake, "calls.log")) ? readFileSync(join(fake, "calls.log"), "utf8").split("\n").slice(-6).join(" / ") : "gh never asked"}`);
+  check(S, "...and says it is listening", /#7: GitHub tells this server when the PR changes/.test(server.log()), server.log().split("\n").slice(-4).join(" / "));
+  check(S, "...and marks the PR as heard, for prComments.ts to leave alone", existsSync(join(ROOT, id, "github.live")));
+
+  // quiet: nothing on GitHub changes, and nothing is asked of it
+  const readsBefore = asked("api graphql");
+  await sleep(12_000);
+  check(S, "while GitHub says nothing, the server asks it nothing", asked("api graphql") === readsBefore && asked("event listen") === 1, `${asked("api graphql") - readsBefore} reads, ${asked("event listen")} streams`);
+
+  // a comment posted on GitHub: the stream says so, and the page shows it
+  writeFileSync(join(fake, "graphql.json"), JSON.stringify(said(["first word", "second word"])));
+  const toldAt = Date.now();
+  appendFileSync(join(fake, "events.jsonl"), `${JSON.stringify({ specversion: "1.0", type: "com.github.pull_request.comment.created.v1", data: { api_url: "https://api.github.com/repos/acme/widgets/issues/comments/1" } })}\n`);
+  const second = await until(async () => (/\b2 comments\b/.test(await counts()) ? true : undefined), 10_000);
+  check(S, "a comment posted on GitHub shows in the open page as GitHub says so", second === true && Date.now() - toldAt < 5_000, `${Date.now() - toldAt}ms, ${await counts()}`);
+  check(S, "...read once for it", asked("api graphql") === readsBefore + 1, `${asked("api graphql") - readsBefore} reads`);
+
+  check(S, "no page errors", errors.length === 0, errors.slice(0, 3).join(" | "));
+  await page.close();
+  server.stop();
+  const gone = await until(async () => (sh("ps -eo ppid,command", repo).split("\n").some((line) => line.includes(fake) && line.includes("event listen")) ? undefined : true), 2_000);
+  check(S, "the stream ends with the server", gone === true);
+};
+
 /* ---- AQ: reading by chapter, one chapter at a time -----------------------
    The page shows only the chapter being read, with the chapters either side
    a click away under it; a file chosen in another chapter shows that one.
@@ -5344,7 +5453,7 @@ const scenarioBD = async () => {
   server.stop();
 };
 
-const scenarios = { AQ: scenarioAQ, AP: scenarioAP, BD: scenarioBD, BC: scenarioBC, BB: scenarioBB, BA: scenarioBA, AO: scenarioAO, AN: scenarioAN, AM: scenarioAM, AL: scenarioAL, AK: scenarioAK, AJ: scenarioAJ, AI: scenarioAI, AH: scenarioAH, AG: scenarioAG, AF: scenarioAF, AE: scenarioAE, AD: scenarioAD, AC: scenarioAC, AB: scenarioAB, AA: scenarioAA, Z: scenarioZ, Y: scenarioY, X: scenarioX, W: scenarioW, V: scenarioV, U: scenarioU, T: scenarioT, S: scenarioS, R: scenarioR, Q: scenarioQ, P: scenarioP, O: scenarioO, N: scenarioN, M: scenarioM, L: scenarioL, K: scenarioK, J: scenarioJ, I: scenarioI, H: scenarioH, G: scenarioG, A: scenarioA, B: scenarioB, C: scenarioC, D: scenarioD, E: scenarioE, F: scenarioF };
+const scenarios = { AR: scenarioAR, AQ: scenarioAQ, AP: scenarioAP, BD: scenarioBD, BC: scenarioBC, BB: scenarioBB, BA: scenarioBA, AO: scenarioAO, AN: scenarioAN, AM: scenarioAM, AL: scenarioAL, AK: scenarioAK, AJ: scenarioAJ, AI: scenarioAI, AH: scenarioAH, AG: scenarioAG, AF: scenarioAF, AE: scenarioAE, AD: scenarioAD, AC: scenarioAC, AB: scenarioAB, AA: scenarioAA, Z: scenarioZ, Y: scenarioY, X: scenarioX, W: scenarioW, V: scenarioV, U: scenarioU, T: scenarioT, S: scenarioS, R: scenarioR, Q: scenarioQ, P: scenarioP, O: scenarioO, N: scenarioN, M: scenarioM, L: scenarioL, K: scenarioK, J: scenarioJ, I: scenarioI, H: scenarioH, G: scenarioG, A: scenarioA, B: scenarioB, C: scenarioC, D: scenarioD, E: scenarioE, F: scenarioF };
 try {
   browser = await chromium.launch();
   readerPage = browser.newPage.bind(browser);

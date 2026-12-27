@@ -16,11 +16,16 @@
  * read.
  *
  * --watch keeps reading, so comments left while the review is open turn up in
- * it. Sixty seconds is plenty: a whole stack costs one api call per PR per
- * round, against a budget of 5000 an hour.
+ * it. Every round costs a GraphQL query per PR, against a budget of 5000 an
+ * hour shared with everything else signed in as the same account - so a
+ * round every few minutes, not seconds.
+ *
+ * A PR the server is hearing about from GitHub itself (serve.ts, with
+ * `gh event listen`) is read by the server as it changes: while
+ * github.live beside its github.json is fresh, this leaves that PR alone.
  */
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { parseArgs } from "node:util";
 
@@ -52,13 +57,29 @@ const readShell = (): ReviewShell => {
   return JSON.parse(found.groups.json) as ReviewShell;
 };
 
+/** each branch's PR, once found: a branch's PR doesn't change */
+const prOfBranch = new Map<string, number>();
+
 /** the PR a review is of: its key when that is a number (a stacked PR), else
     whatever PR its head branch has */
 const prOf = (review: { key: string; head?: string }): number | undefined => {
   if (/^\d+$/.test(review.key)) {
     return Number(review.key);
   }
-  return review.head === undefined ? undefined : prForBranch(repo, review.head);
+  if (review.head === undefined) {
+    return undefined;
+  }
+  const pr = prOfBranch.get(review.head) ?? prForBranch(repo, review.head);
+  if (pr !== undefined) {
+    prOfBranch.set(review.head, pr);
+  }
+  return pr;
+};
+
+/** the server says it hears about this review's PR from GitHub - see the top */
+const serverHears = (storeDir: string): boolean => {
+  const liveFile = join(storeDir, "github.live");
+  return existsSync(liveFile) && Date.now() - statSync(liveFile).mtimeMs < 3 * 60_000;
 };
 
 const round = (): void => {
@@ -72,9 +93,12 @@ const round = (): void => {
       continue;
     }
     found += 1;
+    const storeDir = join(dirname(htmlPath), review.reviewId ?? "");
+    if (serverHears(storeDir)) {
+      continue;
+    }
     try {
       const github = fetchPrComments(repo, pr);
-      const storeDir = join(dirname(htmlPath), review.reviewId ?? "");
       if (!existsSync(storeDir)) {
         mkdirSync(storeDir, { recursive: true });
       }

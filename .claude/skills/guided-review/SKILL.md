@@ -318,8 +318,12 @@ stack, in either of two shapes:
 
   **The stack is followed while it is served.** `resolveStack.ts` records how
   it resolved the stack (`resolvedWith` in `stack.json`), and the server
-  resolves it again the same way - every 10s for a `gh stack`, every minute
-  for a stack of PRs, which asks the forge. A PR joining it, leaving it or
+  resolves it again the same way when it may have changed: a branch comes
+  or goes here (`gh stack add`, a first push), or GitHub says a PR the page
+  is reading was pushed, merged or closed - and every 5 minutes whatever
+  happens, for what nothing says. Never on a short timer: either way it is
+  asked of the forge, and a `gh stack` read is a GraphQL query per PR in
+  it, against the account's hourly budget. A PR joining it, leaving it or
   moving in it rewrites `stack.json` and builds the page again for it; open
   pages take it in where the reader is (the stack, in the server's state: a
   PR's pill comes or goes) - and the server's output names a PR that
@@ -972,7 +976,7 @@ A PR being reviewed here usually has comments on GitHub too - a colleague's,
 or an automated reviewer's. Bring them into the page:
 
 ```bash
-node .claude/skills/guided-review/prComments.ts --html <scratchpad>/review.html --repo . --watch 60
+node .claude/skills/guided-review/prComments.ts --html <scratchpad>/review.html --repo . --watch 300
 ```
 
 Each carried review finds its own PR (its number when it is a stacked PR,
@@ -982,6 +986,22 @@ written. `--watch` keeps reading, so comments left while the review is open
 appear in it; run it in the background beside `serve.ts`. A review with no PR
 behind it - a commit, a working tree, a stack layer nobody has pushed - is
 skipped, and the page shows none of this.
+
+**GitHub tells the server, where it can.** Every read is a GraphQL query, and
+the account's budget (5000 an hour) is shared with everything else signed in
+as it, so nothing here polls quickly. Where `gh` has `gh event listen` (gh
+2.108 on, a preview on github.com), the server listens to the PR each open
+page is reading - its output says `#<n>: GitHub tells this server when the
+PR changes`. It reads that PR as the stream attaches, and again only when
+GitHub says something happened: a review or a comment, a push, a merge or a
+close, a check suite finishing (its CI outputs are read again then too). What
+no event says - a thread resolved, a comment edited - is caught by a read
+every 10 minutes. While it listens, `github.live` sits beside the PR's
+`github.json`, and `prComments.ts` leaves that PR alone; where it can't
+(older gh, an account not let in, not github.com, or as many subscriptions
+as the account may hold), its output says why and `prComments.ts --watch`
+reads the PR as before. A stream is let go of 5 minutes after no page
+reads its PR.
 
 In the page:
 
