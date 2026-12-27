@@ -4720,7 +4720,22 @@ const scenarioAS = async () => {
   const server = await serve(repo, html);
   const { page, errors } = await open(server.port);
   const step = (name) => page.locator(".stack-step", { has: page.locator(".stack-number", { hasText: new RegExp(`^${name}$`) }) });
-  const shrunk = (name) => step(name).locator(".stack-pr-pill.is-settled").count();
+  const shrunk = (name) => step(name).locator(".stack-pr-pill.is-shrunk").count();
+  // the colours of a PR's number and name, and of a greyed-out text
+  const colours = () =>
+    page.evaluate(() => {
+      const of = (name, part) => {
+        const found = [...document.querySelectorAll(".stack-step")].find((each) => each.querySelector(".stack-number")?.textContent?.trim() === name);
+        const node = found?.querySelector(part);
+        return node === null || node === undefined ? null : getComputedStyle(node).color;
+      };
+      const probe = document.createElement("span");
+      probe.style.color = "var(--ink-faint)";
+      document.body.append(probe);
+      const faint = getComputedStyle(probe).color;
+      probe.remove();
+      return { ui: of("ui", ".stack-number"), uiPill: of("ui", "button.stack-pr"), api: of("api", ".stack-number"), faint };
+    });
 
   // the page opens on auth; ui, another PR, is read through from its pill
   const current = async () => (await page.locator(".stack-pr.is-current .stack-number").textContent())?.trim();
@@ -4730,6 +4745,8 @@ const scenarioAS = async () => {
   check(S, "(ui read through, from its pill)", read === true);
   await sleep(1_000);
   check(S, "a PR read through keeps its whole pill while the bar fits", (await shrunk("ui")) === 0);
+  const whole = await colours();
+  check(S, "...greyed out all the same, so the PRs still to read stand out", whole.ui === whole.faint && whole.uiPill === whole.faint && whole.api !== whole.faint, JSON.stringify(whole));
 
   await page.setViewportSize({ width: 420, height: 900 });
   const tight = await until(async () => ((await shrunk("ui")) === 1 ? true : undefined), 5_000);
@@ -4740,6 +4757,8 @@ const scenarioAS = async () => {
     tight === true && (await pill.locator("input.tick").isChecked()) && (await pill.locator(".stack-title, .stack-pr-more, .note-bubble").count()) === 0 && (await pill.innerText()).trim() === "ui",
     `${JSON.stringify(await pill.innerText())} ${await page.evaluate(() => { const nav = document.querySelector(".stack-bar"); return nav === null ? "no bar" : `bar ${nav.scrollWidth}/${nav.clientWidth}, page ${document.documentElement.scrollWidth}/${innerWidth}`; })}`,
   );
+  const tightColours = await colours();
+  check(S, "...its number greyed out too", tightColours.ui === tightColours.faint && tightColours.api !== tightColours.faint, JSON.stringify(tightColours));
   check(S, "...and says the rest on hover", /every file read, none changed since; no review edits; no conversation open/.test((await pill.getAttribute("title")) ?? ""), await pill.getAttribute("title"));
   check(S, "...while the PR being read, and one not read through, keep their whole pills", (await shrunk("auth")) === 0 && (await shrunk("api")) === 0 && (await step("api").locator(".stack-pr-more").count()) === 1);
   await pill.locator("button.stack-pr").click();

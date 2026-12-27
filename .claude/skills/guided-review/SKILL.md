@@ -1771,10 +1771,12 @@ diffs stay in `ui-monospace`.
   threads come with the stack's summary (`prs` in the server's state -
   `stackSummary.ts`), and a commit's are the notes
   written while reading it (their first message's `commit`).
-  **A PR with nothing left to do shrinks when the bar doesn't fit**: every
-  file read and none changed since (no yellow), no review edits, no
-  conversation open. It is then only its ticked checkbox and its number
-  (`#1241`), with the rest on hover: its title, what it is done with, and
+  **A PR with nothing left to do is greyed out, and shrinks when the bar
+  doesn't fit**: every file read and none changed since (no yellow), no
+  review edits, no conversation open. Its number and name are greyed out
+  whether or not the bar fits, so the PRs still to read stand out. When the
+  bar doesn't fit it is only its ticked checkbox and its number (`#1241`),
+  with the rest on hover: its title, what it is done with, and
   any **unpushed**, **not rebased** or HEAD it no longer shows. Its number
   still switches to it. The PR being read never shrinks, and a PR grows back
   as soon as any of that stops being true, or the window is wide enough for

@@ -2792,6 +2792,12 @@ a.also-place:hover { text-decoration: underline; }
   flex: none;
 }
 
+/* a PR with nothing left to do in it (StackBar.tsx), shrunk or whole: its
+   number and name greyed out, so the PRs still to read stand out */
+.stack-pr-pill.is-done .stack-pr.in-pill {
+  color: var(--ink-faint);
+}
+
 .stack-title {
   max-width: 30ch;
   overflow: hidden;

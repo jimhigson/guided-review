@@ -116,10 +116,11 @@ export type StackBarProps = { state: ReadingState };
  * active review, fetched once for the others - and ticking it there ticks
  * every file of that review at once.
  *
- * When the whole bar doesn't fit, a PR with nothing left to do in it - every
- * file read and none changed since, no review edits, no conversation open -
- * shrinks to its checkbox and its number, and says the rest on hover. The PR
- * being read never does.
+ * A PR with nothing left to do in it - every file read and none changed
+ * since, no review edits, no conversation open - is greyed out, so the PRs
+ * still to read stand out; when the whole bar doesn't fit, it also shrinks
+ * to its checkbox and its number, and says the rest on hover. The PR being
+ * read never does either.
  */
 export const StackBar = ({ state }: StackBarProps) => {
   const progress = useStore(stackProgressStore);
@@ -351,7 +352,7 @@ export const StackBar = ({ state }: StackBarProps) => {
               const shrunk = squeezed && settled(review);
               return (
                 <span
-                  class={`stack-pr-pill${shrunk ? " is-settled" : ""}${isUpdating(review.key) ? " is-updating" : ""}`}
+                  class={`stack-pr-pill${settled(review) ? " is-done" : ""}${shrunk ? " is-shrunk" : ""}${isUpdating(review.key) ? " is-updating" : ""}`}
                   title={shrunk ? settledTip(review, index) : undefined}
                 >
                   {readCheckbox(review)}
