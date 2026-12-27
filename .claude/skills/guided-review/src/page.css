@@ -2677,6 +2677,38 @@ a.also-place:hover { text-decoration: underline; }
    and clicking the pill's own edges still lands on one of its two children */
 /* HEAD, as git names it: the PR whose branch is checked out, and the
    commit it is at. A solid chip, so it is found at a glance in either bar */
+/* the working copy on its way to a PR's branch, where HEAD will be once it
+   is there (StackBar.tsx) - and the red "!" of a move that couldn't be made,
+   which says why on hover */
+.working-copy-moving {
+  flex: none;
+  display: inline-block;
+  width: 0.7em;
+  height: 0.7em;
+  margin-left: 0.35em;
+  border: 2px solid var(--rule);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  vertical-align: -0.05em;
+  animation: spinner-turn 0.9s linear infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .working-copy-moving { animation: none; }
+}
+.working-copy-failed {
+  flex: none;
+  font-family: var(--mono);
+  font-size: 0.75rem;
+  font-weight: 700;
+  line-height: 1.4;
+  color: #ffffff;
+  background: var(--del);
+  border-radius: 3px;
+  padding: 0 0.35em;
+  margin-left: 0.35em;
+  cursor: help;
+}
+
 .head-pointer {
   flex: none;
   font-family: var(--mono);

@@ -382,9 +382,12 @@ read-only. Notes, replies and ticks work in every review — each has its own
 point at whichever review's store the note belongs to. Beside each PR of a
 served stack the bar says which is **checked out**, and each PR's pill ends
 in a **…** menu (a popover, for actions on the PR itself rather than on
-reading it) whose **Switch working copy to here** runs `gh stack checkout <branch>` in the served checkout
-(git's refusal, uncommitted changes in the way say, comes back as a toast),
-and whose **View on GitHub** opens the PR there - or, for a layer with no
+reading it) whose **Switch working copy to here** runs `gh stack checkout <branch>` in the served checkout.
+While it runs, a spinner sits in that PR's pill where HEAD will be; once
+there, HEAD replaces it. If it couldn't move - git refusing, uncommitted
+changes in the way say - a red **!** is left there instead, which says why
+on hover, until the next move or the checkout gets there some other way. No
+toast says either. The menu's **View on GitHub** opens the PR there - or, for a layer with no
 PR, its branch; greyed, saying why, for a branch never pushed. Each commit
 of the commit bar has a **…** too, with **View on GitHub** for the commit -
 greyed for one this checkout hasn't pushed yet. Both follow from the

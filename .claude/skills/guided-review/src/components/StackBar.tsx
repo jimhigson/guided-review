@@ -20,12 +20,16 @@ import { switchingStore } from "../loading.ts";
 import { setSiblingTicked, stackProgressStore } from "../stackProgress.ts";
 import { builtHeadsStore, useStackSummary } from "../stackSummary.ts";
 import { keepCurrentInView } from "./barScroll.ts";
-import { toast, useStore } from "../stores.ts";
+import { makeStore, useStore } from "../stores.ts";
 import { changedSinceRead } from "../ticks.ts";
 import { CommentBubbles } from "./CommentBubble.tsx";
 import { TickBox, type TickState, tickStateOf } from "./TickBox.tsx";
 import { githubItem, type MenuItem, MoreMenu } from "./MoreMenu.tsx";
 import { reviewOnGithub } from "../onGithub.ts";
+
+/** the working copy on its way to a PR's branch, or why it couldn't get
+    there: said in that PR's pill, where HEAD shows once it is there */
+const workingCopyMove = makeStore<{ branch: string; failed?: string } | undefined>(undefined);
 
 /** checks the PR's branch out in the served checkout (`gh stack checkout`),
     taken in where the reader is - see checkoutSync.ts */
@@ -33,18 +37,40 @@ const switchCheckoutTo = async (branch: string): Promise<void> => {
   if (server === undefined) {
     return;
   }
+  workingCopyMove.set({ branch });
   // whatever is typed is saved first, where it saves now; one that can't be
   // yet saves where its row saves after the switch, merged with what is there
   await Promise.all([...liveEditors.values()].map((editor) => editor.saveNow()));
   const done = await act("switch", { branch });
+  // a later move is that one's to say
+  if (workingCopyMove.get()?.branch !== branch) {
+    return;
+  }
   if (done.status === 200) {
-    // the checkout comes as the server's state, before this answer: taken in
-    // where the reader is - the folds, the scroll, the notes stay
-    toast(`checked out ${branch}`, "done");
+    // the checkout comes as the server's state, before this answer: HEAD is
+    // in the pill now, taken in where the reader is - the folds, the scroll,
+    // the notes stay
+    workingCopyMove.set(undefined);
     return;
   }
   const said = done.status === 0 ? "the review server didn't answer" : (done.result as { error?: string } | undefined)?.error;
-  toast(`couldn't switch to ${branch}: ${said ?? "unknown error"}`, "warn");
+  workingCopyMove.set({ branch, failed: said ?? "unknown error" });
+};
+
+/** where HEAD will be: a spinner while the working copy moves to this PR,
+    or a red "!" saying, on hover, why it couldn't - until the next move, or
+    the checkout gets there some other way */
+const WorkingCopyMove = ({ review }: { review: ShellReview }) => {
+  const move = useStore(workingCopyMove);
+  const checkedOut = useStore(checkoutStore).branch;
+  if (move === undefined || review.head === undefined || move.branch !== review.head || checkedOut === move.branch) {
+    return null;
+  }
+  return move.failed === undefined ?
+      <span class="working-copy-moving" role="status" aria-label={`moving the working copy to ${move.branch}`} title={`moving the working copy to ${move.branch}…`} />
+    : <span class="working-copy-failed" role="img" aria-label={`couldn't move the working copy here: ${move.failed}`} title={`couldn't move the working copy to ${move.branch}: ${move.failed}`}>
+        !
+      </span>;
 };
 
 type Checkout = { branch: string | null; head: string | null };
@@ -343,6 +369,7 @@ export const StackBar = ({ state }: StackBarProps) => {
                 <CommentBubbles threads={commentsOf(review)} where="this PR" />
                 {labelsOf(review, index)}
                 {headIn(review)}
+                <WorkingCopyMove review={review} />
               </span>
               <PrMenu review={review} />
             </span>
@@ -368,6 +395,7 @@ export const StackBar = ({ state }: StackBarProps) => {
                     {!shrunk && <CommentBubbles threads={commentsOf(review)} where="this PR" />}
                     {!shrunk && labelsOf(review, index)}
                     {!shrunk && headIn(review)}
+                    <WorkingCopyMove review={review} />
                   </button>
                   {!shrunk && <PrMenu review={review} />}
                 </span>
@@ -385,6 +413,7 @@ export const StackBar = ({ state }: StackBarProps) => {
                   )}
                   {labelsOf(review, index)}
                   {headIn(review)}
+                  <WorkingCopyMove review={review} />
                   {review.url !== "" && <span class="stack-forge">↗</span>}
                 </>
               );

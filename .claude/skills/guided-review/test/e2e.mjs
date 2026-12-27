@@ -1501,18 +1501,32 @@ const scenarioN = async () => {
   check(S, "the checked-out PR's menu can't switch to it again", await switchItem(step("api")).isDisabled());
   await page.keyboard.press("Escape");
 
+  // whether a pill ever showed the working copy on its way to it
+  await page.evaluate(() => {
+    window.__movingTo = [];
+    new MutationObserver(() => {
+      for (const spinner of document.querySelectorAll(".working-copy-moving")) {
+        const name = spinner.closest(".stack-step")?.querySelector(".stack-number")?.textContent?.trim();
+        if (name !== undefined && !window.__movingTo.includes(name)) window.__movingTo.push(name);
+      }
+    }).observe(document.body, { subtree: true, childList: true });
+  });
   await switchVia(step("ui"));
   const switched = await until(() => branch() === "ui");
   check(S, "switch to checks the PR's branch out", switched !== undefined, branch());
-  await page.waitForSelector(".stack-checked-out");
-  await sleep(500);
-  check(S, "...and the page says it is checked out now", (await step("ui").locator(".stack-checked-out").count()) === 1 && (await step("api").locator(".stack-checked-out").count()) === 0);
+  const markedUi = await until(async () => ((await step("ui").locator(".stack-checked-out").count()) === 1 && (await step("api").locator(".stack-checked-out").count()) === 0 ? true : undefined), 10_000);
+  check(S, "...and the page says it is checked out now", markedUi === true);
+  check(S, "...a spinner in its pill while the working copy moved, where HEAD is now", JSON.stringify(await page.evaluate(() => window.__movingTo)) === '["ui"]' && (await page.locator(".working-copy-moving").count()) === 0, JSON.stringify(await page.evaluate(() => window.__movingTo)));
+  check(S, "...and no toast says so: HEAD in its pill does", !(await toasts(page)).some((text) => /checked out/.test(text)), JSON.stringify(await toasts(page)));
 
   // gh stack refusing - a change in the way - says why, and moves nothing
   writeFileSync(join(repo, "src/api/routes.ts"), "// in the way\n");
   await switchVia(step("auth"));
-  const said = await until(async () => (await toasts(page)).find((text) => text.includes("couldn't switch to auth")));
-  check(S, "a switch git refuses says so", said !== undefined, JSON.stringify(await toasts(page)));
+  const failed = await until(async () => ((await step("auth").locator(".working-copy-failed").count()) === 1 ? true : undefined), 15_000);
+  const why = await step("auth").locator(".working-copy-failed").getAttribute("title").catch(() => null);
+  check(S, "a switch git refuses leaves a red ! where HEAD would be", failed === true && (await step("auth").locator(".working-copy-failed").innerText()).trim() === "!" && (await page.locator(".working-copy-moving").count()) === 0);
+  check(S, "...which says why on hover", /^couldn't move the working copy to auth: .*would be overwritten/.test(why ?? ""), why);
+  check(S, "...and no toast", !(await toasts(page)).some((text) => /couldn't switch/.test(text)), JSON.stringify(await toasts(page)));
   check(S, "...and leaves the checkout where it was", branch() === "ui", branch());
   sh("git checkout -q -- .", repo);
   // the refused switch's 409 is the browser logging the answer it was given
