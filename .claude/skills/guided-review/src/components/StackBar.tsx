@@ -1,5 +1,5 @@
 import { ReadPie, readCounts } from "./ReadPie.tsx";
-import { useEffect, useRef } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 
 import { prTip } from "../barTips.ts";
 import { checkoutStore } from "../checkoutSync.ts";
@@ -115,6 +115,11 @@ export type StackBarProps = { state: ReadingState };
  * showing whether every one of its files has been ticked - live for the
  * active review, fetched once for the others - and ticking it there ticks
  * every file of that review at once.
+ *
+ * When the whole bar doesn't fit, a PR with nothing left to do in it - every
+ * file read and none changed since, no review edits, no conversation open -
+ * shrinks to its checkbox and its number, and says the rest on hover. The PR
+ * being read never does.
  */
 export const StackBar = ({ state }: StackBarProps) => {
   const progress = useStore(stackProgressStore);
@@ -147,25 +152,93 @@ export const StackBar = ({ state }: StackBarProps) => {
   // a long stack scrolls; the one being read should be on screen when it does
   useEffect(() => keepCurrentInView(bar.current), []);
 
-  if (shell.reviews.length < 2) {
-    return null;
-  }
   const active = activeReview;
   const layers = shell.reviews.filter((review) => review.aggregate !== true);
   const everyLayer = shell.reviews.find((review) => review.aggregate === true);
   const readingEveryLayer = active.aggregate === true;
 
-  const readCheckbox = (review: ShellReview) => {
-    const isActiveReview = review.key === active.key;
-    // the files ticked, not the ticks: a tick of a file the review no longer
-    // has (it left the PR) is no part of reading it. As read as the least
-    // read of them: one changed since it was ticked makes the PR half
+  /** the files ticked, not the ticks: a tick of a file the review no longer
+      has (it left the PR) is no part of reading it. As read as the least
+      read of them: one changed since it was ticked makes the PR half */
+  const readOf = (review: ShellReview): TickState => {
     const sibling = progress[review.key];
-    const read: TickState =
-      isActiveReview ? tickStateOf(files.map(tickKeyOf), state.ticked, changed)
+    return (
+      review.key === active.key ? tickStateOf(files.map(tickKeyOf), state.ticked, changed)
       : sibling === undefined || sibling.total === 0 || sibling.ticked < sibling.total ? "unticked"
       : sibling.changed > 0 ? "half"
-      : "ticked";
+      : "ticked"
+    );
+  };
+
+  /** a PR with nothing left to do in it: every file read and none changed
+      since, no review edits, no conversation open */
+  const settled = (review: ShellReview): boolean =>
+    review.key !== active.key &&
+    review.block !== undefined &&
+    readOf(review) === "ticked" &&
+    !holds.some((held) => held.branch === review.head) &&
+    commentsOf(review).every((thread) => thread.state === "resolved");
+
+  // the bar too long for the screen: settled PRs shrink to their checkbox
+  // and number. How wide it is in full is known from when it was last drawn
+  // in full, so it grows back once the screen is wide enough for that - and
+  // a different set of settled PRs is measured in full again, before paint
+  const [squeezed, setSqueezed] = useState(false);
+  const squeezedNow = useRef(false);
+  squeezedNow.current = squeezed;
+  const fullWidth = useRef(0);
+  const settledKeys = layers.filter(settled).map((review) => review.key).join("\n");
+  useLayoutEffect(() => {
+    if (squeezedNow.current) {
+      setSqueezed(false);
+    }
+  }, [settledKeys]);
+  useLayoutEffect(() => {
+    const nav = bar.current;
+    if (nav === null || squeezedNow.current) {
+      return;
+    }
+    fullWidth.current = nav.scrollWidth;
+    if (settledKeys !== "" && nav.scrollWidth > nav.clientWidth + 1) {
+      setSqueezed(true);
+    }
+  });
+  useEffect(() => {
+    const nav = bar.current;
+    if (nav === null) {
+      return undefined;
+    }
+    const fits = new ResizeObserver(() => {
+      if (squeezedNow.current ? fullWidth.current <= nav.clientWidth : nav.scrollWidth > nav.clientWidth + 1) {
+        setSqueezed(!squeezedNow.current);
+      }
+    });
+    fits.observe(nav);
+    return () => fits.disconnect();
+  }, []);
+
+  if (shell.reviews.length < 2) {
+    return null;
+  }
+
+  /** a settled PR's pill, shrunk: what the rest of it said */
+  const settledTip = (review: ShellReview, index: number): string => {
+    const resolved = commentsOf(review).length;
+    const below = layers[index - 1]?.head;
+    return [
+      prTip(review, `PR ${index + 1}/${layers.length}`),
+      "every file read, none changed since; no review edits; no conversation open",
+      ...(resolved > 0 ? [`${resolved} ${resolved === 1 ? "conversation" : "conversations"} resolved`] : []),
+      ...(review.head !== undefined && unpushed.has(review.head) ? [pushTip(review.head, pushes[review.head], review.url !== "")] : []),
+      ...(review.head !== undefined && stale.includes(review.head) ? [`not rebased: ${review.head} isn't on ${below ?? "the PR below"} as it is now`] : []),
+      ...(headAt(review, checkout, builtHeads) === "in" ? [`HEAD - ${review.head ?? "it"} is checked out here`] : []),
+    ].join("\n");
+  };
+
+  const readCheckbox = (review: ShellReview) => {
+    const isActiveReview = review.key === active.key;
+    const sibling = progress[review.key];
+    const read = readOf(review);
     const onToggle = (on: boolean) => {
       if (isActiveReview) {
         for (const file of files) {
@@ -273,23 +346,32 @@ export const StackBar = ({ state }: StackBarProps) => {
               <PrMenu review={review} />
             </span>
           : review.block !== undefined ?
-            <span class={`stack-pr-pill${isUpdating(review.key) ? " is-updating" : ""}`}>
-              {readCheckbox(review)}
-              <button
-                type="button"
-                class={`stack-pr in-pill${switching === review.key ? " is-loading" : ""}`}
-                title={prTip(review, `PR ${index + 1}/${layers.length}`)}
-                aria-busy={switching === review.key}
-                onClick={() => switchReview(review.key)}
-              >
-                <span class="stack-number">{review.label}</span>
-                {prName(review) !== review.label && <span class="stack-title stack-branch">{prName(review)}</span>}
-                <CommentBubbles threads={commentsOf(review)} where="this PR" />
-                {labelsOf(review, index)}
-                {headIn(review)}
-              </button>
-              <PrMenu review={review} />
-            </span>
+            (() => {
+              // shrunk, the same pill with less in it: nothing is made anew
+              const shrunk = squeezed && settled(review);
+              return (
+                <span
+                  class={`stack-pr-pill${shrunk ? " is-settled" : ""}${isUpdating(review.key) ? " is-updating" : ""}`}
+                  title={shrunk ? settledTip(review, index) : undefined}
+                >
+                  {readCheckbox(review)}
+                  <button
+                    type="button"
+                    class={`stack-pr in-pill${switching === review.key ? " is-loading" : ""}`}
+                    title={shrunk ? undefined : prTip(review, `PR ${index + 1}/${layers.length}`)}
+                    aria-busy={switching === review.key}
+                    onClick={() => switchReview(review.key)}
+                  >
+                    <span class="stack-number">{review.label}</span>
+                    {!shrunk && prName(review) !== review.label && <span class="stack-title stack-branch">{prName(review)}</span>}
+                    {!shrunk && <CommentBubbles threads={commentsOf(review)} where="this PR" />}
+                    {!shrunk && labelsOf(review, index)}
+                    {!shrunk && headIn(review)}
+                  </button>
+                  {!shrunk && <PrMenu review={review} />}
+                </span>
+              );
+            })()
           : // a layer of a local stack has no forge page to link to, so it
             // stands as plain text rather than a link back to this page
             (() => {

@@ -1771,6 +1771,16 @@ diffs stay in `ui-monospace`.
   threads come with the stack's summary (`prs` in the server's state -
   `stackSummary.ts`), and a commit's are the notes
   written while reading it (their first message's `commit`).
+  **A PR with nothing left to do shrinks when the bar doesn't fit**: every
+  file read and none changed since (no yellow), no review edits, no
+  conversation open. It is then only its ticked checkbox and its number
+  (`#1241`), with the rest on hover: its title, what it is done with, and
+  any **unpushed**, **not rebased** or HEAD it no longer shows. Its number
+  still switches to it. The PR being read never shrinks, and a PR grows back
+  as soon as any of that stops being true, or the window is wide enough for
+  the whole bar. How wide that is was measured when the bar was last drawn
+  whole, and a different set of shrinkable PRs is measured whole again
+  before it is painted (`StackBar.tsx`).
   The bar lives inside `header.top`, so the measured `--header-height` — and
   everything sticky under it — already accounts for it.
 - **One chapter at a time, reading by chapter.** With the contents on

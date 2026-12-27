@@ -4690,6 +4690,83 @@ const scenarioAM = async () => {
   server.stop();
 };
 
+/* ---- AS: a PR with nothing left to do shrinks when the bar is tight ------
+   when the stack bar doesn't fit, a PR read through - none of it changed
+   since, no review edits, no conversation open - is its checkbox and its
+   number alone, and says the rest on hover */
+const scenarioAS = async () => {
+  const S = "AS";
+  const repo = join(ROOT, "repo-as");
+  rmSync(repo, { recursive: true, force: true });
+  sh(`${SKILL}/fixtures/localStack.sh ${repo}`, ROOT);
+  sh("git checkout -q api", repo);
+  const dir = fresh("stack-as");
+  writeFileSync(join(dir, "stack.json"), sh(`node ${SKILL}/resolveStack.ts --stack`, repo));
+  const filesOf = (base, head) =>
+    sh(`${SKILL}/changedFiles.sh pr ${base} ${head}`, repo).trim().split("\n").map((line) => line.split("\t"));
+  for (const [base, head] of [["main", "auth"], ["auth", "api"], ["api", "ui"]]) {
+    writeFileSync(join(dir, `${head}.groups.json`), JSON.stringify({ meta: { title: head }, groups: [{ title: head, items: filesOf(base, head).map(([status, path]) => ({ path, status: status.charAt(0) })) }] }));
+  }
+  const html = join(ROOT, "as.html");
+  sh(`node ${SKILL}/buildStack.ts --dir ${dir} --out ${html} --repo .`, repo);
+  const idOf = Object.fromEntries(shellOf(html).map((review) => [review.key, review.reviewId]));
+  for (const id of Object.values(idOf)) {
+    mkdirSync(join(ROOT, id), { recursive: true });
+    writeFileSync(join(ROOT, id, "ticks.json"), "[]");
+    putNotes(id, {});
+  }
+  const server = await serve(repo, html);
+  const { page, errors } = await open(server.port);
+  const step = (name) => page.locator(".stack-step", { has: page.locator(".stack-number", { hasText: new RegExp(`^${name}$`) }) });
+  const shrunk = (name) => step(name).locator(".stack-pr-pill.is-settled").count();
+
+  // the page opens on auth; ui, another PR, is read through from its pill
+  const current = async () => (await page.locator(".stack-pr.is-current .stack-number").textContent())?.trim();
+  check(S, "(the page opens on auth)", (await current()) === "auth", await current());
+  await step("ui").locator("input.tick").click();
+  const read = await until(() => step("ui").locator("input.tick").isChecked(), 10_000);
+  check(S, "(ui read through, from its pill)", read === true);
+  await sleep(1_000);
+  check(S, "a PR read through keeps its whole pill while the bar fits", (await shrunk("ui")) === 0);
+
+  await page.setViewportSize({ width: 420, height: 900 });
+  const tight = await until(async () => ((await shrunk("ui")) === 1 ? true : undefined), 5_000);
+  const pill = step("ui").locator(".stack-pr-pill");
+  check(
+    S,
+    "when the bar doesn't fit, a PR with nothing left to do is its ticked checkbox and its number alone",
+    tight === true && (await pill.locator("input.tick").isChecked()) && (await pill.locator(".stack-title, .stack-pr-more, .note-bubble").count()) === 0 && (await pill.innerText()).trim() === "ui",
+    `${JSON.stringify(await pill.innerText())} ${await page.evaluate(() => { const nav = document.querySelector(".stack-bar"); return nav === null ? "no bar" : `bar ${nav.scrollWidth}/${nav.clientWidth}, page ${document.documentElement.scrollWidth}/${innerWidth}`; })}`,
+  );
+  check(S, "...and says the rest on hover", /every file read, none changed since; no review edits; no conversation open/.test((await pill.getAttribute("title")) ?? ""), await pill.getAttribute("title"));
+  check(S, "...while the PR being read, and one not read through, keep their whole pills", (await shrunk("auth")) === 0 && (await shrunk("api")) === 0 && (await step("api").locator(".stack-pr-more").count()) === 1);
+  await pill.locator("button.stack-pr").click();
+  const switched = await until(async () => ((await current()) === "ui" ? true : undefined), 10_000);
+  check(S, "...and a shrunk PR's number still switches to it", switched === true, await current());
+  check(S, "...where, being read now, it is whole again", (await shrunk("ui")) === 0);
+  await step("auth").locator("button.stack-pr").click();
+  await until(async () => ((await current()) === "auth" ? true : undefined), 10_000);
+
+  await page.setViewportSize({ width: 420, height: 900 });
+  await until(async () => ((await shrunk("ui")) === 1 ? true : undefined), 5_000);
+  await page.setViewportSize({ width: 1400, height: 900 });
+  const roomy = await until(async () => ((await shrunk("ui")) === 0 ? true : undefined), 5_000);
+  check(S, "it grows back once there's room for the whole bar", roomy === true);
+
+  // a conversation open on it: it isn't done with, however tight the bar
+  await page.setViewportSize({ width: 420, height: 900 });
+  await until(async () => ((await shrunk("ui")) === 1 ? true : undefined), 5_000);
+  putNotes(idOf.ui, { [filesOf("api", "ui")[0][1]]: [{ line: 1, messages: [{ from: "reviewer", text: "why?" }] }] });
+  await page.reload();
+  await page.waitForSelector(".row", { state: "attached" });
+  const talking = await until(async () => ((await step("ui").locator(".note-bubble").count()) > 0 ? true : undefined), 20_000);
+  check(S, "a PR read through with a conversation open keeps its whole pill, however tight the bar", talking === true && (await shrunk("ui")) === 0, `${await shrunk("ui")} shrunk`);
+
+  check(S, "no page errors", errors.length === 0, errors.slice(0, 3).join(" | "));
+  await page.close();
+  server.stop();
+};
+
 /* ---- AR: GitHub tells the server when a PR changes ------------------------
    gh event listen holds a stream open on the PR the page reads: the server
    reads the PR as the stream attaches and again only when it says
@@ -5453,7 +5530,7 @@ const scenarioBD = async () => {
   server.stop();
 };
 
-const scenarios = { AR: scenarioAR, AQ: scenarioAQ, AP: scenarioAP, BD: scenarioBD, BC: scenarioBC, BB: scenarioBB, BA: scenarioBA, AO: scenarioAO, AN: scenarioAN, AM: scenarioAM, AL: scenarioAL, AK: scenarioAK, AJ: scenarioAJ, AI: scenarioAI, AH: scenarioAH, AG: scenarioAG, AF: scenarioAF, AE: scenarioAE, AD: scenarioAD, AC: scenarioAC, AB: scenarioAB, AA: scenarioAA, Z: scenarioZ, Y: scenarioY, X: scenarioX, W: scenarioW, V: scenarioV, U: scenarioU, T: scenarioT, S: scenarioS, R: scenarioR, Q: scenarioQ, P: scenarioP, O: scenarioO, N: scenarioN, M: scenarioM, L: scenarioL, K: scenarioK, J: scenarioJ, I: scenarioI, H: scenarioH, G: scenarioG, A: scenarioA, B: scenarioB, C: scenarioC, D: scenarioD, E: scenarioE, F: scenarioF };
+const scenarios = { AS: scenarioAS, AR: scenarioAR, AQ: scenarioAQ, AP: scenarioAP, BD: scenarioBD, BC: scenarioBC, BB: scenarioBB, BA: scenarioBA, AO: scenarioAO, AN: scenarioAN, AM: scenarioAM, AL: scenarioAL, AK: scenarioAK, AJ: scenarioAJ, AI: scenarioAI, AH: scenarioAH, AG: scenarioAG, AF: scenarioAF, AE: scenarioAE, AD: scenarioAD, AC: scenarioAC, AB: scenarioAB, AA: scenarioAA, Z: scenarioZ, Y: scenarioY, X: scenarioX, W: scenarioW, V: scenarioV, U: scenarioU, T: scenarioT, S: scenarioS, R: scenarioR, Q: scenarioQ, P: scenarioP, O: scenarioO, N: scenarioN, M: scenarioM, L: scenarioL, K: scenarioK, J: scenarioJ, I: scenarioI, H: scenarioH, G: scenarioG, A: scenarioA, B: scenarioB, C: scenarioC, D: scenarioD, E: scenarioE, F: scenarioF };
 try {
   browser = await chromium.launch();
   readerPage = browser.newPage.bind(browser);
