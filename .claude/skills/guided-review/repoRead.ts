@@ -831,10 +831,11 @@ export class RepoReader {
    * a review's ticks, each saying what it is of: a tick that doesn't yet - a
    * new one, one written as a plain key from outside, one from a ticks file
    * older than ids - is of its row's diff as it is now; one from before ids
-   * were of the change alone, still of the same diff, gets the id it has
-   * now. A review nothing has been ticked in (`entries` null) starts with
-   * its mechanical files ticked, where the reader agreed to that. Undefined
-   * where there is nothing to write
+   * were of the change alone gets the id of what it was of - the diff as it
+   * is now where that is still the same, else the one found again in git
+   * (ticksFromHistory). A review nothing has been ticked in (`entries`
+   * null) starts with its mechanical files ticked, where the reader agreed
+   * to that. Undefined where there is nothing to write
    */
   settleTicks(store: StoreLike, entries: unknown[] | null, at: RowContext): unknown[] | undefined {
     let changed = entries === null;
@@ -842,21 +843,139 @@ export class RepoReader {
     if (list.length === 0) {
       return undefined;
     }
+    const keyOf = (entry: unknown): unknown => (typeof entry === "string" ? entry : typeof entry === "object" && entry !== null ? (entry as { key?: unknown }).key : undefined);
+    const shaOf = (entry: unknown): unknown => (typeof entry === "object" && entry !== null ? (entry as { sha?: unknown }).sha : undefined);
+    // the old ticks of a diff that has moved on since, looked for in git at once
+    const moved = list.flatMap((entry) => {
+      const key = keyOf(entry);
+      const sha = shaOf(entry);
+      if (typeof key !== "string" || typeof sha !== "string" || sha.startsWith("d1:")) {
+        return [];
+      }
+      const now = this.rowNow(store, key, at);
+      const path = key.replace(/^held:[0-9a-f]{40}:[^:]+:/, "").replace(/^([0-9a-f]{40}|staged|working|uncommitted):/, "");
+      const from = this.#built(store)?.renamedFrom[path] ?? at.scope?.find((file) => file.path === path)?.from;
+      return now === undefined || sha === RepoReader.legacyIdOf(now) ? [] : [{ key, sha, ...(from === undefined ? {} : { from }) }];
+    });
+    const found = this.ticksFromHistory(moved);
     const settled = list.map((entry) => {
-      const key = typeof entry === "string" ? entry : typeof entry === "object" && entry !== null ? (entry as { key?: unknown }).key : undefined;
-      const sha = typeof entry === "object" && entry !== null ? (entry as { sha?: unknown }).sha : undefined;
+      const key = keyOf(entry);
+      const sha = shaOf(entry);
       if (typeof key !== "string" || (typeof sha === "string" && sha.startsWith("d1:"))) {
         return entry;
       }
       const now = this.rowNow(store, key, at);
-      if (now === undefined || (typeof sha === "string" && sha !== RepoReader.legacyIdOf(now))) {
+      if (now === undefined) {
         return entry;
+      }
+      if (typeof sha === "string" && sha !== RepoReader.legacyIdOf(now)) {
+        const was = found.get(`${key}\u0000${sha}`);
+        if (was === undefined) {
+          return entry;
+        }
+        // what it was of kept, so the page can show what changed since
+        const id = changeIdOf(was.before, was.after);
+        RepoReader.keepTicked(store.ticksFile, id, was);
+        changed = true;
+        return { key, sha: id };
       }
       RepoReader.keepTicked(store.ticksFile, now.id, now);
       changed = true;
       return { key, sha: now.id };
     });
     return changed ? settled : undefined;
+  }
+
+  /** what each old tick was looked for, by `key\0sha`: null where git has
+      no such versions, so it is looked for once */
+  #fromHistory = new Map<string, { before: string; after: string } | null>();
+
+  /**
+   * what old ticks were of, found again in git. An old tick's id is of both
+   * sides whole (legacyIdOf: the before side's hashOf, the after side's
+   * sha256), and kept nothing of them; the versions of its path any ref or
+   * reflog has had are matched against it. One `git log` and one
+   * `git cat-file` for them all, however many there are. A tick of text git
+   * never had - typed, never committed - isn't found
+   */
+  ticksFromHistory(ticks: { key: string; sha: string; from?: string }[]): Map<string, { before: string; after: string }> {
+    const found = new Map<string, { before: string; after: string }>();
+    const pathOf = (key: string): string => key.replace(/^held:[0-9a-f]{40}:[^:]+:/, "").replace(/^([0-9a-f]{40}|staged|working|uncommitted):/, "");
+    const wanted = ticks.filter(({ key, sha }) => {
+      const kept = this.#fromHistory.get(`${key}\u0000${sha}`);
+      if (kept !== undefined) {
+        if (kept !== null) {
+          found.set(`${key}\u0000${sha}`, kept);
+        }
+        return false;
+      }
+      return /^[0-9a-z]+:[0-9a-f]{64}$/.test(sha);
+    });
+    if (wanted.length === 0) {
+      return found;
+    }
+    // a renamed file's before side was its old path's
+    const paths = [...new Set(wanted.flatMap(({ key, from }) => [pathOf(key), ...(from === undefined ? [] : [from])]))];
+    // every blob each path has been, in any commit any ref or reflog reaches
+    const blobsOf = new Map<string, Set<string>>();
+    let listed = "";
+    try {
+      listed = execFileSync("git", ["log", "--all", "--reflog", "--format=", "--raw", "--no-abbrev", "--no-renames", "--", ...paths], {
+        cwd: this.repo,
+        encoding: "utf8",
+        maxBuffer: 512 * 1_024 * 1_024,
+        stdio: ["ignore", "pipe", "ignore"],
+      });
+    } catch {
+      listed = "";
+    }
+    for (const line of listed.split("\n")) {
+      const raw = /^:\d+ \d+ (?<old>[0-9a-f]{40}) (?<now>[0-9a-f]{40}) \S+\t(?<path>.+)$/.exec(line)?.groups;
+      if (raw?.path === undefined) {
+        continue;
+      }
+      const blobs = blobsOf.get(raw.path) ?? new Set<string>();
+      blobsOf.set(raw.path, blobs);
+      for (const blob of [raw.old, raw.now]) {
+        if (blob !== undefined && !/^0+$/.test(blob)) {
+          blobs.add(blob);
+        }
+      }
+    }
+    const ids = [...new Set([...blobsOf.values()].flatMap((blobs) => [...blobs]))];
+    const texts = new Map<string, string>();
+    if (ids.length > 0) {
+      try {
+        const out = execFileSync("git", ["cat-file", "--batch"], { cwd: this.repo, input: `${ids.join("\n")}\n`, maxBuffer: 1_024 * 1_024 * 1_024, stdio: ["pipe", "pipe", "ignore"] });
+        let at = 0;
+        while (at < out.length) {
+          const end = out.indexOf(10, at);
+          const [id = "", , size] = out.subarray(at, end).toString("utf8").split(" ");
+          const length = Number(size);
+          if (!Number.isFinite(length)) {
+            at = end + 1;
+            continue;
+          }
+          texts.set(id, out.subarray(end + 1, end + 1 + length).toString("utf8"));
+          at = end + 1 + length + 1;
+        }
+      } catch {
+        // git couldn't say: nothing is found, and nothing changes
+      }
+    }
+    for (const { key, sha, from } of wanted) {
+      const [beforeHash, afterSha] = sha.split(":");
+      const blobs = [...(blobsOf.get(pathOf(key)) ?? []), ...(from === undefined ? [] : (blobsOf.get(from) ?? []))];
+      const versions = ["", ...blobs.flatMap((blob) => texts.get(blob) ?? [])];
+      const after = versions.find((text) => sha256(text) === afterSha);
+      const before = versions.find((text) => hashOf(text) === beforeHash);
+      const was = after === undefined || before === undefined ? null : { before, after };
+      this.#fromHistory.set(`${key}\u0000${sha}`, was);
+      if (was !== null) {
+        found.set(`${key}\u0000${sha}`, was);
+      }
+    }
+    return found;
   }
 
   /**

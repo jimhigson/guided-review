@@ -4692,6 +4692,54 @@ const scenarioAM = async () => {
   server.stop();
 };
 
+/* ---- AT: an old tick, from before ids were of the change alone ------------
+   an old tick's id is of both sides whole and kept nothing of them: once the
+   diff moved on, nothing said what changed since. What it was of is found
+   again in git - here only the reflog has it, the commit amended since - so
+   the half tick shows what changed */
+const scenarioAT = async () => {
+  const S = "AT";
+  const { hashOf } = await import(`${SKILL}/src/sinceTicked.ts`);
+  const { createHash } = await import("node:crypto");
+  const repo = fresh("repo-at");
+  gitInit(repo);
+  const before = "const a = 1;\nconst b = 1;\n";
+  const ticked = "const a = 2;\nconst b = 1;\n";
+  write(repo, { "a.ts": before, "c.ts": "const c = 1;\n" });
+  sh("git add -A && git commit -qm base && git checkout -qb feature", repo);
+  write(repo, { "a.ts": ticked, "c.ts": "const c = 2;\n" });
+  sh("git add -A && git commit -qm feature", repo);
+  // amended since it was ticked: a.ts's change grew a line
+  write(repo, { "a.ts": "const a = 2;\nconst b = 1;\nconst extra = 3;\n" });
+  sh("git add -A && git commit -q --amend -m feature", repo);
+  const id = `at-${Date.now()}`;
+  const { html } = build(repo, "at", { meta: { title: "AT" }, groups: [{ title: "All", items: ["a.ts", "c.ts"].map((path) => ({ path, status: "M" })) }] }, `--mode pr --base main --head feature --id ${id}`);
+  const ticksFile = join(ROOT, id, "ticks.json");
+  mkdirSync(join(ROOT, id), { recursive: true });
+  const legacy = `${hashOf(before)}:${createHash("sha256").update(ticked, "utf8").digest("hex")}`;
+  writeFileSync(ticksFile, JSON.stringify([{ key: "a.ts", sha: legacy }]));
+  const server = await serve(repo, html);
+  const { page, errors } = await open(server.port);
+
+  const settled = await until(() => {
+    const entry = JSON.parse(readFileSync(ticksFile, "utf8"))[0];
+    return entry?.sha?.startsWith("d1:") ? entry : undefined;
+  }, 15_000);
+  check(S, "an old tick of a diff that changed since is found again in git, and given the id of what it was of", settled !== undefined, readFileSync(ticksFile, "utf8"));
+  check(S, "...what it was of kept beside the ticks", settled !== undefined && existsSync(join(ROOT, id, "ticked", `${createHash("sha256").update(settled.sha, "utf8").digest("hex")}.json`)));
+  const half = await until(async () => ((await tickBoxOf(page, "a.ts")) === "half" ? true : undefined), 10_000);
+  check(S, "...still read, its box half", half === true, await tickBoxOf(page, "a.ts"));
+  await openDiff(page, "a.ts");
+  const labels = await until(async () => {
+    const said = await page.locator('.row[data-path="a.ts"] .tick-label').evaluateAll((nodes) => nodes.map((node) => node.textContent.trim()));
+    return said.includes("changes since ticked") ? said : undefined;
+  }, 10_000);
+  check(S, "...and its diff marks what changed since", labels !== undefined && (await page.locator('.row[data-path="a.ts"] .tick-since-new').count()) >= 1, JSON.stringify(labels));
+  check(S, "no page errors", errors.length === 0, errors.slice(0, 3).join(" | "));
+  await page.close();
+  server.stop();
+};
+
 /* ---- AS: a PR with nothing left to do shrinks when the bar is tight ------
    when the stack bar doesn't fit, a PR read through - none of it changed
    since, no review edits, no conversation open - is its checkbox and its
@@ -5551,7 +5599,7 @@ const scenarioBD = async () => {
   server.stop();
 };
 
-const scenarios = { AS: scenarioAS, AR: scenarioAR, AQ: scenarioAQ, AP: scenarioAP, BD: scenarioBD, BC: scenarioBC, BB: scenarioBB, BA: scenarioBA, AO: scenarioAO, AN: scenarioAN, AM: scenarioAM, AL: scenarioAL, AK: scenarioAK, AJ: scenarioAJ, AI: scenarioAI, AH: scenarioAH, AG: scenarioAG, AF: scenarioAF, AE: scenarioAE, AD: scenarioAD, AC: scenarioAC, AB: scenarioAB, AA: scenarioAA, Z: scenarioZ, Y: scenarioY, X: scenarioX, W: scenarioW, V: scenarioV, U: scenarioU, T: scenarioT, S: scenarioS, R: scenarioR, Q: scenarioQ, P: scenarioP, O: scenarioO, N: scenarioN, M: scenarioM, L: scenarioL, K: scenarioK, J: scenarioJ, I: scenarioI, H: scenarioH, G: scenarioG, A: scenarioA, B: scenarioB, C: scenarioC, D: scenarioD, E: scenarioE, F: scenarioF };
+const scenarios = { AT: scenarioAT, AS: scenarioAS, AR: scenarioAR, AQ: scenarioAQ, AP: scenarioAP, BD: scenarioBD, BC: scenarioBC, BB: scenarioBB, BA: scenarioBA, AO: scenarioAO, AN: scenarioAN, AM: scenarioAM, AL: scenarioAL, AK: scenarioAK, AJ: scenarioAJ, AI: scenarioAI, AH: scenarioAH, AG: scenarioAG, AF: scenarioAF, AE: scenarioAE, AD: scenarioAD, AC: scenarioAC, AB: scenarioAB, AA: scenarioAA, Z: scenarioZ, Y: scenarioY, X: scenarioX, W: scenarioW, V: scenarioV, U: scenarioU, T: scenarioT, S: scenarioS, R: scenarioR, Q: scenarioQ, P: scenarioP, O: scenarioO, N: scenarioN, M: scenarioM, L: scenarioL, K: scenarioK, J: scenarioJ, I: scenarioI, H: scenarioH, G: scenarioG, A: scenarioA, B: scenarioB, C: scenarioC, D: scenarioD, E: scenarioE, F: scenarioF };
 try {
   browser = await chromium.launch();
   readerPage = browser.newPage.bind(browser);

@@ -920,8 +920,15 @@ others degrade safely to read-only-with-notes.
   how the page knows which hunks were read. Whether a tick is half is the
   server's call, never the page's: it judges every tick against the row as
   it is now. Undoing the change clears the mark, and a change made while no
-  page was open is half from the page's first paint. Line counts follow every change,
-  whether or not the diff is open.
+  page was open is half from the page's first paint. A tick from before ids
+  were of the change alone (`<hashOf before>:<sha256 after>`, both sides
+  whole, nothing kept) whose diff has moved on is found again in git: the
+  versions of its path any ref or reflog has had are matched to its hashes,
+  kept under `ticked/`, and the tick takes the id of what it was of
+  (`ticksFromHistory` in `repoRead.ts`). So it shows what changed since, like
+  any other. One found nowhere - text never committed - stays half with
+  nothing to show. Line counts follow every change, whether or not the diff
+  is open.
 - **Not followed:** moved-code boxes and mechanical marks are worked out by
   the build. A file whose diff a move or an edit changed loses its moved-code
   boxes rather than show stale ones, and images keep the build's. A commit
