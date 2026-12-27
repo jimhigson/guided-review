@@ -27,16 +27,21 @@
  *
  * The reply then ends in a list of them, each a link that reads that file in
  * the page, where the edit landed: on disk, or in the PR's review edits.
+ *
+ * Listening as a named agent (`awaitNotes.ts --as <name>`), reply as it too:
+ * `--as <name>`. The page says who answered, and a thread no agent had is
+ * yours from then on - what the reviewer says next on it comes to you.
  */
 
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
+import { claimOf, claimThread, validAgentName } from "./agents.ts";
 import { editLink, editPlaceOf, readingOf, readShell, reviewOfNotes } from "./editPlace.ts";
 
-type NoteMessage = { from: string; text: string; asking?: boolean };
-type Note = { line: number; text?: string; messages?: NoteMessage[] };
+type NoteMessage = { from: string; text: string; asking?: boolean; agent?: string };
+type Note = { line: number; text?: string; messages?: NoteMessage[]; to?: string };
 type Notes = Record<string, Note[]>;
 
 const { values } = parseArgs({
@@ -49,13 +54,14 @@ const { values } = parseArgs({
     edited: { type: "string", multiple: true },
     html: { type: "string" },
     repo: { type: "string", default: "." },
+    as: { type: "string" },
   },
 });
 
-const { notes: notesFile, path, line: lineText, text: said, asking, edited = [], html, repo } = values;
-if (notesFile === undefined || path === undefined || lineText === undefined || said === undefined || edited.length > 0 && html === undefined) {
+const { notes: notesFile, path, line: lineText, text: said, asking, edited = [], html, repo, as: name } = values;
+if (notesFile === undefined || path === undefined || lineText === undefined || said === undefined || edited.length > 0 && html === undefined || name !== undefined && !validAgentName(name)) {
   console.log(
-    "reply.ts --notes <review>/notes.json --path <file> --line <n> --text <what to say, in markdown> [--asking]\n" +
+    "reply.ts --notes <review>/notes.json [--as <name>] --path <file> --line <n> --text <what to say, in markdown> [--asking]\n" +
       "         [--html <review.html> [--repo <checkout>] --edited <file> [--edited <file> ...]]",
   );
   process.exit(1);
@@ -89,8 +95,12 @@ if (note.messages === undefined) {
   delete note.text;
 }
 
-note.messages.push({ from: "agent", text, ...(asking === true ? { asking: true } : {}) });
+note.messages.push({ from: "agent", text, ...(asking === true ? { asking: true } : {}), ...(name === undefined ? {} : { agent: name }) });
 forPath.sort((left, right) => left.line - right.line);
 
 writeFileSync(notesFile, JSON.stringify(notes, null, 2), "utf8");
+// a thread no agent had is the one's who spoke on it
+if (name !== undefined && note.to === undefined && claimOf(dirname(resolve(notesFile)), path, line) === undefined) {
+  claimThread(dirname(resolve(notesFile)), path, line, name);
+}
 console.log(`replied on ${path}:${line}`);

@@ -1452,6 +1452,23 @@ button.save:focus-visible { outline: 2px solid var(--accent); outline-offset: 2p
   font-size: 1rem;
 }
 
+/* which named agent the next word goes to, when several listen (NoteZone.tsx) */
+.note-zone .note-to {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  color: var(--ink-soft);
+}
+.note-zone .note-to select {
+  font: inherit;
+  color: var(--ink);
+  background: var(--card);
+  border: 1px solid var(--rule);
+  border-radius: 3px;
+  padding: 0.05rem 0.2rem;
+}
+.note-zone .note-to select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
 .note-zone .note-stamp {
   margin-left: auto;
   font-size: 1rem;

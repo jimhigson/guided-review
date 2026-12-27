@@ -1,12 +1,19 @@
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
 
-import { awaitingReply, isAcked, isClosed, messagesOf, noteAt, notesStore, sayOnNote, setClosed } from "../notes.ts";
+import { awaitingReply, isAcked, isClosed, listeningStore, messagesOf, noteAt, notesStore, sayOnNote, setClosed } from "../notes.ts";
 import { offlineStore } from "../offline.ts";
 import { useStore } from "../stores.ts";
 import { Markdown } from "./Markdown.tsx";
 
 /** what has been typed but not sent, so a redraw mid-sentence loses nothing */
 const drafts = new Map<string, string>();
+
+/** the agent picked to send the next word to, likewise */
+const picks = new Map<string, string>();
+
+/** the named agent an `@name` in what was typed sends it to */
+const mentionIn = (text: string, names: string[]): string | undefined =>
+  names.find((name) => new RegExp(`(^|[^\\w.-])@${name.replace(/[.-]/g, "\\$&")}(?![\\w.-])`).test(text));
 
 /** the one line whose box should take the caret on this draw */
 let focusLine: number | undefined;
@@ -37,6 +44,11 @@ export const NoteZone = ({ path, line, done, commit }: NoteZoneProps) => {
   const draftKey = `${path}:${line}`;
   const [draft, setDraft] = useState(drafts.get(draftKey) ?? "");
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  // several agents listening: who the thread is for, and who it can go to
+  const listening = useStore(listeningStore);
+  const sentTo = note?.to;
+  const names = [...new Set([...Object.keys(listening), ...(sentTo === undefined ? [] : [sentTo])])].sort();
+  const [pick, setPick] = useState(picks.get(draftKey));
 
   // only the box just opened takes the caret - a poll redrawing every zone must
   // not steal it from wherever you are typing
@@ -63,8 +75,12 @@ export const NoteZone = ({ path, line, done, commit }: NoteZoneProps) => {
   }, [line]);
 
   const send = () => {
-    sayOnNote(path, line, draft, commit);
+    // picked, else named in it - and only said where it moves the thread
+    const chosen = pick ?? mentionIn(draft, names);
+    sayOnNote(path, line, draft, commit, chosen === undefined || chosen === (sentTo ?? "") ? undefined : chosen);
     drafts.delete(draftKey);
+    picks.delete(draftKey);
+    setPick(undefined);
     // the zone is the same one after the send - it keeps the caret itself
     done();
   };
@@ -97,7 +113,7 @@ export const NoteZone = ({ path, line, done, commit }: NoteZoneProps) => {
         <div class="note-thread">
           {messages.map((message, index) => (
             <div class={`note-message note-from-${message.from}`} key={index}>
-              <span class="note-who">{message.from === "agent" ? "agent" : "you"}</span>
+              <span class="note-who">{message.from === "agent" ? (message.agent ?? "agent") : "you"}</span>
               {/* an agent writes markdown - code, lists, links - and it reads as
                   that; what the reviewer typed is shown as typed */}
               {message.from === "agent" ?
@@ -117,10 +133,18 @@ export const NoteZone = ({ path, line, done, commit }: NoteZoneProps) => {
                   <i />
                   <i />
                 </span>
-                <span>the agent is on it — the reply lands here</span>
+                <span>{sentTo ?? "the agent"} is on it — the reply lands here</span>
               </div>
             : <div class="note-pending note-unacked">
-                <span>sent — waiting for an agent to notice</span>
+                <span>
+                  {sentTo === undefined ?
+                    "sent — waiting for an agent to notice"
+                  : listening[sentTo] === "listening" ?
+                    `sent to ${sentTo} — waiting for them to notice`
+                  : listening[sentTo] === "busy" ?
+                    `sent to ${sentTo}, who is busy — they get it on their next wait`
+                  : `sent to ${sentTo}, who isn't listening — send it to another agent below`}
+                </span>
               </div>)}
         </div>
       )}
@@ -147,6 +171,27 @@ export const NoteZone = ({ path, line, done, commit }: NoteZoneProps) => {
         <button type="button" onClick={send}>
           Send
         </button>
+        {names.length > 0 && (
+          <label class="note-to">
+            to
+            <select
+              aria-label="send to"
+              value={pick ?? sentTo ?? ""}
+              onChange={(event) => {
+                picks.set(draftKey, event.currentTarget.value);
+                setPick(event.currentTarget.value);
+              }}
+            >
+              <option value="">{sentTo === undefined ? "any agent" : "any agent (first to claim)"}</option>
+              {names.map((name) => (
+                <option value={name} key={name}>
+                  {name}
+                  {listening[name] === "listening" ? "" : listening[name] === "busy" ? " (busy)" : " (away)"}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
         {messages.length === 0 ?
           <button
             type="button"

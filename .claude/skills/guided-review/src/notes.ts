@@ -16,6 +16,8 @@ export type NoteMessage = {
       edits (`held:<branch>`) - absent reading the PR whole. Where an edit
       they ask for belongs, as their own would go from that row */
   commit?: string;
+  /** the named agent that wrote it (`reply.ts --as`) */
+  agent?: string;
 };
 
 export type Note = {
@@ -31,6 +33,9 @@ export type Note = {
       resolved, whoever spoke last - until a message comes after that, which
       opens it again, being news */
   closedThrough?: number;
+  /** the named agent the thread is for: the one the reviewer sent it to, or
+      that claimed it first (agents.ts) - absent, whichever agent claims it */
+  to?: string;
 };
 
 export type Notes = Record<string, Note[]>;
@@ -155,12 +160,21 @@ export const setClosed = (path: string, line: number, closed: boolean): void => 
   });
 };
 
-export const sayOnNote = (path: string, line: number, text: string, commit?: string): void => {
+/** `to`: the named agent it is sent to, or "" for whichever claims it
+    first - left out, it goes where the thread went before */
+export const sayOnNote = (path: string, line: number, text: string, commit?: string, to?: string): void => {
   if (text.trim() === "") {
     return;
   }
   const said: NoteMessage = { from: "reviewer", text, ...(commit === undefined ? {} : { commit }) };
-  say("note-say", { path, line, text, ...(commit === undefined ? {} : { commit }) }, (notes) => {
+  const sentTo = (note: Note): Note => {
+    if (to === undefined) {
+      return note;
+    }
+    const { to: _was, ...rest } = note;
+    return to === "" ? rest : { ...rest, to };
+  };
+  say("note-say", { path, line, text, ...(commit === undefined ? {} : { commit }), ...(to === undefined ? {} : { to }) }, (notes) => {
     const forPath = notes[path] ?? [];
     const note = forPath.find((each) => each.line === line);
     // the server has it already: its state came before its answer
@@ -169,11 +183,27 @@ export const sayOnNote = (path: string, line: number, text: string, commit?: str
     }
     const updated =
       note === undefined ?
-        [...forPath, { line, messages: [said] }].sort((a, b) => a.line - b.line)
-      : forPath.map((each) => (each === note ? { ...each, line, messages: [...messagesOf(each), said] } : each));
+        [...forPath, sentTo({ line, messages: [said] })].sort((a, b) => a.line - b.line)
+      : forPath.map((each) => (each === note ? sentTo({ ...each, line, messages: [...messagesOf(each), said] }) : each));
     return { ...notes, [path]: updated };
   });
 };
+
+/** the named agents listening on the review, as the server has them */
+export type Listening = Record<string, "listening" | "busy" | "away">;
+
+const noListeners: Listening = {};
+
+export const listeningStore = makeStore<Listening>(noListeners);
+
+if (server !== undefined) {
+  followLive(() => {
+    const now = reviewPart<Listening>(liveStore.get(), "listening") ?? noListeners;
+    if (JSON.stringify(now) !== JSON.stringify(listeningStore.get())) {
+      listeningStore.set(now);
+    }
+  });
+}
 
 export const notesAsMarkdown = (): string =>
   Object.entries(notesStore.get())
@@ -186,7 +216,7 @@ export const notesAsMarkdown = (): string =>
               .map((message, index) =>
                 index === 0 ?
                   `- L${note.line}: ${message.text}`
-                : `  - ${message.from}: ${message.text}`,
+                : `  - ${message.agent ?? message.from}: ${message.text}`,
               )
               .join("\n"),
           )

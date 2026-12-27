@@ -4706,6 +4706,136 @@ const scenarioAM = async () => {
   server.stop();
 };
 
+/* ---- AU: several agents listening on one review, each note sent to one -----
+   each agent names itself (awaitNotes.ts --as); each note's picker offers
+   them, or an @name in it sends it; one sent to no agent goes to the first
+   to claim it; whoever has a thread hears the reviewer's next word on it */
+const scenarioAU = async () => {
+  const S = "AU";
+  const repo = fresh("repo-au");
+  gitInit(repo);
+  const lines = (name, changed = {}) => `${Array.from({ length: 9 }, (_, at) => changed[at + 1] ?? `const ${name}${at + 1} = ${at + 1};`).join("\n")}\n`;
+  write(repo, { "a.ts": lines("a") });
+  sh("git add . && git commit -qm base && git checkout -qb feature", repo);
+  write(repo, { "a.ts": lines("a", { 2: "const a2 = 20;", 4: "const a4 = 40;", 6: "const a6 = 60;", 8: "const a8 = 80;" }) });
+  sh("git commit -qam change", repo);
+  const id = `au-${Date.now()}`;
+  const { html } = build(repo, "au", { meta: { title: "AU" }, groups: [{ title: "A", items: [{ path: "a.ts", status: "M" }] }] }, `--mode pr --base main --head HEAD --id ${id}`);
+  const notesFile = join(ROOT, id, "notes.json");
+  mkdirSync(join(ROOT, id), { recursive: true });
+  const server = await serve(repo, html);
+  const { page, errors } = await open(server.port);
+
+  /** an agent waiting for notes - named, or the one way there was before */
+  const listen = (name) => {
+    const child = spawn(process.execPath, [`${SKILL}/awaitNotes.ts`, "--notes", notesFile, ...(name === undefined ? [] : ["--as", name])], { stdio: ["ignore", "pipe", "pipe"] });
+    let heard = "";
+    child.stdout.on("data", (chunk) => (heard += chunk));
+    return { child, heard: () => heard };
+  };
+  const ed = listen("ed");
+  const bob = listen("bob");
+  const unnamed = listen(undefined);
+
+  await openDiff(page, "a.ts");
+  /** writes a note as a reviewer does - Alt+N on the line, the agent picked
+      if `to`, typed, sent - in the note's own box */
+  const zoneOf = (text) => page.locator(".note-zone", { hasText: text });
+  const writeNote = async (line, text, to) => {
+    await page.evaluate((line) => {
+      const editor = window.monaco.editor.getEditors().find((each) => decodeURIComponent(each.getModel()?.uri.toString() ?? "") === "inmemory://review/modified/a.ts");
+      editor.setPosition({ lineNumber: line, column: 1 });
+      editor.focus();
+    }, line);
+    await page.keyboard.press("Alt+KeyN");
+    await until(() => page.evaluate(() => document.activeElement?.closest(".note-zone") != null && document.activeElement.tagName === "TEXTAREA"));
+    const zone = await page.evaluateHandle(() => document.activeElement.closest(".note-zone"));
+    if (to !== undefined) {
+      await (await zone.$(".note-to select")).selectOption(to);
+      await (await zone.$("textarea")).focus();
+    }
+    await page.keyboard.type(text);
+    await page.keyboard.press("ControlOrMeta+Enter");
+    await sleep(300);
+  };
+  /** says something more on the thread with `text` in it */
+  const sayOn = async (text, said, to) => {
+    if (to !== undefined) await zoneOf(text).locator(".note-to select").selectOption(to);
+    await zoneOf(text).locator("textarea").fill(said);
+    await zoneOf(text).locator("textarea").press("ControlOrMeta+Enter");
+    await sleep(300);
+  };
+  const pending = (text) => zoneOf(text).locator(".note-pending").innerText().catch(() => "");
+  const whoHeard = (text) => [["ed", ed], ["bob", bob], ["unnamed", unnamed]].filter(([, agent]) => agent.heard().includes(text)).map(([name]) => name);
+
+  // 1. the picker: every named agent listening, and any agent
+  await page.evaluate(() => {
+    const editor = window.monaco.editor.getEditors().find((each) => decodeURIComponent(each.getModel()?.uri.toString() ?? "") === "inmemory://review/modified/a.ts");
+    editor.setPosition({ lineNumber: 8, column: 1 });
+    editor.focus();
+  });
+  await page.keyboard.press("Alt+KeyN");
+  const offered = await until(async () => {
+    const options = await page.locator(".note-zone .note-to option").allInnerTexts();
+    return options.length === 3 ? options : undefined;
+  }, 15_000);
+  check(S, "a note's picker offers each named agent listening, and any agent", JSON.stringify(offered) === '["any agent","bob","ed"]', JSON.stringify(await page.locator(".note-zone .note-to option").allInnerTexts()));
+  await page.keyboard.press("Escape");
+  await page.locator(".note-zone button", { hasText: "Cancel" }).click().catch(() => {});
+
+  // 2. sent to one agent: that one hears it, and the thread says so
+  await writeNote(2, "rename a2 please", "bob");
+  await until(() => (bob.heard().includes("rename a2") ? true : undefined), 10_000);
+  await sleep(1500);
+  check(S, "a note sent to one agent reaches that agent, and no other", JSON.stringify(whoHeard("rename a2")) === '["bob"]', JSON.stringify(whoHeard("rename a2")));
+  check(S, "...told it is for them, with how to answer as themselves", bob.heard().includes("new review note(s) for bob") && bob.heard().includes("reply.ts --notes") && bob.heard().includes("--as bob"), bob.heard().slice(0, 300));
+  check(S, "...and the thread says who it went to", /sent to bob/.test(await pending("rename a2")), await pending("rename a2"));
+
+  // 3. sent to no agent: exactly one of them has it
+  await writeNote(4, "tidy a4 up");
+  const first = await until(() => (whoHeard("tidy a4").length > 0 ? true : undefined), 10_000);
+  await sleep(1500);
+  check(S, "a note sent to no agent reaches exactly one of them - unnamed or not", first === true && whoHeard("tidy a4").length === 1, JSON.stringify(whoHeard("tidy a4")));
+  const claimer = whoHeard("tidy a4")[0];
+  // an unnamed agent's claim isn't named: one unnamed agent reads as it always did
+  const says = claimer === "unnamed" ? "sent — waiting for an agent to notice" : `sent to ${claimer}`;
+  const shown = await until(async () => ((await pending("tidy a4")).includes(says) ? true : undefined), 5_000);
+  check(S, "...and the thread says which has it", shown === true, `${claimer}: ${await pending("tidy a4")}`);
+
+  // 4. an agent's reply says which agent it is; the next word goes back to it
+  execFileSync(process.execPath, [`${SKILL}/reply.ts`, "--notes", notesFile, "--as", "bob", "--path", "a.ts", "--line", "2", "--text", "renamed it"]);
+  const signed = await until(async () => ((await zoneOf("renamed it").locator(".note-from-agent .note-who").textContent().catch(() => "")) === "bob" ? true : undefined), 8_000);
+  check(S, "an agent's reply says which agent wrote it", signed === true, await zoneOf("renamed it").locator(".note-who").allInnerTexts().then(JSON.stringify).catch(() => "no thread"));
+  await sayOn("renamed it", "thanks - and a3 too");
+  await until(() => (bob.heard().includes("a3 too") ? true : undefined), 10_000);
+  await sleep(1500);
+  check(S, "the reviewer's next word on a thread goes to the agent that has it", JSON.stringify(whoHeard("a3 too")) === '["bob"]', JSON.stringify(whoHeard("a3 too")));
+
+  // 5. an @name in the note sends it to that agent
+  await writeNote(6, "@ed have a look at a6");
+  await until(() => (ed.heard().includes("look at a6") ? true : undefined), 10_000);
+  await sleep(1500);
+  check(S, "an @name in a note sends it to that agent", JSON.stringify(whoHeard("look at a6")) === '["ed"]', JSON.stringify(whoHeard("look at a6")));
+
+  // 6. picked again, the thread goes to the agent picked
+  await sayOn("renamed it", "ed, take this one over", "ed");
+  await until(() => (ed.heard().includes("take this one over") ? true : undefined), 10_000);
+  await sleep(1500);
+  check(S, "a thread sent on to another agent reaches that one instead", JSON.stringify(whoHeard("take this one over")) === '["ed"]', JSON.stringify(whoHeard("take this one over")));
+  const kept = JSON.parse(readFileSync(notesFile, "utf8"))["a.ts"]?.find((note) => note.line === 2);
+  check(S, "...the thread now ed's", kept?.to === "ed" && /sent to ed/.test(await pending("take this one over")), `${kept?.to} / ${await pending("take this one over")}`);
+
+  // 7. an agent that stops listening is said to be busy, not gone
+  bob.child.kill("SIGTERM");
+  const busy = await until(async () => ((await zoneOf("tidy a4").locator(".note-to option").allInnerTexts()).includes("bob (busy)") ? true : undefined), 15_000);
+  check(S, "an agent that stops listening shows as busy in the picker", busy === true, JSON.stringify(await zoneOf("tidy a4").locator(".note-to option").allInnerTexts()));
+
+  for (const agent of [ed, bob, unnamed]) agent.child.kill();
+  check(S, "no page errors", errors.length === 0, errors.slice(0, 3).join(" | "));
+  await page.close();
+  server.stop();
+};
+
 /* ---- AT: an old tick, from before ids were of the change alone ------------
    an old tick's id is of both sides whole and kept nothing of them: once the
    diff moved on, nothing said what changed since. What it was of is found
@@ -5613,7 +5743,7 @@ const scenarioBD = async () => {
   server.stop();
 };
 
-const scenarios = { AT: scenarioAT, AS: scenarioAS, AR: scenarioAR, AQ: scenarioAQ, AP: scenarioAP, BD: scenarioBD, BC: scenarioBC, BB: scenarioBB, BA: scenarioBA, AO: scenarioAO, AN: scenarioAN, AM: scenarioAM, AL: scenarioAL, AK: scenarioAK, AJ: scenarioAJ, AI: scenarioAI, AH: scenarioAH, AG: scenarioAG, AF: scenarioAF, AE: scenarioAE, AD: scenarioAD, AC: scenarioAC, AB: scenarioAB, AA: scenarioAA, Z: scenarioZ, Y: scenarioY, X: scenarioX, W: scenarioW, V: scenarioV, U: scenarioU, T: scenarioT, S: scenarioS, R: scenarioR, Q: scenarioQ, P: scenarioP, O: scenarioO, N: scenarioN, M: scenarioM, L: scenarioL, K: scenarioK, J: scenarioJ, I: scenarioI, H: scenarioH, G: scenarioG, A: scenarioA, B: scenarioB, C: scenarioC, D: scenarioD, E: scenarioE, F: scenarioF };
+const scenarios = { AU: scenarioAU, AT: scenarioAT, AS: scenarioAS, AR: scenarioAR, AQ: scenarioAQ, AP: scenarioAP, BD: scenarioBD, BC: scenarioBC, BB: scenarioBB, BA: scenarioBA, AO: scenarioAO, AN: scenarioAN, AM: scenarioAM, AL: scenarioAL, AK: scenarioAK, AJ: scenarioAJ, AI: scenarioAI, AH: scenarioAH, AG: scenarioAG, AF: scenarioAF, AE: scenarioAE, AD: scenarioAD, AC: scenarioAC, AB: scenarioAB, AA: scenarioAA, Z: scenarioZ, Y: scenarioY, X: scenarioX, W: scenarioW, V: scenarioV, U: scenarioU, T: scenarioT, S: scenarioS, R: scenarioR, Q: scenarioQ, P: scenarioP, O: scenarioO, N: scenarioN, M: scenarioM, L: scenarioL, K: scenarioK, J: scenarioJ, I: scenarioI, H: scenarioH, G: scenarioG, A: scenarioA, B: scenarioB, C: scenarioC, D: scenarioD, E: scenarioE, F: scenarioF };
 try {
   browser = await chromium.launch();
   readerPage = browser.newPage.bind(browser);

@@ -41,7 +41,7 @@ import { parseArgs, promisify } from "node:util";
    comes off disk is described as what it may actually be rather than as what
    the page writes */
 
-type NoteMessage = { from?: string; text?: string; asking?: boolean };
+type NoteMessage = { from?: string; text?: string; asking?: boolean; /** the named agent that wrote it */ agent?: string };
 
 type Note = {
   line?: number;
@@ -52,6 +52,9 @@ type Note = {
   ackedThrough?: number;
   /** how many messages it had when the reviewer closed it - see src/notes.ts */
   closedThrough?: number;
+  /** the named agent the reviewer sent the thread to - else the one that
+      claimed it, which is kept beside the notes (agents.ts) */
+  to?: string;
 };
 
 type Notes = Record<string, Note[]>;
@@ -69,6 +72,7 @@ import { gitOut, type HeldNow, RepoReader, sha256, type ShellReview } from "./re
 import { type RepoSnapshot, RepoSnapshots } from "./repoSnapshots.ts";
 import { ActionOutputReader } from "./actionOutputs.ts";
 import { requireInstalled } from "./installed.ts";
+import { claimsDir, claimsOf, dropClaim, listenersOf, listeningDir, unnamedAgent, validAgentName } from "./agents.ts";
 import { commentOnPr, fetchPrComments, fetchPrCommentsLater, prForBranchLater, replyToThread, repoSlugLater } from "./github.ts";
 import { PrStreams, type PrHappening } from "./prEvents.ts";
 import { type ActionOutputs } from "./src/actionTypes.ts";
@@ -219,7 +223,7 @@ const asMarkdown = (notes: Notes): string => {
     // closed, nothing more is wanted on it - until something is said after
     const closed = note.closedThrough !== undefined && note.closedThrough >= messages.length;
     const head = `- L${note.line}${closed ? " (closed by the reviewer)" : ""}: ${first.text ?? ""}`;
-    const replies = rest.map((message) => `  - ${message.from ?? "?"}: ${message.text ?? ""}`);
+    const replies = rest.map((message) => `  - ${message.agent ?? message.from ?? "?"}: ${message.text ?? ""}`);
     return replies.length > 0 ? `${head}\n${replies.join("\n")}` : head;
   };
 
@@ -2219,10 +2223,42 @@ ReviewStore.ownSave = (store, keys, was, now) => {
 const publishNotes = (store: ReviewStore): void => {
   const notes = store.notesNow();
   // being written: taken in once it is whole
-  if (notes !== undefined) {
-    liveHub.setReview(store.id, "notes", notes);
+  if (notes === undefined) {
+    return;
   }
+  // a thread sent to no one is the agent's that claimed it, which the page
+  // says as if it had been sent to it - an unnamed agent's, as it always did
+  const claims = new Map([...claimsOf(dirname(store.notesFile))].filter(([, agent]) => agent !== unnamedAgent));
+  liveHub.setReview(
+    store.id,
+    "notes",
+    claims.size === 0 ? notes : (
+      Object.fromEntries(
+        Object.entries(notes).map(([path, forPath]) => [
+          path,
+          forPath.map((note) => {
+            const claimed = note.to === undefined ? claims.get(`${path}:${note.line}`) : undefined;
+            return claimed === undefined ? note : { ...note, to: claimed };
+          }),
+        ]),
+      )
+    ),
+  );
 };
+
+/** the named agents listening on the review (agents.ts), for each note's
+    picker - read as they start and stop, and every few seconds for one
+    whose process went without a word */
+const publishListening = (store: ReviewStore): void => {
+  liveHub.setReview(store.id, "listening", listenersOf(dirname(store.notesFile)));
+};
+setInterval(() => {
+  for (const store of reviewPage.stores()) {
+    if (followed.has(store.id)) {
+      publishListening(store);
+    }
+  }
+}, 5_000).unref();
 
 const publishGithub = (store: ReviewStore): void => {
   liveHub.setReview(store.id, "github", store.readGithub() ?? null);
@@ -2253,8 +2289,31 @@ const followStore = (store: ReviewStore): void => {
   publishNotes(store);
   publishGithub(store);
   publishActions(store);
+  publishListening(store);
   void settleTicks(store);
   const dir = dirname(store.ticksFile);
+  // the agents: who comes and goes, and which threads they claim
+  for (const agentsDir of [listeningDir(dir), claimsDir(dir)]) {
+    mkdirSync(agentsDir, { recursive: true });
+  }
+  chokidar
+    .watch([listeningDir(dir), claimsDir(dir)], {
+      ignoreInitial: true,
+      depth: 0,
+      ignored: (path: string) => path.endsWith(".part"),
+      awaitWriteFinish: { stabilityThreshold: 40, pollInterval: 20 },
+    })
+    .on("all", (_event: string, path: string) => {
+      if (path.startsWith(claimsDir(dir))) {
+        publishNotes(store);
+      } else {
+        publishListening(store);
+      }
+    })
+    .on("ready", () => {
+      publishNotes(store);
+      publishListening(store);
+    });
   const files = new Set([store.ticksFile, store.notesFile, store.githubFile]);
   chokidar
     .watch(dir, {
@@ -2401,10 +2460,23 @@ const liveAction = (action: string, store: ReviewStore | undefined, args: Record
     if (text.trim() === "" || (last?.from === "reviewer" && last.text === text)) {
       return Promise.resolve(done(200));
     }
+    // sent to a named agent, or to whichever agent claims it first (""):
+    // either way no claim of before stands. Not said, it goes where it went
+    const to = args.to === "" || validAgentName(args.to) ? args.to : undefined;
+    if (to !== undefined) {
+      dropClaim(dirname(store.notesFile), path, line);
+    }
+    const sentTo = (thread: Note): Note => {
+      if (to === undefined) {
+        return thread;
+      }
+      const { to: _was, ...rest } = thread;
+      return to === "" ? rest : { ...rest, to };
+    };
     notes[path] =
       note === undefined ?
-        [...forPath, { line, messages: [said] }].sort((left, right) => (left.line ?? 0) - (right.line ?? 0))
-      : forPath.map((each) => (each === note ? { ...each, messages: [...(each.messages ?? []), said] } : each));
+        [...forPath, sentTo({ line, messages: [said] })].sort((left, right) => (left.line ?? 0) - (right.line ?? 0))
+      : forPath.map((each) => (each === note ? sentTo({ ...each, messages: [...(each.messages ?? []), said] }) : each));
   } else {
     // closed - resolved, whoever spoke last - until something is said after
     if (note === undefined) {

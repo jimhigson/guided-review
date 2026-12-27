@@ -7,13 +7,19 @@
  * implies this, so don't bother acking a note you're about to answer outright.
  *
  *   node ackNote.ts --notes <review>/notes.json --path src/foo.ts --line 12
+ *
+ * A named agent (`awaitNotes.ts --as <name>`) acks as itself, `--as <name>`:
+ * the page says that agent is on it.
  */
 
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
+import { claimOf, claimThread, validAgentName } from "./agents.ts";
+
 type NoteMessage = { from?: string; text?: string };
-type Note = { line?: number; text?: string; messages?: NoteMessage[]; ackedThrough?: number };
+type Note = { line?: number; text?: string; messages?: NoteMessage[]; ackedThrough?: number; to?: string };
 type Notes = Record<string, Note[]>;
 
 const { values } = parseArgs({
@@ -21,12 +27,13 @@ const { values } = parseArgs({
     notes: { type: "string" },
     path: { type: "string" },
     line: { type: "string" },
+    as: { type: "string" },
   },
 });
 
-const { notes: notesFile, path, line: lineText } = values;
-if (notesFile === undefined || path === undefined || lineText === undefined) {
-  console.log("ackNote.ts --notes <review>/notes.json --path <file> --line <n>");
+const { notes: notesFile, path, line: lineText, as: name } = values;
+if (notesFile === undefined || path === undefined || lineText === undefined || name !== undefined && !validAgentName(name)) {
+  console.log("ackNote.ts --notes <review>/notes.json [--as <name>] --path <file> --line <n>");
   process.exit(1);
 }
 const line = Number(lineText);
@@ -47,4 +54,8 @@ if (note === undefined) {
 note.ackedThrough = note.messages?.length ?? (note.text === undefined ? 0 : 1);
 
 writeFileSync(notesFile, JSON.stringify(notes, null, 2), "utf8");
+// a thread no agent had is the one's who is on it
+if (name !== undefined && note.to === undefined && claimOf(dirname(resolve(notesFile)), path, line) === undefined) {
+  claimThread(dirname(resolve(notesFile)), path, line, name);
+}
 console.log(`acknowledged ${path}:${line}`);

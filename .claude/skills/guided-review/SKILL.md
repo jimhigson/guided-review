@@ -53,6 +53,7 @@ in the middle:
 | `awaitNotes.ts` | tells you each reviewer note as it's written - streaming, or `--once` per note, however your host can best be woken (see "Keeping the notes channel open") - so you act on it while they are still reading |
 | `ackNote.ts` | confirms you've seen a note, before you have an answer for it - turns "sent, waiting for an agent" into "the agent is on it" honestly |
 | `reply.ts` | answers a note in its own thread — what you did, or the one question you need answered |
+| `agents.ts` | several agents on one review (`--as <name>` on the three above): who is listening, and which agent each thread is for - see "Several agents on one review" |
 | `stackEdit.ts` | held edits, committing or amending them, and restacking the PRs above - git plumbing only, no checkout |
 | `editPlace.ts` | where an edit for a note landed (disk, or which PR's review edits), for `reply.ts --edited`'s links |
 | `restack.ts` | for an agent asked to resolve a conflict the page hit: `status`, `resolve` (sets it up in a scratch worktree), `resolved` (records the fix) |
@@ -1413,6 +1414,34 @@ Whatever the category:
   anything in the chat brings you back to it.
 - When the review is done, stop the watch (a streaming watch, or a background
   `--once` still waiting) and the server.
+
+#### Several agents on one review
+
+More than one agent can listen on a review. Each names itself with
+`--as <name>` (letters, digits, `.`, `_` and `-`) on `awaitNotes.ts`, and
+uses the same name on `ackNote.ts` and `reply.ts`:
+
+```bash
+node .claude/skills/guided-review/awaitNotes.ts --notes <store>/notes.json --as ed
+node .claude/skills/guided-review/reply.ts --notes <store>/notes.json --as ed --path <file> --line <n> --text '...'
+```
+
+- **The reviewer chooses who gets each note.** Each note's box has a picker
+  that lists every named agent: listening, **busy** (between two `--once`
+  waits, or stopped lately) or **away** (not seen for half an hour). An
+  `@name` in the note does the same as picking that agent.
+- **A note sent to no agent goes to whichever agent claims it first.** Each
+  claim is a file in `<store>/claims/`, linked into place whole, so exactly
+  one agent gets the note.
+- **A thread stays with whoever has it.** The reviewer's later messages in
+  it go to the same agent, until they pick another. A thread an agent
+  starts with `reply.ts --as` is that agent's.
+- **Each agent only hears its own threads.** It keeps what it has been told
+  in `awaited-<name>.json`. The thread says who it went to, and whether
+  they're listening, so a note sent to an agent that has gone says so.
+- **An agent without `--as` counts as one more agent.** It claims notes sent
+  to no one, first come first served, but it isn't offered in the picker or
+  named on the page. A review with one unnamed agent works as it always has.
 
 Both are Monaco-only, and **Monaco comes from `serve.ts` itself** — it serves
 its own `monaco-editor` install at `/vs` and refuses to start without it, so a

@@ -21,6 +21,16 @@
  * next one - which then returns straight away - rather than being taken as
  * already seen. --timeout gives up after that long with "no new notes", for a
  * terminal tool that kills long commands; the answer to that is to re-run.
+ *
+ * Several agents can listen on one review, each named with --as <name>:
+ *
+ *   node awaitNotes.ts --notes <review>/notes.json --as ed
+ *
+ * Each hears only its own threads: those the reviewer sent it, and those it
+ * was first to claim of the ones sent to no one - then whatever the reviewer
+ * says next on them (agents.ts). The page offers every named agent in each
+ * note's picker. Unnamed, it is one more agent, claiming threads sent to no
+ * one as the others do - but not offered in the picker, nor named on the page.
  */
 
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -28,12 +38,13 @@ import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
+import { claimOf, claimThread, sayListening, unnamedAgent, validAgentName } from "./agents.ts";
 import { readShell, reviewOfNotes } from "./editPlace.ts";
 import { parseHeldKey } from "./src/ReviewPayload.ts";
 import { requireInstalled } from "./installed.ts";
 
 type NoteMessage = { from?: string; text?: string; commit?: string };
-type Note = { line?: number; text?: string; messages?: NoteMessage[] };
+type Note = { line?: number; text?: string; messages?: NoteMessage[]; to?: string };
 type Notes = Record<string, Note[]>;
 
 const { values } = parseArgs({
@@ -41,18 +52,26 @@ const { values } = parseArgs({
     notes: { type: "string" },
     once: { type: "boolean", default: false },
     timeout: { type: "string" },
+    as: { type: "string" },
   },
 });
 
-if (values.notes === undefined) {
-  console.log("awaitNotes.ts --notes <review>/notes.json [--once [--timeout <seconds>]]");
+if (values.notes === undefined || (values.as !== undefined && !validAgentName(values.as))) {
+  console.log("awaitNotes.ts --notes <review>/notes.json [--as <name>] [--once [--timeout <seconds>]]");
+  if (values.as !== undefined) {
+    console.log("a name is letters, digits, '.', '_' and '-', up to 40 of them");
+  }
   process.exit(1);
 }
 
 const notesFile = values.notes;
 const once = values.once === true;
-/** what has already been reported, shared by every run on this review */
-const awaitedFile = join(dirname(notesFile), "awaited.json");
+/** this agent's name, when several listen on the review */
+const name = values.as;
+const storeDir = dirname(resolve(notesFile));
+/** what has already been reported, shared by every run of this agent on
+    this review - each named agent keeps its own */
+const awaitedFile = join(dirname(notesFile), name === undefined ? "awaited.json" : `awaited-${name}.json`);
 
 /** undefined when the file was caught mid-write - read as empty, it would
     make every note in it look new the next time it reads whole */
@@ -171,6 +190,16 @@ const recordAwaited = (reported: Map<string, string>): void => {
 // two runs is missed - the first ever run starts from what's there now
 let known = readAwaited() ?? flatten(read() ?? {});
 
+/** a thread this agent is to hear: sent to it, or claimed first by it of
+    those sent to no one */
+const isMine = (notes: Notes, where: string): boolean => {
+  const colon = where.lastIndexOf(":");
+  const path = where.slice(0, colon);
+  const line = Number(where.slice(colon + 1));
+  const me = name ?? unnamedAgent;
+  const to = notes[path]?.find((candidate) => candidate.line === line)?.to ?? claimOf(storeDir, path, line);
+  return (to ?? claimThread(storeDir, path, line, me)) === me;
+};
 const printFresh = (): void => {
   const notes = read();
   if (notes === undefined) {
@@ -178,13 +207,13 @@ const printFresh = (): void => {
     return;
   }
   const current = flatten(notes);
-  const fresh = [...current].filter(([key, text]) => text !== "" && known.get(key) !== text);
+  const fresh = [...current].filter(([key, text]) => text !== "" && known.get(key) !== text && isMine(notes, key));
   known = current;
   recordAwaited(current);
   if (fresh.length === 0) {
     return;
   }
-  console.log(`${fresh.length} new review note(s):`);
+  console.log(`${fresh.length} new review note(s)${name === undefined ? "" : ` for ${name}`}:`);
   const html = pageOf();
   for (const [where, text] of fresh.sort(([left], [right]) => (left < right ? -1 : 1))) {
     console.log(`- ${where}${readingAt(notes, where)} — ${text}`);
@@ -193,21 +222,31 @@ const printFresh = (): void => {
   // said with every batch, so whoever is handed these knows how to answer
   // without going back to the skill's docs
   const skill = dirname(fileURLToPath(import.meta.url));
+  const as = name === undefined ? "" : ` --as ${name}`;
   console.log(
     "edit with your usual tools, in the served checkout - an edit goes where the reviewer's own would from that row. " +
       "Checked out at a PR's commit (detached), everything you change - deletions and renames too - is folded within a " +
       "second or two into that PR's \"review edits\" commit after it, for the reviewer to commit or amend when they're " +
       "happy: don't commit, amend or check anything else out yourself, and leave the checkout where it is when done\n" +
       `answer each in its own thread - the text is markdown (\`code\`, **bold**, lists, links, fenced blocks):\n` +
-      `  node ${join(skill, "reply.ts")} --notes ${notesFile} --path <file> --line <n> --text '<markdown>'\n` +
+      `  node ${join(skill, "reply.ts")} --notes ${notesFile}${as} --path <file> --line <n> --text '<markdown>'\n` +
       "having edited files for it, name every one - the reply lists them as links to each in the review:\n" +
       `  ... --html ${html ?? "<review.html>"} --repo <checkout> --edited <file> [--edited <file> ...]`,
   );
   if (once) {
-    console.log("re-run awaitNotes.ts --once after handling these, or no further notes will reach you");
+    console.log(`re-run awaitNotes.ts --once${as} after handling these, or no further notes will reach you`);
     process.exit(0);
   }
 };
+// named, the page lists this agent: waiting while this runs, busy once it
+// stops - the next run picks up from awaited-<name>.json all the same
+if (name !== undefined) {
+  sayListening(storeDir, name, process.pid);
+  process.on("exit", () => sayListening(storeDir, name, null));
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
+    process.once(signal, () => process.exit(0));
+  }
+}
 
 // anything written since the last run is news straight away
 printFresh();
@@ -222,7 +261,7 @@ chokidar
 
 if (once && values.timeout !== undefined) {
   setTimeout(() => {
-    console.log("no new notes - re-run awaitNotes.ts --once to keep listening");
+    console.log(`no new notes - re-run awaitNotes.ts --once${name === undefined ? "" : ` --as ${name}`} to keep listening`);
     process.exit(0);
   }, Number(values.timeout) * 1_000);
 }
