@@ -102,6 +102,24 @@ const takeRow = (key: string, row: LiveRow): boolean => {
   return true;
 };
 
+/** every row of the review in view as the server has it, taken in where
+    the page's isn't that - the checkout back on the review's branch: the
+    rows it put back to the branch's own content while it was away read the
+    disk again, though the server, which may never have seen it go, says
+    nothing new of them */
+export const retakeRows = (): void => {
+  const rows = liveStore.get()?.reviews[reviewId]?.rows as Record<string, LiveRow> | undefined;
+  let changed = false;
+  for (const [key, row] of Object.entries(rows ?? {})) {
+    if (takeRow(key, row)) {
+      changed = true;
+    }
+  }
+  if (changed) {
+    bumpPayloadVersion();
+  }
+};
+
 /** the review's state taken in, where it changed - or, `again`, whatever it
     is (the review was just selected, from what the page carries) */
 export const followReview = (again = false): void => {

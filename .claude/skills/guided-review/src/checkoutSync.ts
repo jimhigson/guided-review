@@ -10,6 +10,7 @@
    the one being read, which stays in view, saying it left. Where HEAD is,
    the bars mark live */
 
+import { retakeRows } from "./followReview.ts";
 import { liveEditors } from "./liveEditors.ts";
 import { activeReview, activeReviewIsEditable, committedSides, server, shell, sides, stats } from "./payload.ts";
 import { type EditIndex, type ShellReview, stackSignature } from "./ReviewPayload.ts";
@@ -43,7 +44,8 @@ export const stackVersionStore = makeStore(0);
  * a switch, taken in where the reader is: which review saves to disk, and
  * what its rows read. A review that stops saving to disk reads its branch's
  * content again, as its build has it, and saves into the PR's held edits; one
- * that starts keeps what it shows until the server says what the disk
+ * that starts reads its rows as the server has them - the disk's, where the
+ * server never saw the checkout go - and then as the server says the disk
  * holds. Its stops and held edits are taken in again over the rows
  */
 const takeCheckoutIn = async (now: CheckoutNow): Promise<void> => {
@@ -77,6 +79,9 @@ const takeCheckoutIn = async (now: CheckoutNow): Promise<void> => {
     }
     resetStops();
     resetHolds();
+    if (editable) {
+      retakeRows();
+    }
   }
   bumpPayloadVersion();
 };

@@ -490,6 +490,19 @@ const scenarioA = async () => {
   // as the server has read it, however busy the machine
   const b2 = await until(async () => ((await model(page, "modified", "b.ts"))?.includes("added = true") ? true : undefined), 15_000);
   check(S, "uncommitted edit kept through the rebase", b2 === true, await model(page, "modified", "b.ts"));
+  // the checkout off the branch and straight back, quicker than the server
+  // follows the review: the editors read the disk again, as they did
+  let lostOnTrip;
+  for (const [trip, gap] of [0.3, 0.6, 0.15, 0.9, 0.4, 0.2, 0.7, 1.1].entries()) {
+    sh(`git stash -q -u -m trip && git checkout -q main && sleep ${gap} && git checkout -q feature && git stash pop -q`, repo);
+    await sleep(2_500);
+    const back = await until(async () => ((await model(page, "modified", "b.ts"))?.includes("added = true") ? true : undefined), 10_000);
+    if (back !== true) {
+      lostOnTrip = trip + 1;
+      break;
+    }
+  }
+  check(S, "a checkout off the branch and straight back leaves the editors showing the disk", lostOnTrip === undefined, `lost on trip ${lostOnTrip}: ${(await model(page, "modified", "b.ts"))?.slice(-60)}`);
 
   // notes: waiting, then answered - the speech bubble
   const id = shellOf(html)[0].reviewId;
