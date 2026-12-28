@@ -113,12 +113,16 @@ export const followLive = (follower: () => void): void => {
     discard, a restack, a switch - whose effect is taken in at once, the
     reader busy or not (repoSync.ts) */
 let movedAt = 0;
+/** moves sent and not answered yet: however long the server takes over one,
+    what it moved is the reader's own doing until a while after it answers */
+let movesOut = 0;
 const moves = new Set(["held/commit", "held/discard", "restack", "switch", "held/save"]);
-export const movedLately = (ms: number): boolean => Date.now() - movedAt < ms;
+export const movedLately = (ms: number): boolean => movesOut > 0 || Date.now() - movedAt < ms;
 
 export const act = (action: string, args: Record<string, unknown>, review: string = reviewId): Promise<ActResult> =>
   new Promise((resolve) => {
-    if (moves.has(action)) {
+    const move = moves.has(action);
+    if (move) {
       movedAt = Date.now();
     }
     if (socket?.readyState !== WebSocket.OPEN) {
@@ -127,7 +131,16 @@ export const act = (action: string, args: Record<string, unknown>, review: strin
     }
     const id = nextId;
     nextId += 1;
-    pending.set(id, resolve);
+    if (move) {
+      movesOut += 1;
+    }
+    pending.set(id, (done) => {
+      if (move) {
+        movesOut -= 1;
+        movedAt = Date.now();
+      }
+      resolve(done);
+    });
     socket.send(JSON.stringify({ type: "do", id, action, review, args } satisfies ClientMessage));
   });
 

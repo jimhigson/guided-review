@@ -110,6 +110,11 @@ const follow = (): void => {
     });
 };
 
+/** the page's passes over the server's state as far as they have been
+    asked for: once an action is answered, what it moved - sent before the
+    answer - is on the page by the time this settles */
+export const repoSettled = (): Promise<void> => running;
+
 /** follows the server's state from now on */
 export const startRepoSync = (): void => {
   liveStore.subscribe(follow);

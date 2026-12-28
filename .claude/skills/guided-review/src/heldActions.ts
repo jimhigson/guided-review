@@ -4,12 +4,14 @@
    server does it, over the page's socket, and what it moved comes back as
    the server's state changing, before the server says it is done: the
    commit bar, the review edits and the rows take it in where the reader is
-   (repoSync.ts), the stop being read carried on to what it became. One at a
-   time: while one runs, the others wait (busy) */
+   (repoSync.ts), the stop being read carried on to what it became - and the
+   button is busy until the page has. One at a time: while one runs, the
+   others wait (busy) */
 
 import { act } from "./live.ts";
 import { liveEditors } from "./liveEditors.ts";
 import { server } from "./payload.ts";
+import { repoSettled } from "./repoSync.ts";
 import { makeStore, toast } from "./stores.ts";
 
 /** which of these is under way - its buttons show it, and the rest wait */
@@ -27,6 +29,9 @@ const run = async (busyKey: string, action: string, args: Record<string, unknown
       return;
     }
     const done = await act(action, args);
+    // busy until the page shows what moved: the stop being read carried on,
+    // the edits bar and the commit bar as they are now
+    await repoSettled();
     const result =
       done.status === 0 ? { error: "the review server isn't answering" }
       : ((done.result ?? {}) as { error?: string; conflict?: string; files?: string[] });

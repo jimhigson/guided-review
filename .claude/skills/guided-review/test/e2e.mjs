@@ -1768,6 +1768,9 @@ const scenarioO = async () => {
   const scrolledBefore = await page.evaluate(() => Math.round(document.querySelector('.row[data-path="b.ts"]').getBoundingClientRect().top));
   await press(page.locator(".held-action", { hasText: "Amend into" }));
   const oneNow = git("rev-parse one");
+  // the edits leave the bar first, and the commit read is carried on as the
+  // rows of what it became come, a moment later - longer on a busy machine
+  await until(async () => ((await page.locator(".commit-bar .commit-step.is-current").innerText().catch(() => "")).includes(oneNow.slice(0, 7)) ? true : undefined), 15_000);
   const place = await page.evaluate(() => {
     const row = document.querySelector('.row[data-path="b.ts"]');
     return {
