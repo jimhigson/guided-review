@@ -4388,6 +4388,55 @@ const scenarioAL = async () => {
     await sleep(2500);
   });
 
+  // ---- a save sent while the last is still out: the reader's own two edits never clash
+  await part("a save sent while the last is still out: never a question", async () => {
+    const slow = async (route) => {
+      await sleep(2_000);
+      await route.continue().catch(() => undefined);
+    };
+    await page.route("**/save?*", slow);
+    await typeAt(page, "m.ts", 3, " one");
+    // the first save is out by now, and slow to answer
+    await sleep(1_100);
+    await page.keyboard.type(" two");
+    const landed = await until(() => (disk("m.ts").includes("m3 one two\n") ? true : undefined), 12_000);
+    await sleep(1_000);
+    const asked = (await toasts(page)).filter((text) => text.includes("Which should it be"));
+    await page.unroute("**/save?*", slow);
+    check(S, "an edit saved while the last save is still out lands after it", landed === true, disk("m.ts"));
+    check(S, "...and the reader isn't asked to choose between their own two edits", asked.length === 0, JSON.stringify(asked));
+    await page.locator(".toast button", { hasText: /Keep mine/ }).first().click({ timeout: 2_000 }).catch(() => undefined);
+    sh("git checkout -q -- m.ts", repo);
+    await sleep(2500);
+  });
+
+  // ---- a save whose answer was lost (the server restarting): it was the reader's own
+  await part("a save whose answer was lost: never a question", async () => {
+    // written, but the page never hears back - until it has typed on
+    const loseAnswers = async (route) => {
+      if (String(route.request().postData()).includes("two")) {
+        await route.continue().catch(() => undefined);
+        return;
+      }
+      await route.fetch().catch(() => undefined);
+      await route.abort().catch(() => undefined);
+    };
+    await page.route("**/save?*", loseAnswers);
+    await typeAt(page, "n.ts", 5, " one");
+    await until(() => (disk("n.ts").includes("n5 one\n") ? true : undefined), 6_000);
+    await sleep(1_000);
+    await page.keyboard.type(" two");
+    const landed = await until(() => (disk("n.ts").includes("n5 one two\n") ? true : undefined), 12_000);
+    await sleep(1_000);
+    const asked = (await toasts(page)).filter((text) => text.includes("Which should it be"));
+    await page.unroute("**/save?*", loseAnswers);
+    check(S, "an edit after a save whose answer was lost lands", landed === true, disk("n.ts"));
+    check(S, "...without asking to choose between it and that lost save", asked.length === 0, JSON.stringify(asked));
+    await page.locator(".toast button", { hasText: /Keep mine/ }).first().click({ timeout: 2_000 }).catch(() => undefined);
+    sh("git checkout -q -- m.ts n.ts", repo);
+    await sleep(2500);
+  });
+
   // ---- a page that never heard of edits kept since: its save merges with them
   await part("a page that never heard of edits kept since: its save merges", async () => {
     await page.locator(".commit-bar .commit-step", { hasText: first.slice(0, 7) }).click();

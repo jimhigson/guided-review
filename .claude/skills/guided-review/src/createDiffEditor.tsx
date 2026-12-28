@@ -328,7 +328,7 @@ const buildThreeWayHandle = (
 /** an edit whose editor went away before it was saved - its row unmounted
     under it. Sent as it goes, and kept here until it lands: an editor made
     again for the same row starts from it, unsaved, so nothing typed is lost */
-type LeftUnsaved = { text: string; sha: string; base: string };
+type LeftUnsaved = { text: string; sha: string; base: string; unanswered: string[] };
 const leftUnsaved = new Map<string, LeftUnsaved>();
 
 type SaveAnswer =
@@ -365,10 +365,24 @@ const sendSave = async (
 /** the left edit sent, and on until the server answers; what lands is what
     the row starts from next */
 const saveLeft = async (fileKey: string, target: SaveTarget, path: string, left: LeftUnsaved): Promise<void> => {
+  if (!left.unanswered.includes(left.text)) {
+    left.unanswered.push(left.text);
+  }
   const { response, result } = await sendSave(target, path, { content: left.text, sha: left.sha, base: left.base });
   if (leftUnsaved.get(fileKey) !== left) {
     // an editor for the row took it up again: its own saves carry on from here
     return;
+  }
+  if (result?.clash !== undefined && left.unanswered.includes(result.clash.current)) {
+    // what's there is this edit's own earlier save, whose answer was lost
+    left.sha = result.clash.sha;
+    left.base = result.clash.current;
+    left.unanswered = [];
+    void saveLeft(fileKey, target, path, left);
+    return;
+  }
+  if (response !== undefined) {
+    left.unanswered = left.unanswered.filter((text) => text !== left.text);
   }
   if (response?.ok === true && result !== undefined && "sha" in result) {
     leftUnsaved.delete(fileKey);
@@ -487,6 +501,15 @@ export const createDiffEditor = (
   let dirty = left !== undefined;
   let saveTimer: ReturnType<typeof setTimeout> | undefined;
   let disposed = false;
+  /** texts this editor sent that no answer came back for: maybe written, the
+      answer lost (the server restarting, say). Found there later, they are
+      the reader's own save, not a change made since - never a question */
+  let unanswered: string[] = left === undefined ? [] : [...left.unanswered, left.text];
+  /** the save out now. The next waits for its answer, and goes from the sha
+      and base it leaves: two out at once, the second would find the first
+      already there and take it for someone else's edit of the same lines */
+  let saving: Promise<boolean> | undefined;
+  let queued: Promise<boolean> | undefined;
 
   /** text the editor didn't type taken in as an edit, not setValue: the
       cursor and the undo stack stay, and the diff's view zones don't throw */
@@ -556,18 +579,47 @@ export const createDiffEditor = (
    * is ever dropped: a save that can't land now stays unsaved, and goes
    * again once the server answers
    */
-  const writeToDisk = async (): Promise<boolean> => {
+  const writeToDisk = (): Promise<boolean> => {
+    if (saving === undefined) {
+      saving = saveOnce().finally(() => {
+        saving = undefined;
+      });
+      return saving;
+    }
+    queued ??= saving.then((saved) => {
+      queued = undefined;
+      return saved && dirty && !disposed ? writeToDisk() : saved;
+    });
+    return queued;
+  };
+
+  const saveOnce = async (): Promise<boolean> => {
     if (target === undefined) {
       return false;
     }
     const held = target.kind === "held" ? target : undefined;
     setStatus({ kind: "", text: "saving…" });
     const content = modified.getValue();
+    if (!unanswered.includes(content)) {
+      unanswered.push(content);
+    }
     const { response, result } = await sendSave(target, path, { content, sha, base });
+    if (response !== undefined) {
+      unanswered = unanswered.filter((text) => text !== content);
+    }
     if (disposed) {
       return response?.ok === true;
     }
+    if (result?.clash !== undefined && unanswered.includes(result.clash.current)) {
+      // what's there is one of this editor's own saves, its answer lost:
+      // this edit is of that, and goes again from it
+      sha = result.clash.sha;
+      base = result.clash.current;
+      unanswered = [];
+      return saveOnce();
+    }
     if (response?.ok === true && result !== undefined && "sha" in result) {
+      unanswered = [];
       ({ sha } = result);
       base = result.merged ?? content;
       // typed on while the save was out: still unsaved, against the new base
@@ -1212,7 +1264,7 @@ export const createDiffEditor = (
       // doesn't start from what the page was built with
       if (target !== undefined && (dirty || modified.getValue() !== side.after)) {
         if (dirty) {
-          const edit = { text: modified.getValue(), sha, base };
+          const edit = { text: modified.getValue(), sha, base, unanswered };
           leftUnsaved.set(fileKey, edit);
           void saveLeft(fileKey, target, path, edit);
         } else if (sides[fileKey] === side && target.kind !== "held") {

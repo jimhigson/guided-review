@@ -952,7 +952,11 @@ Serving buys three things a file (or a published page) can't have:
   was editing and that text itself (`base`), and a file changed since is
   merged with (`git merge-file`), the editor taking the merged text in. Only
   where both changed the same lines does the reader pick (**Keep mine** /
-  **Use theirs**), never a silent clobber. Localhost only, token-gated, paths
+  **Use theirs**), never a silent clobber. An editor has one save out at a
+  time, the next going from what that one's answer leaves; and a save whose
+  answer was lost (a restart) is known as its own when it's found there
+  later, so the reader is never asked to pick between their own two edits.
+  Localhost only, token-gated, paths
   confined to the repo; a page open across a server restart takes the new
   token from its socket (`token` in the server's state, `src/tokenRefresh.ts`)
   and sends the write again. Revert restores the content the review was built from *in the
