@@ -923,7 +923,10 @@ others degrade safely to read-only-with-notes.
   keeps what each tick was of, both sides, under `<review>/ticked/`, which is
   how the page knows which hunks were read. Whether a tick is half is the
   server's call, never the page's: it judges every tick against the row as
-  it is now. Undoing the change clears the mark, and a change made while no
+  it is now, by the same test the page marks hunks with, so a half tick
+  always has something marked. The same text paired another way - a moved
+  file git no longer sees as moved, now new from nothing - is still read.
+  Undoing the change clears the mark, and a change made while no
   page was open is half from the page's first paint. A tick from before ids
   were of the change alone (`<hashOf before>:<sha256 after>`, both sides
   whole, nothing kept) whose diff has moved on is found again in git: the

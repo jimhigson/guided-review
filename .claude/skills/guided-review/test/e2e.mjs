@@ -5808,7 +5808,62 @@ const scenarioBD = async () => {
   server.stop();
 };
 
-const scenarios = { AU: scenarioAU, AT: scenarioAT, AS: scenarioAS, AR: scenarioAR, AQ: scenarioAQ, AP: scenarioAP, BD: scenarioBD, BC: scenarioBC, BB: scenarioBB, BA: scenarioBA, AO: scenarioAO, AN: scenarioAN, AM: scenarioAM, AL: scenarioAL, AK: scenarioAK, AJ: scenarioAJ, AI: scenarioAI, AH: scenarioAH, AG: scenarioAG, AF: scenarioAF, AE: scenarioAE, AD: scenarioAD, AC: scenarioAC, AB: scenarioAB, AA: scenarioAA, Z: scenarioZ, Y: scenarioY, X: scenarioX, W: scenarioW, V: scenarioV, U: scenarioU, T: scenarioT, S: scenarioS, R: scenarioR, Q: scenarioQ, P: scenarioP, O: scenarioO, N: scenarioN, M: scenarioM, L: scenarioL, K: scenarioK, J: scenarioJ, I: scenarioI, H: scenarioH, G: scenarioG, A: scenarioA, B: scenarioB, C: scenarioC, D: scenarioD, E: scenarioE, F: scenarioF };
+/* ── BE: a ticked file git pairs another way, its text the same ───────────
+   A file moved and changed is paired with its old name while git finds the
+   two alike enough. Edited further, then committed, it is a new file to git
+   (its old name gone) - the same text as was ticked, its diff made from
+   nothing now. Nothing in it is new since it was read, and the page marks
+   no line of it so: it stays read. An edit after that is changed since */
+const scenarioBE = async () => {
+  const S = "BE";
+  const repo = fresh("repo-be");
+  gitInit(repo);
+  const git = (cmd) => sh(`git ${cmd}`, repo).trim();
+  const old = Array.from({ length: 10 }, (_, at) => `export const a${at} = ${at};\n`).join("");
+  write(repo, { "old.ts": old });
+  sh("git add -A && git commit -qm base && git checkout -qb feature", repo);
+  // moved, and 6 of its 10 lines kept: a rename to git
+  sh("mkdir -p src && git mv old.ts src/moved.ts", repo);
+  const moved = (kept) => Array.from({ length: 10 }, (_, at) => (at < kept ? `export const a${at} = ${at};\n` : `export const b${at} = "${at}";\n`)).join("");
+  write(repo, { "src/moved.ts": moved(6) });
+  sh("git commit -qam move", repo);
+  check(S, "(git pairs the moved file with its old name)", /^R\d+\told\.ts\tsrc\/moved\.ts$/m.test(git("diff -M --name-status main feature")), git("diff -M --name-status main feature"));
+  const id = `be-${Date.now()}`;
+  const args = `--mode pr --base main --head feature --id ${id}`;
+  const { html } = build(repo, "be", { meta: { title: "BE" }, groups: [{ title: "All", items: [{ path: "src/moved.ts", status: "R" }] }] }, args);
+  const server = await serve(repo, html);
+  const { page, errors } = await open(server.port);
+  await page.waitForSelector(".row", { state: "attached" });
+
+  // edited on the disk until git would no longer pair it, and read so
+  await openDiff(page, "src/moved.ts");
+  write(repo, { "src/moved.ts": moved(2) });
+  const shown = await until(async () => ((await model(page, "modified", "src/moved.ts"))?.includes('b2 = "2"') ? true : undefined), 10_000);
+  check(S, "(the edit on disk is in the row)", shown === true);
+  await page.locator('.row[data-path="src/moved.ts"] input.tick').first().check();
+  const stamped = await until(() => {
+    const entries = existsSync(join(ROOT, id, "ticks.json")) ? JSON.parse(readFileSync(join(ROOT, id, "ticks.json"), "utf8")) : [];
+    return entries.length === 1 && String(entries[0].sha).startsWith("d1:") ? true : undefined;
+  });
+  check(S, "(the moved file read, its tick saying what it is of)", stamped === true);
+
+  // committed: git calls it a new file now, and the review is built again
+  sh("git commit -q --amend -am move", repo);
+  check(S, "(git no longer pairs it with its old name)", /^A\tsrc\/moved\.ts$/m.test(git("diff -M --name-status main feature")), git("diff -M --name-status main feature"));
+  build(repo, "be", { meta: { title: "BE" }, groups: [{ title: "All", items: [{ path: "src/moved.ts", status: "A" }, { path: "old.ts", status: "D" }] }] }, args);
+  await sleep(5_000);
+  check(S, "a ticked file git stops pairing with its old name, its text the same, stays read", (await tickBoxOf(page, "src/moved.ts")) === "ticked", await tickBoxOf(page, "src/moved.ts"));
+
+  // an edit made after it was read is changed since
+  write(repo, { "src/moved.ts": `${moved(2)}export const later = 1;\n` });
+  const halved = await until(async () => ((await tickBoxOf(page, "src/moved.ts")) === "half" ? true : undefined), 15_000);
+  check(S, "...and an edit made to it after it was read is changed since", halved === true, await tickBoxOf(page, "src/moved.ts"));
+  check(S, "no page errors", errors.length === 0, errors.slice(0, 3).join(" | "));
+  await page.close();
+  server.stop();
+};
+
+const scenarios = { BE: scenarioBE, AU: scenarioAU, AT: scenarioAT, AS: scenarioAS, AR: scenarioAR, AQ: scenarioAQ, AP: scenarioAP, BD: scenarioBD, BC: scenarioBC, BB: scenarioBB, BA: scenarioBA, AO: scenarioAO, AN: scenarioAN, AM: scenarioAM, AL: scenarioAL, AK: scenarioAK, AJ: scenarioAJ, AI: scenarioAI, AH: scenarioAH, AG: scenarioAG, AF: scenarioAF, AE: scenarioAE, AD: scenarioAD, AC: scenarioAC, AB: scenarioAB, AA: scenarioAA, Z: scenarioZ, Y: scenarioY, X: scenarioX, W: scenarioW, V: scenarioV, U: scenarioU, T: scenarioT, S: scenarioS, R: scenarioR, Q: scenarioQ, P: scenarioP, O: scenarioO, N: scenarioN, M: scenarioM, L: scenarioL, K: scenarioK, J: scenarioJ, I: scenarioI, H: scenarioH, G: scenarioG, A: scenarioA, B: scenarioB, C: scenarioC, D: scenarioD, E: scenarioE, F: scenarioF };
 try {
   browser = await chromium.launch();
   readerPage = browser.newPage.bind(browser);

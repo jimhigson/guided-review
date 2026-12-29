@@ -21,7 +21,7 @@ import { nameOfCommit, pushStateOf, isBehindHere } from "./reviewAssembly.ts";
 import { parseNameStatus, type ScopeFile, scopeFiles, untrackedFiles } from "./scopeFiles.ts";
 import { becameOn, carryHold, countsBetween, fileAt, holdsOn, onBranch, renamesBetween, staleAbove, subjectOf } from "./stackEdit.ts";
 import { isImagePath } from "./src/imagePaths.ts";
-import { changeIdOf, hashOf } from "./src/sinceTicked.ts";
+import { changeIdOf, hashOf, sinceTicked } from "./src/sinceTicked.ts";
 import { type EditIndex, type PushState, type ReviewStop, stagedRef, tickKey, workingRef } from "./src/ReviewPayload.ts";
 
 /** a git command's trimmed output, or undefined when it fails */
@@ -820,11 +820,45 @@ export class RepoReader {
       if (now.id === sha) {
         // read as it is: what it is of is kept, for when it changes
         RepoReader.keepTicked(store.ticksFile, sha, now);
-      } else if (sha.startsWith("d1:") || sha !== RepoReader.legacyIdOf(now)) {
+      } else if (sha.startsWith("d1:") ? !this.#nothingSince(store.ticksFile, sha, now) : sha !== RepoReader.legacyIdOf(now)) {
         half[key] = sha;
       }
     }
     return half;
+  }
+
+  /** whether a tick's diff and the row's now differ in nothing, by key `ticked id\0id now` */
+  #readStill = new Map<string, boolean>();
+
+  /**
+   * whether a row whose diff isn't the one ticked has nothing on it the page
+   * would mark as changed since (createDiffEditor.tsx draws it with
+   * sinceTicked): a new file none of whose lines are new to it, a diff
+   * every hunk of which was read. The same text paired another way - a move
+   * git no longer sees as one, its old side gone - is still what was read.
+   * A tick whose diff wasn't kept can't be compared: changed since
+   */
+  #nothingSince(ticksFile: string, id: string, now: { id: string; before: string; after: string }): boolean {
+    const cacheKey = `${ticksFile}\u0000${id}\u0000${now.id}`;
+    const known = this.#readStill.get(cacheKey);
+    if (known !== undefined) {
+      return known;
+    }
+    let was: { before?: unknown; after?: unknown } | undefined;
+    try {
+      was = JSON.parse(readFileSync(RepoReader.tickedFile(ticksFile, id), "utf8")) as { before?: unknown; after?: unknown };
+    } catch {
+      was = undefined;
+    }
+    let still = false;
+    if (typeof was?.before === "string" && typeof was.after === "string") {
+      const lines = (text: string): string[] => text.split(/\r\n|\r|\n/);
+      const marked = sinceTicked({ before: lines(was.before), after: lines(was.after) }, { before: lines(now.before), after: lines(now.after) });
+      // a new file is one hunk: its lines are what is compared, as on the page
+      still = now.before === "" ? marked.newLines.length === 0 : marked.hunks.every((hunk) => !hunk.since);
+    }
+    this.#readStill.set(cacheKey, still);
+    return still;
   }
 
   /**
