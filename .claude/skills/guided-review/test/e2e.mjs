@@ -2497,7 +2497,7 @@ const scenarioU = async () => {
 
   // the PR without a reading order: read here, not sent to the forge
   check(S, "...its pill opens it in the page, not on the forge", (await step("#3").locator("a.stack-pr").count()) === 0 && (await step("#3").locator("button.stack-pr").count()) === 1);
-  check(S, "...and says it is in path order", (await step("#3").locator(".stack-pr-pill .stack-unordered").count()) === 1);
+  check(S, "...and says no notes have been generated for it", (await step("#3").locator(".stack-pr-pill .stack-unordered").innerText().catch(() => "")) === "!generated notes", await step("#3").locator(".stack-pr-pill .stack-unordered").innerText().catch(() => "missing"));
   await step("#3").locator("button.stack-pr").click();
   const switched = await until(async () => (await page.locator(".stack-pr.is-current .stack-number").textContent())?.trim() === "#3");
   // the pill can show the switch a moment before the rows do

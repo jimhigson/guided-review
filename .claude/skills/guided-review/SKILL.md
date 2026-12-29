@@ -305,7 +305,7 @@ stack, in either of two shapes:
   every layer switchable from the bar. A layer with no groups json - one
   nobody has written a reading order for yet, or one that just joined the
   stack - is in the page anyway: its files in path order, one chapter per
-  directory, no notes, and its pill says **path order** (*awaiting review*
+  directory, no notes, and its pill says **!generated notes** (*awaiting review*
   when an instructions file exists). It gets its own reading order as soon
   as someone writes its groups json and rebuilds. The page opens (with no
   `?review=` in its url) on the trunk-most PR that has a reading order, so
@@ -1794,11 +1794,11 @@ diffs stay in `ui-monospace`.
   and restarting the image sweep; a switch away from unsaved editor changes
   asks first. A sibling nobody has written a reading order for is carried
   in path order (`unordered` in its shell entry) and its pill says
-  **path order**, or *awaiting review* when an instructions file was left for
+  **!generated notes**, or *awaiting review* when an instructions file was left for
   its agent. Only a sibling whose commits can't be had here at all is greyed
   with a forge ↗ link.
   What is true of a PR's branch is said **inside its pill**, so it can't be
-  read as the next PR's: **path order**, **unpushed**, **not rebased**,
+  read as the next PR's: **!generated notes**, **unpushed**, **not rebased**,
   **review edits**. A PR whose branch here has commits its remote doesn't
   carries **unpushed**, or **never pushed** when no remote has it at all.
   "Its remote" is the remote's branch of the same name (`<branch>@{push}`,

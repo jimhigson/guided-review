@@ -302,11 +302,11 @@ export const StackBar = ({ state }: StackBarProps) => {
       {review.unordered === true && (
         <span
           class="stack-unordered"
-          title={`no reading order has been written for ${review.label} yet${
+          title={`no reading order or notes have been generated for ${review.label} yet${
             review.awaitingContribution === true ? " - one has been asked of its agent" : ""
           }, so its files are in path order, one chapter per directory`}
         >
-          {review.awaitingContribution === true ? "awaiting review" : "path order"}
+          {review.awaitingContribution === true ? "awaiting review" : "!generated notes"}
         </span>
       )}
       {review.head !== undefined && unpushed.has(review.head) && (
