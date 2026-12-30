@@ -81,8 +81,6 @@ export type ReaderShell = {
   html: string;
   reviews: ShellReview[];
   edits?: EditIndex;
-  /** whether the page follows its branches - stops only exist where it does */
-  follows: boolean;
 };
 
 export type CheckoutNow = {
@@ -173,7 +171,7 @@ export const scopeNews = (facts: PayloadFacts, scope: ScopeFile[]): string[] => 
 
 export class RepoReader {
   repo: string;
-  #shell: ReaderShell = { html: "", reviews: [], follows: false };
+  #shell: ReaderShell = { html: "", reviews: [] };
   /** where git keeps what says it is part-way through something - asked
       once, then only looked for on disk */
   #operationPaths: string[] | undefined;
@@ -451,11 +449,12 @@ export class RepoReader {
    * the stops of the review's commit bar now: each commit of the branch
    * since its base, then - when the checkout is this review - what is staged
    * and what is only in the working tree, each listed only while it has
-   * something in it. Only for a review that follows its branch; a review
+   * something in it. For any review with a base it follows - a PR alone or
+   * a layer of a stack, rebuilt as its branch moves or not; a review
    * authored commit by commit has its own bar
    */
   stops(store: StoreLike, onDisk: boolean): ReviewStop[] | undefined {
-    if (store.baseRef === undefined || store.perCommit || !this.#shell.follows) {
+    if (store.baseRef === undefined || store.perCommit) {
       return undefined;
     }
     const stops: ReviewStop[] = [];

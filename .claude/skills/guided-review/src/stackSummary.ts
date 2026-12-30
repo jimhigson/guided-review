@@ -25,10 +25,6 @@ export type Summary = Record<
   }
 >;
 
-/** each PR's head as the server last built it, by review key - a PR out of
-    view may have been built again since the page loaded it */
-export const builtHeadsStore = makeStore<Record<string, string>>({});
-
 let taken: { summary: Summary; active: string } | undefined;
 
 /** the stack's PRs as the server's state has them, taken in */
@@ -39,11 +35,7 @@ export const followPrs = (summary: Summary | null | undefined): void => {
   taken = { summary, active: activeReview.key };
   const progress: Record<string, StackProgress> = {};
   const comments: Record<string, CommentThread[]> = {};
-  const heads: Record<string, string> = {};
   for (const [key, review] of Object.entries(summary)) {
-    if (typeof review.headSha === "string") {
-      heads[key] = review.headSha;
-    }
     if (review.progress !== null) {
       progress[key] = review.progress;
     }
@@ -53,9 +45,6 @@ export const followPrs = (summary: Summary | null | undefined): void => {
   }
   stackProgressStore.set(progress);
   siblingCommentsStore.set(comments);
-  if (JSON.stringify(heads) !== JSON.stringify(builtHeadsStore.get())) {
-    builtHeadsStore.set(heads);
-  }
 };
 
 /** a page opened without a server counts every PR's pill from the payloads

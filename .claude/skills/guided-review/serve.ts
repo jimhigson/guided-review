@@ -630,7 +630,6 @@ class ReviewPage {
         return built === undefined ? review : { ...review, builtBaseSha: built.baseSha, builtHeadSha: built.headSha };
       }),
       ...(this.#edits === undefined ? {} : { edits: this.#edits }),
-      follows: this.#recipe !== undefined && this.#recipe.follow !== false,
     };
     this.reader.setShell(readerShell);
     this.snapshots.setShell(

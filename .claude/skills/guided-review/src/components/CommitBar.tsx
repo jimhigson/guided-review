@@ -35,9 +35,10 @@ export const CommitBar = ({ ticked }: { ticked: ReadonlySet<string> }) => {
   const pushes = useStore(pushesStore);
   useEffect(() => keepCurrentInView(bar.current), []);
 
-  // a served review that follows its branch always has one: even a single
-  // commit is worth telling apart from what is staged and what isn't
-  if (commits.length < 2 && stops.length === 0 && !commits.some((commit) => isHeldKey(commit.sha))) {
+  // there whenever there is anything to read on its own: even a single
+  // commit is worth telling apart from what is staged and what isn't, and
+  // is where HEAD is shown
+  if (commits.length === 0) {
     return null;
   }
   // a commit's files: as the server lists its stop, or its rows here

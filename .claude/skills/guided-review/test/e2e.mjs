@@ -1501,7 +1501,10 @@ const scenarioN = async () => {
     await where.locator(".stack-pr-more").click();
     await switchItem(where).click();
   };
-  check(S, "the checked-out PR says so", (await step("api").locator(".stack-checked-out").count()) === 1);
+  const headInBar = (on) => on.locator(".commit-bar .head-pointer").count();
+  const headed = await until(async () => ((await headInBar(page)) === 1 ? true : undefined), 10_000);
+  check(S, "the checked-out PR being read has HEAD in its commit bar", headed === true, `${await headInBar(page)} in ${JSON.stringify(await page.locator(".commit-bar").innerText().catch(() => "no commit bar"))}`);
+  check(S, "...and the stack bar doesn't say it", (await page.locator(".stack-bar .head-pointer").count()) === 0);
   const menus = [await page.locator(".stack-step .stack-pr-more").count(), await page.locator(".stack-pr-pill > .stack-pr-more + .stack-pr-menu:last-child").count(), await page.locator(".stack-pr-pill").count()];
   check(S, "every PR has a menu, at the right of its pill", (await page.locator(".stack-step .stack-pr-more").count()) === 3 && (await page.locator(".stack-pr-pill > .stack-pr-more + .stack-pr-menu:last-child").count()) === (await page.locator(".stack-pr-pill").count()), JSON.stringify(menus));
   check(S, "the menu is closed until asked for", !(await step("ui").locator(".stack-pr-menu").isVisible()));
@@ -1527,17 +1530,17 @@ const scenarioN = async () => {
   await switchVia(step("ui"));
   const switched = await until(() => branch() === "ui");
   check(S, "switch to checks the PR's branch out", switched !== undefined, branch());
-  const markedUi = await until(async () => ((await step("ui").locator(".stack-checked-out").count()) === 1 && (await step("api").locator(".stack-checked-out").count()) === 0 ? true : undefined), 10_000);
-  check(S, "...and the page says it is checked out now", markedUi === true);
-  check(S, "...a spinner in its pill while the working copy moved, where HEAD is now", JSON.stringify(await page.evaluate(() => window.__movingTo)) === '["ui"]' && (await page.locator(".working-copy-moving").count()) === 0, JSON.stringify(await page.evaluate(() => window.__movingTo)));
-  check(S, "...and no toast says so: HEAD in its pill does", !(await toasts(page)).some((text) => /checked out/.test(text)), JSON.stringify(await toasts(page)));
+  const leftApi = await until(async () => ((await headInBar(page)) === 0 ? true : undefined), 10_000);
+  check(S, "...and HEAD leaves the commit bar of the PR it was on", leftApi === true, String(await headInBar(page)));
+  check(S, "...a spinner in its pill while the working copy moved, gone once there", JSON.stringify(await page.evaluate(() => window.__movingTo)) === '["ui"]' && (await page.locator(".working-copy-moving").count()) === 0, JSON.stringify(await page.evaluate(() => window.__movingTo)));
+  check(S, "...and no toast says so", !(await toasts(page)).some((text) => /checked out/.test(text)), JSON.stringify(await toasts(page)));
 
   // gh stack refusing - a change in the way - says why, and moves nothing
   writeFileSync(join(repo, "src/api/routes.ts"), "// in the way\n");
   await switchVia(step("auth"));
   const failed = await until(async () => ((await step("auth").locator(".working-copy-failed").count()) === 1 ? true : undefined), 15_000);
   const why = await step("auth").locator(".working-copy-failed").getAttribute("title").catch(() => null);
-  check(S, "a switch git refuses leaves a red ! where HEAD would be", failed === true && (await step("auth").locator(".working-copy-failed").innerText()).trim() === "!" && (await page.locator(".working-copy-moving").count()) === 0);
+  check(S, "a switch git refuses leaves a red ! in its pill", failed === true && (await step("auth").locator(".working-copy-failed").innerText()).trim() === "!" && (await page.locator(".working-copy-moving").count()) === 0);
   check(S, "...which says why on hover", /^couldn't move the working copy to auth: .*would be overwritten/.test(why ?? ""), why);
   check(S, "...and no toast", !(await toasts(page)).some((text) => /couldn't switch/.test(text)), JSON.stringify(await toasts(page)));
   check(S, "...and leaves the checkout where it was", branch() === "ui", branch());
@@ -1574,13 +1577,16 @@ const scenarioN = async () => {
 
   // a switch made outside the page - in a terminal - is taken in where the
   // reader is: the page isn't loaded again
-  await stacked.page.waitForSelector(".stack-checked-out");
+  const onAuth = await until(async () => ((await headInBar(stacked.page)) === 1 ? true : undefined), 10_000);
+  check(S, "(the PR read, checked out, has HEAD in its commit bar)", onAuth === true, String(await headInBar(stacked.page)));
   await stacked.page.evaluate(() => (window.__beforeSwitch = true));
   sh("git checkout -q api", repo);
-  const marked = await until(async () => ((await stackStep("api").locator(".stack-checked-out").count()) === 1 ? true : undefined), 10_000);
-  check(S, "a switch made in a terminal marks that PR checked out", marked === true);
+  const unmarked = await until(async () => ((await headInBar(stacked.page)) === 0 ? true : undefined), 10_000);
+  check(S, "a switch made in a terminal takes HEAD out of the commit bar of the PR it left", unmarked === true, String(await headInBar(stacked.page)));
   check(S, "...in place, without loading the page again", await stacked.page.evaluate(() => window.__beforeSwitch === true));
-  check(S, "the checked-out PR wears a HEAD pointer", (await stackStep("api").locator(".head-pointer").innerText().catch(() => "")) === "HEAD");
+  await stackStep("api").locator("button.stack-pr").click();
+  const onApi = await until(async () => ((await stacked.page.locator(".commit-bar .head-pointer").innerText().catch(() => "")) === "HEAD" ? true : undefined), 10_000);
+  check(S, "the PR checked out has HEAD in its commit bar", onApi === true, await stacked.page.locator(".commit-bar").innerText().catch(() => "no commit bar"));
 
   // a PR joining the stack under the open page joins its bar
   sh("git checkout -q ui", repo);
@@ -3981,10 +3987,11 @@ const scenarioAG = async () => {
   server.stop();
 };
 
-/* ---- AH: HEAD is in the pill of what it is, after what it moved past -----
-   the HEAD chip says where the checkout is against what the page shows: in
-   a PR's pill, or a commit's, when it is exactly that; when the branch has
-   moved on past the version the page has, just after it */
+/* ---- AH: HEAD is in the pill of the commit it is, after what it moved past
+   the HEAD chip says where the checkout is against what the page shows, in
+   the commit bar: in a commit's pill when it is exactly that; when the
+   branch has moved on past the commits the page has, just after the last of
+   them. The stack bar has none */
 const scenarioAH = async () => {
   const S = "AH";
   const repo = join(ROOT, "repo-ah");
@@ -4015,22 +4022,23 @@ const scenarioAH = async () => {
     lastCommit: (await page.locator(".commit-bar .commit-pill").last().locator(".commit-sha").innerText().catch(() => "")).trim(),
   });
 
-  const at = await until(async () => ((await where()).prIn === 1 ? where() : undefined));
-  check(S, "checked out at the PR as the page has it, HEAD is in the PR's pill", at?.prIn === 1 && at.prAfter === 0, JSON.stringify(at));
-  check(S, "...and in the pill of the commit it is at", JSON.stringify(at?.commitIn) === JSON.stringify([commitsOf.at(-1)?.slice(0, 7)]) && at?.commitAfter === 0, JSON.stringify(at));
+  const inStackBar = (now) => now.prIn + now.prAfter;
+  const at = await until(async () => ((await where()).commitIn.length === 1 ? where() : undefined));
+  check(S, "checked out at the PR as the page has it, HEAD is in the pill of the commit it is at", JSON.stringify(at?.commitIn) === JSON.stringify([commitsOf.at(-1)?.slice(0, 7)]) && at?.commitAfter === 0, JSON.stringify(at));
+  check(S, "...and not in the stack bar", at !== undefined && inStackBar(at) === 0, JSON.stringify(at));
 
   // a commit made in a terminal: the page doesn't show it, and HEAD is past
   // the PR it has, and past its last commit
   write(repo, { "src/api/version.ts": "export const version = 2;\n" });
   sh("git add -A && git commit -qm 'api: a version'", repo);
-  const ahead = await until(async () => ((await where()).prAfter === 1 ? where() : undefined), 10_000);
-  check(S, "the branch moved on past the page's version, HEAD is just after the PR's pill", ahead?.prAfter === 1 && ahead.prIn === 0, JSON.stringify(ahead ?? (await where())));
-  check(S, "...and just after the last commit the page shows, in none of them", ahead?.commitAfter === 1 && ahead.commitIn.length === 0 && ahead.lastCommit === commitsOf.at(-1)?.slice(0, 7), JSON.stringify(ahead ?? (await where())));
+  const ahead = await until(async () => ((await where()).commitAfter === 1 ? where() : undefined), 10_000);
+  check(S, "the branch moved on past the page's version, HEAD is just after the last commit the page shows, in none of them", ahead?.commitAfter === 1 && ahead.commitIn.length === 0 && ahead.lastCommit === commitsOf.at(-1)?.slice(0, 7), JSON.stringify(ahead ?? (await where())));
+  check(S, "...and still not in the stack bar", ahead !== undefined && inStackBar(ahead) === 0, JSON.stringify(ahead ?? (await where())));
 
   // and back to the version the page has
   sh("git reset -q --hard HEAD~1", repo);
-  const back = await until(async () => ((await where()).prIn === 1 ? where() : undefined), 10_000);
-  check(S, "back at the page's version, HEAD is in the pills again", back?.prIn === 1 && back.prAfter === 0 && back.commitAfter === 0 && back.commitIn.length === 1, JSON.stringify(back ?? (await where())));
+  const back = await until(async () => ((await where()).commitIn.length === 1 ? where() : undefined), 10_000);
+  check(S, "back at the page's version, HEAD is in its commit's pill again", back?.commitAfter === 0 && back.commitIn.length === 1 && inStackBar(back) === 0, JSON.stringify(back ?? (await where())));
 
   // another PR checked out: none of this one's
   sh("git checkout -q auth", repo);
@@ -5884,7 +5892,85 @@ const scenarioBE = async () => {
   server.stop();
 };
 
-const scenarios = { BE: scenarioBE, AU: scenarioAU, AT: scenarioAT, AS: scenarioAS, AR: scenarioAR, AQ: scenarioAQ, AP: scenarioAP, BD: scenarioBD, BC: scenarioBC, BB: scenarioBB, BA: scenarioBA, AO: scenarioAO, AN: scenarioAN, AM: scenarioAM, AL: scenarioAL, AK: scenarioAK, AJ: scenarioAJ, AI: scenarioAI, AH: scenarioAH, AG: scenarioAG, AF: scenarioAF, AE: scenarioAE, AD: scenarioAD, AC: scenarioAC, AB: scenarioAB, AA: scenarioAA, Z: scenarioZ, Y: scenarioY, X: scenarioX, W: scenarioW, V: scenarioV, U: scenarioU, T: scenarioT, S: scenarioS, R: scenarioR, Q: scenarioQ, P: scenarioP, O: scenarioO, N: scenarioN, M: scenarioM, L: scenarioL, K: scenarioK, J: scenarioJ, I: scenarioI, H: scenarioH, G: scenarioG, A: scenarioA, B: scenarioB, C: scenarioC, D: scenarioD, E: scenarioE, F: scenarioF };
+/* ── BF: a stack PR's commit bar - its commit, and what's on top of it ────
+   Every PR of a served stack has a commit bar whenever there is anything in
+   it, one commit or more: "all" first, where it starts; its commits; then,
+   for the PR checked out, what is staged and what is only on the disk - each
+   read on its own, so what was edited since the last commit can be read
+   alone. HEAD is pointed at there, in the pill of the commit it is at, and
+   not in the stack bar */
+const scenarioBF = async () => {
+  const S = "BF";
+  const repo = fresh("repo-bf");
+  gitInit(repo);
+  const commit = (files, message) => {
+    write(repo, files);
+    sh(`git add -A && git commit -qm '${message}'`, repo);
+    return sh("git rev-parse --short HEAD", repo).trim();
+  };
+  commit({ "README.md": "bf\n" }, "trunk");
+  sh("git checkout -qb one", repo);
+  const oneSha = commit({ "a.ts": "export const a = 1;\n" }, "one: add a");
+  sh("git checkout -qb two", repo);
+  const twoSha = commit({ "b.ts": "export const b = 1;\n", "c.ts": "export const c = 1;\n" }, "two: add b, c");
+
+  const dir = fresh("stack-bf");
+  const entry = (key, base) => ({ key, label: key, title: key, url: "", base, head: key });
+  writeFileSync(join(dir, "stack.json"), JSON.stringify({ current: "two", entries: [entry("one", "main"), entry("two", "one")] }));
+  const item = (path) => ({ path, status: "A", note: `${path} here` });
+  writeFileSync(join(dir, "one.groups.json"), JSON.stringify({ meta: { title: "one" }, groups: [{ title: "One", items: [item("a.ts")] }] }));
+  writeFileSync(join(dir, "two.groups.json"), JSON.stringify({ meta: { title: "two" }, groups: [{ title: "Both", items: [item("b.ts"), item("c.ts")] }] }));
+  const html = join(ROOT, "bf.html");
+  sh(`node ${SKILL}/buildStack.ts --dir ${dir} --out ${html} --repo .`, repo);
+  const server = await serve(repo, html);
+  const { page, errors } = await open(server.port);
+  await page.goto(`http://127.0.0.1:${server.port}/?review=two`);
+  await page.waitForSelector(".row", { state: "attached" });
+
+  const steps = async () => (await page.locator(".commit-bar .commit-step").allInnerTexts().catch(() => [])).map((text) => text.replace(/\s+/g, " ").trim());
+  const current = async () => (await page.locator(".commit-bar .commit-step.is-current").innerText().catch(() => "")).trim();
+  const step = (label) => page.locator(".commit-bar .commit-step", { hasText: label }).first();
+  const shown = async () => (await rowsOf(page)).sort().join(" ");
+
+  const one = await until(async () => ((await steps()).length === 2 ? true : undefined), 10_000);
+  check(S, "a stack PR of one commit has a commit bar: all, and its commit", one === true && (await steps())[0] === "all" && (await steps())[1].includes(twoSha), JSON.stringify(await steps()));
+  check(S, "...reading all of it to start with", (await current()) === "all", await current());
+  check(S, "HEAD is in the pill of the commit checked out", (await step(twoSha).locator(".head-pointer").count()) === 1, JSON.stringify(await steps()));
+  check(S, "...and not in the stack bar", (await page.locator(".stack-bar .head-pointer").count()) === 0, String(await page.locator(".stack-bar .head-pointer").count()));
+
+  // an edit on the disk: on top of the commit, read alone
+  write(repo, { "c.ts": "export const c = 2;\n" });
+  const working = await until(async () => ((await steps()).at(-1) === "working" ? true : undefined), 10_000);
+  check(S, "an edit on the disk puts what's been edited since the commit after it", working === true && (await steps()).length === 3, JSON.stringify(await steps()));
+  await step("working").click();
+  const alone = await until(async () => ((await shown()) === "c.ts" ? true : undefined), 10_000);
+  check(S, "...which reads only what's been edited since the commit", alone === true && (await current()) === "working", `${await shown()} / ${await current()}`);
+  await step(twoSha).click();
+  const theCommit = await until(async () => ((await shown()) === "b.ts c.ts" ? true : undefined), 10_000);
+  check(S, "...and the commit can be read on its own too", theCommit === true && (await current()).includes(twoSha), `${await shown()} / ${await current()}`);
+
+  // staged: a stop of its own, between the commit and the disk
+  write(repo, { "b.ts": "export const b = 2;\n" });
+  sh("git add b.ts", repo);
+  const staged = await until(async () => (JSON.stringify((await steps()).slice(2)) === '["staged","working"]' ? true : undefined), 10_000);
+  check(S, "what's staged has a stop of its own, before what's only on the disk", staged === true, JSON.stringify(await steps()));
+  await step("staged").click();
+  const stagedAlone = await until(async () => ((await shown()) === "b.ts" ? true : undefined), 10_000);
+  check(S, "...read on its own", stagedAlone === true, await shown());
+
+  // the PR below, not checked out: its one commit, and no HEAD anywhere
+  await page.goto(`http://127.0.0.1:${server.port}/?review=one`);
+  await page.waitForSelector(".row", { state: "attached" });
+  const below = await until(async () => ((await steps()).length === 2 ? true : undefined), 10_000);
+  check(S, "a PR not checked out has a commit bar too, its commit after all", below === true && (await steps())[1].includes(oneSha), JSON.stringify(await steps()));
+  check(S, "...with nothing staged or on the disk in it, and no HEAD", (await page.locator(".head-pointer").count()) === 0 && !(await steps()).some((label) => /staged|working/.test(label)), JSON.stringify(await steps()));
+  check(S, "...and reads all of it to start with", (await current()) === "all", await current());
+  check(S, "no page errors", errors.length === 0, errors.slice(0, 3).join(" | "));
+  await page.close();
+  server.stop();
+};
+
+const scenarios = { BF: scenarioBF, BE: scenarioBE, AU: scenarioAU, AT: scenarioAT, AS: scenarioAS, AR: scenarioAR, AQ: scenarioAQ, AP: scenarioAP, BD: scenarioBD, BC: scenarioBC, BB: scenarioBB, BA: scenarioBA, AO: scenarioAO, AN: scenarioAN, AM: scenarioAM, AL: scenarioAL, AK: scenarioAK, AJ: scenarioAJ, AI: scenarioAI, AH: scenarioAH, AG: scenarioAG, AF: scenarioAF, AE: scenarioAE, AD: scenarioAD, AC: scenarioAC, AB: scenarioAB, AA: scenarioAA, Z: scenarioZ, Y: scenarioY, X: scenarioX, W: scenarioW, V: scenarioV, U: scenarioU, T: scenarioT, S: scenarioS, R: scenarioR, Q: scenarioQ, P: scenarioP, O: scenarioO, N: scenarioN, M: scenarioM, L: scenarioL, K: scenarioK, J: scenarioJ, I: scenarioI, H: scenarioH, G: scenarioG, A: scenarioA, B: scenarioB, C: scenarioC, D: scenarioD, E: scenarioE, F: scenarioF };
 try {
   browser = await chromium.launch();
   readerPage = browser.newPage.bind(browser);

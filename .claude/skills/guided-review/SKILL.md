@@ -382,12 +382,11 @@ committed or amended into the PR from the commit bar when the reader is
 happy. Staged changes, and the every-PR review read whole, stay
 read-only. Notes, replies and ticks work in every review — each has its own
 `notes.json`/`ticks.json` under its own id, so `awaitNotes.ts`/`reply.ts`
-point at whichever review's store the note belongs to. Beside each PR of a
-served stack the bar says which is **checked out**, and each PR's pill ends
+point at whichever review's store the note belongs to. Each PR's pill ends
 in a **…** menu (a popover, for actions on the PR itself rather than on
 reading it) whose **Switch working copy to here** runs `gh stack checkout <branch>` in the served checkout.
-While it runs, a spinner sits in that PR's pill where HEAD will be; once
-there, HEAD replaces it. If it couldn't move - git refusing, uncommitted
+While it runs, a spinner sits in that PR's pill; once there, it goes, and
+HEAD is in that PR's commit bar. If it couldn't move - git refusing, uncommitted
 changes in the way say - a red **!** is left there instead, which says why
 on hover, until the next move or the checkout gets there some other way. No
 toast says either. The menu's **View on GitHub** opens the PR there - or, for a layer with no
@@ -888,9 +887,11 @@ others degrade safely to read-only-with-notes.
   The server prints that too. Every listed file reads with the status it has
   now, so a modification since deleted shows D. Rows are keyed by path, not
   position, so rows leaving and rejoining never move open diffs or folds.
-- **The commit bar follows the branch too.** A served review that follows
-  its branch always has a commit bar, even with one commit: "all" (the
-  review as written), each commit of the branch since its base, then
+- **The commit bar follows the branch too.** Every served review of a
+  branch against a base - a PR alone, with its stack, or a stack's every
+  layer, rebuilt as it moves or not - has a commit bar whenever there is
+  anything in it, even one commit: "all" (the review as written, where it
+  starts), each commit of the branch since its base, then
   **staged** (`HEAD` → index) and **working** (index → disk), each shown
   only while it has something in it. They are the review's `stops` in the
   server's state, set whenever git or the files change, so a `git add`, an
@@ -2035,15 +2036,13 @@ diffs stay in `ui-monospace`.
   Space again unticks it. It doesn't while you're typing into a Monaco
   editor, a note, or any field. Over a focused button it ticks instead of
   pressing the button. The row's tick box says so in its tooltip.
-- **HEAD is pointed at.** A HEAD chip sits *in* the pill of what the
-  checkout is exactly: the PR whose branch is checked out at the version
-  the page has of it (the server's build, for a PR out of view - `headSha`
-  in `prs`), and the commit HEAD is at. When the branch has moved on
-  past that - commits the page doesn't show yet, on a page that doesn't
-  follow its branch, or until it has - the chip sits just *after* the PR's pill, and
-  after the last of its commits in the commit bar. Both follow the
-  server's `checkout` (`checkoutStore`), so a new commit moves it at once,
-  and a switch of branch too.
+- **HEAD is pointed at, in the commit bar.** A HEAD chip sits *in* the pill
+  of the commit HEAD is at - or of the review edits it is on. When the
+  branch has moved on past every commit the bar shows - commits the page
+  doesn't show yet - it sits just *after* the last of them. The stack bar
+  has none: reading a PR that isn't checked out, nothing says HEAD. It
+  follows the server's `checkout` (`checkoutStore`), so a new commit moves
+  it at once, and a switch of branch too.
 - **Hovering a PR or a commit says how big it is.** The stack bar's PRs
   (and "all") give their place, commits, files and lines added and removed;
   the commit bar's commits give their place in the PR, files and lines; a

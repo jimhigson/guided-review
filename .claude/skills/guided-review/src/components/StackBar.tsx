@@ -18,7 +18,7 @@ import { type ShellReview } from "../ReviewPayload.ts";
 import { switchReview } from "../reviewSwitch.ts";
 import { switchingStore } from "../loading.ts";
 import { setSiblingTicked, stackProgressStore } from "../stackProgress.ts";
-import { builtHeadsStore, useStackSummary } from "../stackSummary.ts";
+import { useStackSummary } from "../stackSummary.ts";
 import { keepCurrentInView } from "./barScroll.ts";
 import { makeStore, useStore } from "../stores.ts";
 import { changedSinceRead } from "../ticks.ts";
@@ -73,40 +73,6 @@ const WorkingCopyMove = ({ review }: { review: ShellReview }) => {
       </span>;
 };
 
-type Checkout = { branch: string | null; head: string | null };
-
-/** where HEAD is against a PR of a served stack: "in" its pill when the
-    checkout is the PR exactly as the page has it built, "after" it when its
-    branch is checked out but has moved on - commits the page doesn't show
-    yet, until it is built again. `built`: each PR's head as the server last
-    built it - the PR in view is the build the page holds; any other, the
-    one the server has, which switching to it shows */
-const headAt = (review: ShellReview, checkout: Checkout, built: Record<string, string>): "in" | "after" | undefined => {
-  if (server === undefined || review.head === undefined) {
-    return undefined;
-  }
-  const version = review.key === activeReview.key ? review.headSha : (built[review.key] ?? review.headSha);
-  const onIt = checkout.branch === review.head;
-  if (version !== undefined && checkout.head === version && (onIt || checkout.branch === null)) {
-    return "in";
-  }
-  return onIt ? "after" : undefined;
-};
-
-/** HEAD, as git names it: in a PR's pill, or just after it */
-const HeadPointer = ({ review, at, checkout }: { review: ShellReview; at: "in" | "after"; checkout: Checkout }) => (
-  <span
-    class={`head-pointer stack-checked-out ${at === "in" ? "is-in-pill" : "is-after"}`}
-    title={
-      at === "in" ?
-        `HEAD - ${checkout.branch ?? checkout.head?.slice(0, 9) ?? "it"} is checked out here, at this version of it`
-      : `HEAD - ${review.head ?? "its branch"} is checked out at ${checkout.head?.slice(0, 9) ?? "?"}, moved on from the version this page has`
-    }
-  >
-    HEAD
-  </span>
-);
-
 /** the "…" at the right of a PR's pill: what can be done to the PR itself,
     as against reading it - switching the working copy to it (served), and
     seeing it on GitHub */
@@ -160,13 +126,8 @@ export const StackBar = ({ state }: StackBarProps) => {
   const isUpdating = (key: string | undefined): boolean => key !== undefined && updating.split("\n").includes(key);
   // the PR being switched to, while it loads: its pill says so
   const switching = useStore(switchingStore);
-  // HEAD: in the pill of the PR checked out, or after it once it moved on
-  const checkout = useStore(checkoutStore);
-  const builtHeads = useStore(builtHeadsStore);
   // a commit, amend or rebase under way: the restack button shows it, or waits
   const busy = useStore(heldBusyStore);
-  const headIn = (review: ShellReview) =>
-    headAt(review, checkout, builtHeads) === "in" && <HeadPointer review={review} at="in" checkout={checkout} />;
   const bar = useRef<HTMLElement>(null);
   // a PR with comments says so on its pill, and whose turn they are
   const ownComments = useReviewComments();
@@ -258,7 +219,6 @@ export const StackBar = ({ state }: StackBarProps) => {
       ...(resolved > 0 ? [`${resolved} ${resolved === 1 ? "conversation" : "conversations"} resolved`] : []),
       ...(review.head !== undefined && unpushed.has(review.head) ? [pushTip(review.head, pushes[review.head], review.url !== "")] : []),
       ...(review.head !== undefined && stale.includes(review.head) ? [`not rebased: ${review.head} isn't on ${below ?? "the PR below"} as it is now`] : []),
-      ...(headAt(review, checkout, builtHeads) === "in" ? [`HEAD - ${review.head ?? "it"} is checked out here`] : []),
     ].join("\n");
   };
 
@@ -368,7 +328,6 @@ export const StackBar = ({ state }: StackBarProps) => {
                 {prName(review) !== review.label && <span class="stack-title stack-branch">{prName(review)}</span>}
                 <CommentBubbles threads={commentsOf(review)} where="this PR" />
                 {labelsOf(review, index)}
-                {headIn(review)}
                 <WorkingCopyMove review={review} />
               </span>
               <PrMenu review={review} />
@@ -394,7 +353,6 @@ export const StackBar = ({ state }: StackBarProps) => {
                     {!shrunk && prName(review) !== review.label && <span class="stack-title stack-branch">{prName(review)}</span>}
                     {!shrunk && <CommentBubbles threads={commentsOf(review)} where="this PR" />}
                     {!shrunk && labelsOf(review, index)}
-                    {!shrunk && headIn(review)}
                     <WorkingCopyMove review={review} />
                   </button>
                   {!shrunk && <PrMenu review={review} />}
@@ -412,7 +370,6 @@ export const StackBar = ({ state }: StackBarProps) => {
                     <span class="stack-awaiting">awaiting review</span>
                   )}
                   {labelsOf(review, index)}
-                  {headIn(review)}
                   <WorkingCopyMove review={review} />
                   {review.url !== "" && <span class="stack-forge">↗</span>}
                 </>
@@ -443,7 +400,6 @@ export const StackBar = ({ state }: StackBarProps) => {
               );
             })()
           }
-          {headAt(review, checkout, builtHeads) === "after" && <HeadPointer review={review} at="after" checkout={checkout} />}
         </span>
       ))}
       {stale.length > 0 && server !== undefined && (
