@@ -1789,7 +1789,7 @@ diffs stay in `ui-monospace`.
   pending or skipped (skipped takes in neutral), with `checksTotal` where
   the head commit has more than the 100 read.
 - **A stack bar above the header row**, only when the shell knows a 2+-entry
-  stack: every PR of the chain in order, each named by its number and its
+  stack, headed **stack (N PRs)**: every PR of the chain in order, each named by its number and its
   **branch** (`src/prName.ts`) - not its title, which is usually one of its
   commits' messages, and for a layer nobody has pushed is its newest
   commit's subject; the forge's PR title is on hover. A PR read in path

@@ -5983,6 +5983,7 @@ const scenarioBF = async () => {
   check(S, "...reading all of it to start with", (await current()) === "all", await current());
   check(S, "HEAD is in the pill of the commit checked out", (await step(twoSha).locator(".head-pointer").count()) === 1, JSON.stringify(await steps()));
   check(S, "...and not in the stack bar", (await page.locator(".stack-bar .head-pointer").count()) === 0, String(await page.locator(".stack-bar .head-pointer").count()));
+  check(S, "the stack bar says how many PRs the stack has", (await page.locator(".stack-bar .stack-label").innerText()) === "stack (2 PRs)", await page.locator(".stack-bar .stack-label").innerText());
   await step(twoSha).click();
   await until(async () => ((await current()).includes(twoSha) ? true : undefined), 10_000);
   const fills = await page.evaluate(() => {

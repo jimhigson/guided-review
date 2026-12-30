@@ -299,7 +299,7 @@ export const StackBar = ({ state }: StackBarProps) => {
   return (
     <nav class="stack-bar bar-scrolls" aria-label="PR stack" ref={bar}>
       <span class="bar-pinned">
-      <span class="stack-label">stack</span>
+      <span class="stack-label">stack ({layers.length} PR{layers.length === 1 ? "" : "s"})</span>
       {everyLayer !== undefined && (
         // not a step of the chain - a way of reading the whole chain at once,
         // so it sits apart from the arrows rather than in them. A plain
