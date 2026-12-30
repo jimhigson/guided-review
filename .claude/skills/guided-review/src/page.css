@@ -66,6 +66,12 @@
   --pr-ink: #ffffff; /* text on a solid --pr fill */
   --pr-bg: rgb(101 45 144 / 0.12);
   --pr-edge: rgb(101 45 144 / 0.45);
+  /* a commit of a PR - the commit bar, and the commit headings - blue, so
+     the bar of commits reads apart from the bar of PRs above it */
+  --commit: #2f54c8;
+  --commit-ink: #ffffff; /* text on a solid --commit fill */
+  --commit-bg: rgb(47 84 200 / 0.12);
+  --commit-edge: rgb(47 84 200 / 0.45);
 
   --add-edge: var(--new);
   --rm-edge: var(--del);
@@ -107,6 +113,10 @@
     --pr-ink: #14101a;
     --pr-bg: rgb(177 128 215 / 0.18);
     --pr-edge: rgb(177 128 215 / 0.5);
+    --commit: #6e9cff;
+    --commit-ink: #0d1220;
+    --commit-bg: rgb(110 156 255 / 0.18);
+    --commit-edge: rgb(110 156 255 / 0.5);
 
     --add-edge: var(--new);
     --rm-edge: var(--del);
@@ -142,6 +152,10 @@
   --pr-ink: #14101a;
   --pr-bg: rgb(177 128 215 / 0.18);
   --pr-edge: rgb(177 128 215 / 0.5);
+  --commit: #6e9cff;
+  --commit-ink: #0d1220;
+  --commit-bg: rgb(110 156 255 / 0.18);
+  --commit-edge: rgb(110 156 255 / 0.5);
 
   --add-edge: var(--new);
   --rm-edge: var(--del);
@@ -2138,6 +2152,7 @@ a.stack-pr:focus-visible, button.stack-pr:focus-visible {
    a chain of PRs. Same colour as the stack bar: both say which part of the
    change you are reading */
 .commit-bar {
+  scrollbar-color: var(--commit-edge) transparent;
   display: flex;
   align-items: center;
   gap: 0.35rem;
@@ -2148,7 +2163,7 @@ a.stack-pr:focus-visible, button.stack-pr:focus-visible {
 /* held edits: saved from the page into a PR, not committed. They wear the
    modified colour, as uncommitted work does everywhere else on the page */
 .commit-sha.is-held { font-family: var(--body); color: var(--mod); }
-.commit-step.is-current .commit-sha.is-held { color: var(--pr-ink); }
+.commit-step.is-current .commit-sha.is-held { color: var(--commit-ink); }
 
 .held-bar {
   display: flex;
@@ -2218,7 +2233,7 @@ button.stack-restack {
 .commit-label {
   font-family: var(--display);
   font-size: 16px;
-  color: var(--pr);
+  color: var(--commit);
   flex: none;
 }
 
@@ -2237,7 +2252,7 @@ button.stack-restack {
   cursor: pointer;
 }
 
-.commit-step:hover { border-color: var(--pr); }
+.commit-step:hover { border-color: var(--commit); }
 
 /* a commit and its "…", one pill: the pill draws the box */
 .commit-pill {
@@ -2249,8 +2264,8 @@ button.stack-restack {
 }
 
 .commit-pill > .commit-step { border: 0; background: none; }
-.commit-pill:hover { border-color: var(--pr); }
-.commit-pill:has(.commit-step.is-current) { background: var(--pr); border-color: var(--pr); }
+.commit-pill:hover { border-color: var(--commit); }
+.commit-pill:has(.commit-step.is-current) { background: var(--commit); border-color: var(--commit); }
 
 .commit-more {
   flex: none;
@@ -2266,14 +2281,14 @@ button.stack-restack {
 }
 
 .commit-more:hover,
-.commit-more[aria-expanded="true"] { color: var(--pr); background: var(--accent-soft); }
-.commit-pill:has(.commit-step.is-current) .commit-more { color: var(--pr-ink); border-left-color: var(--pr-edge); }
-.commit-step:focus-visible { outline: 2px solid var(--pr); outline-offset: 2px; }
+.commit-more[aria-expanded="true"] { color: var(--commit); background: var(--accent-soft); }
+.commit-pill:has(.commit-step.is-current) .commit-more { color: var(--commit-ink); border-left-color: var(--commit-edge); }
+.commit-step:focus-visible { outline: 2px solid var(--commit); outline-offset: 2px; }
 
 .commit-step.is-current {
-  color: var(--pr-ink);
-  background: var(--pr);
-  border-color: var(--pr);
+  color: var(--commit-ink);
+  background: var(--commit);
+  border-color: var(--commit);
   cursor: default;
 }
 
@@ -2286,9 +2301,12 @@ button.stack-restack {
   color: var(--mod);
 }
 
-.commit-step.is-current .commit-sha.is-uncommitted { color: var(--pr-ink); }
+.commit-step.is-current .commit-sha.is-uncommitted { color: var(--commit-ink); }
 .commit-subject { overflow: hidden; text-overflow: ellipsis; }
-.commit-step.is-current .commit-sha { color: var(--pr-ink); }
+.commit-step.is-current .commit-sha { color: var(--commit-ink); }
+/* HEAD and the read pie on a selected commit's fill: drawn in its ink */
+.commit-step.is-current .head-pointer { color: var(--commit); background: var(--commit-ink); }
+.commit-step.is-current .read-pie { box-shadow: 0 0 0 1px var(--commit-ink); }
 
 /* reading every commit (or every PR) at once: a heading wherever the reading
    order moves from one to the next */
@@ -2309,13 +2327,14 @@ h2.band {
   font-size: 1.15rem;
   font-weight: 600;
   border-bottom-style: dashed;
+  border-bottom-color: var(--commit-edge);
 }
 
 h2.band .commit-sha {
   font-size: 0.95rem;
-  color: var(--pr);
-  background: var(--pr-bg);
-  border: 1px solid var(--pr-edge);
+  color: var(--commit);
+  background: var(--commit-bg);
+  border: 1px solid var(--commit-edge);
   border-radius: 3px;
   padding: 0 0.3em;
 }

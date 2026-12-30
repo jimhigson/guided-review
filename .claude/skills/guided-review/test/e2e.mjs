@@ -5937,6 +5937,15 @@ const scenarioBF = async () => {
   check(S, "...reading all of it to start with", (await current()) === "all", await current());
   check(S, "HEAD is in the pill of the commit checked out", (await step(twoSha).locator(".head-pointer").count()) === 1, JSON.stringify(await steps()));
   check(S, "...and not in the stack bar", (await page.locator(".stack-bar .head-pointer").count()) === 0, String(await page.locator(".stack-bar .head-pointer").count()));
+  await step(twoSha).click();
+  await until(async () => ((await current()).includes(twoSha) ? true : undefined), 10_000);
+  const fills = await page.evaluate(() => {
+    const rgb = (selector) => getComputedStyle(document.querySelector(selector)).backgroundColor.match(/\d+/g).slice(0, 3).map(Number);
+    return { commit: rgb(".commit-bar .commit-pill:has(.commit-step.is-current)"), pr: rgb(".stack-pr-pill.is-current") };
+  });
+  check(S, "the commit bar is blue, apart from the stack bar's purple", fills.commit[2] > fills.commit[0] + 60 && JSON.stringify(fills.commit) !== JSON.stringify(fills.pr), JSON.stringify(fills));
+  await step("all").click();
+  await until(async () => ((await current()) === "all" ? true : undefined), 10_000);
 
   // an edit on the disk: on top of the commit, read alone
   write(repo, { "c.ts": "export const c = 2;\n" });

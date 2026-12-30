@@ -1734,6 +1734,7 @@ microsoft/vscode:
 | `--new` / `--del` | `editorGutter.addedBackground` / `deletedBackground` | New/Deleted chip text, diff stats |
 | `--mod` | `notificationsWarningIcon.foreground` | Modified chip text |
 | `--pr` / `--pr-bg` / `--pr-edge` / `--pr-ink` | `charts.purple` | **which PR of a stack**: the stack bar, the "all" switch, the chips on a row, the labels on gathered notes. Used for nothing else, so a PR reference is recognisable wherever it appears - keep it that way |
+| `--commit` / `--commit-bg` / `--commit-edge` / `--commit-ink` | a blue of its own (not `--accent`) | **which commit of a PR**: the commit bar and the commit headings reading every commit, so the bar of commits reads apart from the bar of PRs above it |
 | `--new-bg` / `--mod-bg` / `--del-bg` | `diffEditor.insertedTextBackground` / gauge/warning tint / `removedTextBackground` | chip and callout fills, all translucent - VS Code's own colours lean on alpha throughout, so this palette does too |
 
 `page.css`'s own `:root` block carries the full, current set of tokens as
