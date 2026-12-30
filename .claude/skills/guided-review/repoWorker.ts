@@ -338,7 +338,7 @@ const readByLeaves = (out: Record<string, StoreSnapshot>, wanted: ReadonlySet<st
     tickedOf.set(store.id, keys);
   }
   const halfOf = (store: StoreLike): Record<string, string> => out[store.id]?.half ?? {};
-  const roll = (store: StoreLike, rowLeaves: Map<string, RowLeaves>, ticked: Set<string>, half: Record<string, string>): void => {
+  const roll = (store: StoreLike, rowLeaves: Map<string, RowLeaves>, ticked: Set<string>, half: Record<string, string>, ticksFileOf: (leaf: string) => string = () => store.ticksFile): void => {
     const at = out[store.id];
     if (at === undefined) {
       return;
@@ -350,7 +350,7 @@ const readByLeaves = (out: Record<string, StoreSnapshot>, wanted: ReadonlySet<st
       wanted.has(store.id) ?
         Object.fromEntries(
           first.halfRows.flatMap((row) => {
-            const id = reader.sinceOfRow(store, row, rowLeaves.get(row)?.leaves ?? [], ticked, half, contextOf(store));
+            const id = reader.sinceOfRow(store, row, rowLeaves.get(row)?.leaves ?? [], ticked, half, contextOf(store), (leaf, tick) => RepoReader.keptSides(ticksFileOf(leaf), tick));
             return id === undefined ? [] : [[row, id] as const];
           }),
         )
@@ -393,7 +393,8 @@ const readByLeaves = (out: Record<string, StoreSnapshot>, wanted: ReadonlySet<st
     }
     at.owners = owners;
     at.leaves = Object.keys(owners);
-    roll(store, rowsOfLayers(layers.map((layer) => leavesFor(layer).commitRows)), ticked, half);
+    const ticksFileOf = new Map(layers.map((layer) => [layer.id, layer.ticksFile]));
+    roll(store, rowsOfLayers(layers.map((layer) => leavesFor(layer).commitRows)), ticked, half, (leaf) => ticksFileOf.get(owners[leaf] ?? "") ?? store.ticksFile);
   }
 };
 

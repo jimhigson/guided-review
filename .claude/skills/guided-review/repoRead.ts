@@ -1120,6 +1120,13 @@ export class RepoReader {
       before side, and its file as the leaves read from the start leave it */
   #since = new Map<string, string>();
 
+  /**
+   * what of a half row has been read: its file as the leaves read from the
+   * start leave it - and then, a leaf read and changed since, as that was
+   * read (`sidesOf` its tick). A row whose first leaf is read and changed
+   * since - a file read, then rebased - is as it was read, both sides, so
+   * its diff marks just what changed since
+   */
   sinceOfRow(
     store: StoreLike,
     row: string,
@@ -1127,15 +1134,29 @@ export class RepoReader {
     ticked: ReadonlySet<string>,
     half: Readonly<Record<string, string>>,
     at: RowContext,
+    sidesOf: (key: string, id: string) => { before: string; after: string } | undefined = (_key, id) => RepoReader.keptSides(store.ticksFile, id),
   ): string | undefined {
     const now = this.rowNow(store, row, at);
     if (now === undefined) {
       return undefined;
     }
+    let before = now.before;
     let after = now.before;
     const read: string[] = [];
     for (const key of leaves) {
-      if (!ticked.has(key) || half[key] !== undefined) {
+      if (!ticked.has(key)) {
+        break;
+      }
+      const halfId = half[key];
+      if (halfId !== undefined) {
+        const was = sidesOf(key, halfId);
+        if (was !== undefined) {
+          if (read.length === 0) {
+            before = was.before;
+          }
+          after = was.after;
+          read.push(`${key}~${halfId}`);
+        }
         break;
       }
       const leaf = this.rowNow(store, key, at);
@@ -1150,8 +1171,8 @@ export class RepoReader {
     if (kept !== undefined) {
       return kept;
     }
-    const id = changeIdOf(now.before, after);
-    RepoReader.keepTicked(store.ticksFile, id, { before: now.before, after });
+    const id = changeIdOf(before, after);
+    RepoReader.keepTicked(store.ticksFile, id, { before, after });
     if (this.#since.size > 5_000) {
       this.#since.clear();
     }

@@ -6036,6 +6036,59 @@ const scenarioBF = async () => {
   server.stop();
 };
 
+/* ── BI: a file read, then its commit remade ──────────────────────────────
+   A PR's file read whole is read as its commit's change. The commit amended
+   since, its change grown, the file is half read - and its diff, reading all
+   of the PR as in the commit, says what was read and what changed since,
+   not that all of it is new */
+const scenarioBI = async () => {
+  const S = "BI";
+  const repo = fresh("repo-bi");
+  gitInit(repo);
+  const lines = (edits) => Array.from({ length: 30 }, (_, at) => `export const a${at} = ${edits[at] ?? at};\n`).join("");
+  write(repo, { "a.ts": lines({}) });
+  sh("git add -A && git commit -qm base && git checkout -qb feature", repo);
+  write(repo, { "a.ts": lines({ 2: 100 }) });
+  sh("git commit -qam change", repo);
+  const id = `bi-${Date.now()}`;
+  const { html } = build(repo, "bi", { meta: { title: "BI" }, groups: [{ title: "All", items: [{ path: "a.ts", status: "M" }] }] }, `--mode pr --base main --head HEAD --id ${id}`);
+  const server = await serve(repo, html);
+  const { page, errors } = await open(server.port);
+  await page.waitForSelector('.row[data-path="a.ts"]', { state: "attached" });
+  const state = () => tickBoxOf(page, "a.ts").catch(() => "no row");
+  const becomes = async (want) => (await until(async () => ((await state()) === want ? true : undefined), 15_000)) === true;
+  const current = async () => (await page.locator(".commit-bar .commit-step.is-current").innerText().catch(() => "")).trim();
+  const read = async (label) => {
+    await page.locator(".commit-bar .commit-step", { hasText: label }).first().click();
+    await until(async () => ((await current()).includes(label) ? true : undefined), 10_000);
+    await sleep(300);
+  };
+  const labels = () => page.locator('.row[data-path="a.ts"] .tick-label').evaluateAll((nodes) => nodes.map((node) => node.textContent.trim()));
+  const marked = async () => {
+    await openDiff(page, "a.ts");
+    return until(async () => {
+      const said = await labels();
+      return said.includes("previously ticked") && said.includes("changes since ticked") ? said : undefined;
+    }, 10_000);
+  };
+
+  await page.locator('.row[data-path="a.ts"] .row-head input.tick').first().check();
+  check(S, "(the file read)", await becomes("ticked"), await state());
+  // its commit amended: a second change, far from the first
+  write(repo, { "a.ts": lines({ 2: 100, 25: 200 }) });
+  sh("git commit -q --amend -am change", repo);
+  const amended = sh("git rev-parse --short HEAD", repo).trim();
+  check(S, "a file read, its commit amended since with more in it: it is half read", await becomes("half"), await state());
+  const all = await marked();
+  check(S, "...and reading all of the PR, its diff marks what was read and what changed since", all !== undefined, JSON.stringify(await labels()));
+  await until(async () => ((await page.locator(".commit-bar .commit-step", { hasText: amended }).count()) > 0 ? true : undefined), 30_000);
+  await read(amended);
+  check(S, "...as reading the commit does", (await becomes("half")) && (await marked()) !== undefined, `${await state()} ${JSON.stringify(await labels())}`);
+  check(S, "no page errors", errors.length === 0, errors.slice(0, 3).join(" | "));
+  await page.close();
+  server.stop();
+};
+
 /* ── BG: what has been read is a tree ─────────────────────────────────────
    Only a file's change in one commit (or what is staged, or only on the
    disk) is kept as read. A file read whole is read when each of its
@@ -6202,7 +6255,7 @@ const scenarioBH = async () => {
   server.stop();
 };
 
-const scenarios = { BH: scenarioBH, BG: scenarioBG, BF: scenarioBF, BE: scenarioBE, AU: scenarioAU, AT: scenarioAT, AS: scenarioAS, AR: scenarioAR, AQ: scenarioAQ, AP: scenarioAP, BD: scenarioBD, BC: scenarioBC, BB: scenarioBB, BA: scenarioBA, AO: scenarioAO, AN: scenarioAN, AM: scenarioAM, AL: scenarioAL, AK: scenarioAK, AJ: scenarioAJ, AI: scenarioAI, AH: scenarioAH, AG: scenarioAG, AF: scenarioAF, AE: scenarioAE, AD: scenarioAD, AC: scenarioAC, AB: scenarioAB, AA: scenarioAA, Z: scenarioZ, Y: scenarioY, X: scenarioX, W: scenarioW, V: scenarioV, U: scenarioU, T: scenarioT, S: scenarioS, R: scenarioR, Q: scenarioQ, P: scenarioP, O: scenarioO, N: scenarioN, M: scenarioM, L: scenarioL, K: scenarioK, J: scenarioJ, I: scenarioI, H: scenarioH, G: scenarioG, A: scenarioA, B: scenarioB, C: scenarioC, D: scenarioD, E: scenarioE, F: scenarioF };
+const scenarios = { BI: scenarioBI, BH: scenarioBH, BG: scenarioBG, BF: scenarioBF, BE: scenarioBE, AU: scenarioAU, AT: scenarioAT, AS: scenarioAS, AR: scenarioAR, AQ: scenarioAQ, AP: scenarioAP, BD: scenarioBD, BC: scenarioBC, BB: scenarioBB, BA: scenarioBA, AO: scenarioAO, AN: scenarioAN, AM: scenarioAM, AL: scenarioAL, AK: scenarioAK, AJ: scenarioAJ, AI: scenarioAI, AH: scenarioAH, AG: scenarioAG, AF: scenarioAF, AE: scenarioAE, AD: scenarioAD, AC: scenarioAC, AB: scenarioAB, AA: scenarioAA, Z: scenarioZ, Y: scenarioY, X: scenarioX, W: scenarioW, V: scenarioV, U: scenarioU, T: scenarioT, S: scenarioS, R: scenarioR, Q: scenarioQ, P: scenarioP, O: scenarioO, N: scenarioN, M: scenarioM, L: scenarioL, K: scenarioK, J: scenarioJ, I: scenarioI, H: scenarioH, G: scenarioG, A: scenarioA, B: scenarioB, C: scenarioC, D: scenarioD, E: scenarioE, F: scenarioF };
 try {
   browser = await chromium.launch();
   readerPage = browser.newPage.bind(browser);
