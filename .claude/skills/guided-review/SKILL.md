@@ -904,8 +904,12 @@ others degrade safely to read-only-with-notes.
   (the `read-stop` action), and kept as they are from then on. Working rows are editable and save to disk.
   Staged rows are read-only and say where to edit instead. A commit's rows
   hold their edits against it (see "Editing any PR"). A reload on a stop
-  comes back to it. A review authored
-  commit by commit keeps its own bar instead.
+  comes back to it. A file ticked in "all", and not changed since, is
+  ticked in every stop it is in: read as it is now, each commit's part of
+  it has been read (`stopRowsWhole`, laid over the server's ticks in
+  `ticks.ts`). Unticking it in a stop unticks it in "all" too, or it would
+  stay ticked there. A stop's own tick is that stop's alone. A review
+  authored commit by commit keeps its own bar instead.
 - **Read, then changed:** a tick is of a *change*, not of a file. Its id
   (`sha` in `ticks.json`) is a hash of the diff's hunks: the lines each hunk
   takes out and puts in, in order. It leaves out where they sit and the

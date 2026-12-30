@@ -2289,14 +2289,16 @@ const scenarioS = async () => {
     await sleep(1500);
   };
 
-  // read: both files over the whole PR, and both rows of the first commit,
-  // and the second commit's
+  // read: both rows of the first commit, and the second commit's, then both
+  // files over the whole PR - the commits first, as a file ticked whole is
+  // ticked in each of its commits already, with no tick of their own
   await until(() => page.locator(".commit-bar .commit-step").count());
-  for (const path of ["a.ts", "b.ts"]) await page.locator(`.row[data-path="${path}"] input.tick`).check();
   await openCommit("feature: a and b");
   for (const path of ["a.ts", "b.ts"]) await page.locator(`.row[data-path="${path}"] input.tick`).check();
   await openCommit("feature: more b");
   await page.locator('.row[data-path="b.ts"] input.tick').check();
+  await openCommit("all");
+  for (const path of ["a.ts", "b.ts"]) await page.locator(`.row[data-path="${path}"] input.tick`).check();
   await sleep(1500);
 
   // upstream rewrites the import - a line the PR never touches - and a line
@@ -2338,7 +2340,8 @@ const scenarioS = async () => {
   const rebuiltAgain = (await takenIn(page, repo)) === true && (await until(async () => ((await page.locator(".commit-bar .commit-step", { hasText: "feature: more b" }).count()) > 0 ? true : undefined), 30_000)) === true;
   await sleep(4000);
   await openCommit("feature: more b");
-  check(S, "a commit amended with nothing changed keeps its row's tick", rebuiltAgain === true && (await isTicked("b.ts")) && !(await changed("b.ts")));
+  const storedAgain = JSON.parse(readFileSync(join(ROOT, id, "ticks.json"), "utf8")).map((entry) => entry.key ?? entry);
+  check(S, "a commit amended with nothing changed keeps its row's tick", rebuiltAgain === true && (await isTicked("b.ts")) && !(await changed("b.ts")) && storedAgain.length === 5 && !storedAgain.some((key) => key.startsWith(before.slice(0, 7))), JSON.stringify(storedAgain));
 
   // and a real change to what the PR does still says so - ticked, marked
   await openCommit("all");
@@ -5352,7 +5355,10 @@ const scenarioAP = async () => {
   // each commit's pill: a pie of how much of it is read, until all of it is
   const commitPill = (subject) => page.locator(".commit-pill", { has: page.locator(".commit-subject", { hasText: new RegExp(`^${subject}$`) }) });
   const pieSays = (subject) => commitPill(subject).locator(".read-pie").getAttribute("aria-label", { timeout: 500 }).catch(() => null);
-  check(S, "a commit with nothing read has a pie in its pill, none of it read", (await pieSays("change")) === "0 of 2 read", await pieSays("change"));
+  check(S, "a file read whole counts as read in the pie of each commit it is in", (await pieSays("change")) === "1 of 2 read", await pieSays("change"));
+  await page.locator('.row[data-path="a.ts"] .row-head input.tick').uncheck();
+  const none = await until(async () => ((await pieSays("change")) === "0 of 2 read" ? true : undefined), 5_000);
+  check(S, "a commit with nothing read has a pie in its pill, none of it read", none === true, await pieSays("change"));
   await commitPill("change").locator(".commit-step").click();
   await page.waitForSelector('.row[data-path="b.ts"]', { state: "attached" });
   await page.locator('.row[data-path="a.ts"] .row-head input.tick').check();
@@ -6019,7 +6025,59 @@ const scenarioBF = async () => {
   server.stop();
 };
 
-const scenarios = { BF: scenarioBF, BE: scenarioBE, AU: scenarioAU, AT: scenarioAT, AS: scenarioAS, AR: scenarioAR, AQ: scenarioAQ, AP: scenarioAP, BD: scenarioBD, BC: scenarioBC, BB: scenarioBB, BA: scenarioBA, AO: scenarioAO, AN: scenarioAN, AM: scenarioAM, AL: scenarioAL, AK: scenarioAK, AJ: scenarioAJ, AI: scenarioAI, AH: scenarioAH, AG: scenarioAG, AF: scenarioAF, AE: scenarioAE, AD: scenarioAD, AC: scenarioAC, AB: scenarioAB, AA: scenarioAA, Z: scenarioZ, Y: scenarioY, X: scenarioX, W: scenarioW, V: scenarioV, U: scenarioU, T: scenarioT, S: scenarioS, R: scenarioR, Q: scenarioQ, P: scenarioP, O: scenarioO, N: scenarioN, M: scenarioM, L: scenarioL, K: scenarioK, J: scenarioJ, I: scenarioI, H: scenarioH, G: scenarioG, A: scenarioA, B: scenarioB, C: scenarioC, D: scenarioD, E: scenarioE, F: scenarioF };
+/* ── BG: read whole, read in every commit ─────────────────────────────────
+   A PR's commit bar reads each commit on its own, but a file ticked reading
+   all of it has been read as it is now - so it is ticked in each commit it
+   changes in too. Unticked in one of them, it isn't read whole either */
+const scenarioBG = async () => {
+  const S = "BG";
+  const repo = fresh("repo-bg");
+  gitInit(repo);
+  const commit = (files, message) => {
+    write(repo, files);
+    sh(`git add -A && git commit -qm '${message}'`, repo);
+    return sh("git rev-parse --short HEAD", repo).trim();
+  };
+  commit({ "a.ts": "export const a = 0;\n", "b.ts": "export const b = 0;\n" }, "base");
+  sh("git checkout -qb feature", repo);
+  const first = commit({ "a.ts": "export const a = 1;\n", "b.ts": "export const b = 1;\n" }, "first");
+  const second = commit({ "a.ts": "export const a = 2;\n" }, "second");
+  const id = `bg-${Date.now()}`;
+  const { html } = build(repo, "bg", { meta: { title: "BG" }, groups: [{ title: "Both", items: [{ path: "a.ts", status: "M" }, { path: "b.ts", status: "M" }] }] }, `--mode pr --base main --head HEAD --id ${id}`);
+  const server = await serve(repo, html);
+  const { page, errors } = await open(server.port);
+  await page.waitForSelector('.row[data-path="a.ts"]', { state: "attached" });
+
+  const steps = async () => (await page.locator(".commit-bar .commit-step").allInnerTexts().catch(() => [])).map((text) => text.replace(/\s+/g, " ").trim());
+  const current = async () => (await page.locator(".commit-bar .commit-step.is-current").innerText().catch(() => "")).trim();
+  const read = async (label) => {
+    await page.locator(".commit-bar .commit-step", { hasText: label }).first().click();
+    await until(async () => ((await current()).includes(label) ? true : undefined), 10_000);
+    await sleep(300);
+  };
+  const box = (path) => page.locator(`.row[data-path="${path}"] .row-head input.tick`).first();
+  await until(async () => ((await steps()).length === 3 ? true : undefined), 10_000);
+
+  await box("a.ts").check();
+  await until(() => (ticksOnDisk(id).includes("a.ts") ? true : undefined), 10_000);
+  await read(first);
+  const inFirst = await until(async () => ((await tickBoxOf(page, "a.ts").catch(() => "")) === "ticked" ? true : undefined), 5_000);
+  check(S, "a file ticked reading all of it is ticked in each commit it changes in", inFirst === true, `${await current()}: a.ts ${await tickBoxOf(page, "a.ts").catch(() => "no row")}`);
+  check(S, "...and a file not ticked isn't", (await tickBoxOf(page, "b.ts").catch(() => "")) === "unticked", await tickBoxOf(page, "b.ts").catch(() => "no row"));
+  await read(second);
+  check(S, "...the last commit too", (await tickBoxOf(page, "a.ts").catch(() => "")) === "ticked", `${await current()}: a.ts ${await tickBoxOf(page, "a.ts").catch(() => "no row")}`);
+
+  await box("a.ts").uncheck();
+  await until(() => (!ticksOnDisk(id).includes("a.ts") ? true : undefined), 10_000);
+  check(S, "unticked in one commit, it stays unticked there", (await tickBoxOf(page, "a.ts").catch(() => "")) === "unticked", await tickBoxOf(page, "a.ts").catch(() => "no row"));
+  await read("all");
+  check(S, "...and isn't ticked reading all of it either", (await tickBoxOf(page, "a.ts").catch(() => "")) === "unticked" && !ticksOnDisk(id).includes("a.ts"), `${await tickBoxOf(page, "a.ts").catch(() => "no row")} ${JSON.stringify(ticksOnDisk(id))}`);
+  check(S, "no page errors", errors.length === 0, errors.slice(0, 3).join(" | "));
+  await page.close();
+  server.stop();
+};
+
+const scenarios = { BG: scenarioBG, BF: scenarioBF, BE: scenarioBE, AU: scenarioAU, AT: scenarioAT, AS: scenarioAS, AR: scenarioAR, AQ: scenarioAQ, AP: scenarioAP, BD: scenarioBD, BC: scenarioBC, BB: scenarioBB, BA: scenarioBA, AO: scenarioAO, AN: scenarioAN, AM: scenarioAM, AL: scenarioAL, AK: scenarioAK, AJ: scenarioAJ, AI: scenarioAI, AH: scenarioAH, AG: scenarioAG, AF: scenarioAF, AE: scenarioAE, AD: scenarioAD, AC: scenarioAC, AB: scenarioAB, AA: scenarioAA, Z: scenarioZ, Y: scenarioY, X: scenarioX, W: scenarioW, V: scenarioV, U: scenarioU, T: scenarioT, S: scenarioS, R: scenarioR, Q: scenarioQ, P: scenarioP, O: scenarioO, N: scenarioN, M: scenarioM, L: scenarioL, K: scenarioK, J: scenarioJ, I: scenarioI, H: scenarioH, G: scenarioG, A: scenarioA, B: scenarioB, C: scenarioC, D: scenarioD, E: scenarioE, F: scenarioF };
 try {
   browser = await chromium.launch();
   readerPage = browser.newPage.bind(browser);

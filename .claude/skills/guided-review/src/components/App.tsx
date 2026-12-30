@@ -221,7 +221,7 @@ export const App = () => {
     // reading every commit at once, a file read in one of them is read in all
     // of them: the tick is against the file of a commit, and this is all the
     // commits it is in
-    setTicks(tickKeysOf(file), on);
+    setTicks(tickKeysOf(file, on), on);
     // reading a file folds it away; changing your mind brings it back
     setCollapsed((previous) => withMembership(previous, file.id, on));
     // and the contents moves its selection on to the next one to read
@@ -232,7 +232,7 @@ export const App = () => {
 
   const tickGroup = (index: number, on: boolean) => {
     const groupFiles = filesInGroup(index);
-    setTicks(groupFiles.flatMap(tickKeysOf), on);
+    setTicks(groupFiles.flatMap((file) => tickKeysOf(file, on)), on);
     setCollapsed((previous) =>
       groupFiles.reduce((set, file) => withMembership(set, file.id, on), previous),
     );
