@@ -265,8 +265,8 @@ export const ContentsTree = ({ state, nodes, label, as: Container, rootClass }: 
     const seen = widget.getItems().map((item) => item.getId());
     const ticked = takeReaderTicked();
     widget.rebuildTree();
-    // a file the reader ticked: the selection moves on to the next one
-    // below it still to read, wherever the tick was made. Several ticked at
+    // a file the reader ticked: the selection - and the reading - move on to
+    // the next one below it still to read, wherever the tick was made. Several ticked at
     // once - a selection, a folder - leave it where it is, so Space again
     // unticks them
     const isFileOf = (id: string, files: string[]): boolean => {
@@ -279,10 +279,13 @@ export const ContentsTree = ({ state, nodes, label, as: Container, rootClass }: 
         const node = byId.get(id);
         return node?.kind === "file" && !isRead(node.file);
       });
-      if (next !== undefined) {
+      const nextNode = next === undefined ? undefined : byId.get(next);
+      if (next !== undefined && nextNode?.kind === "file") {
         widget.setSelectedItems([next]);
         widget.getItemInstance(next).setFocused();
         widget.getDataRef<{ selectUpToAnchorId?: string | null }>().current.selectUpToAnchorId = next;
+        // and the reading goes to it, its diff open
+        state.goTo(nextNode.file);
       }
     }
     if (refocus.current) {

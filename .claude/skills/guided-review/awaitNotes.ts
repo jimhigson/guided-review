@@ -40,7 +40,7 @@ import { parseArgs } from "node:util";
 
 import { claimOf, claimThread, sayListening, unnamedAgent, validAgentName } from "./agents.ts";
 import { readShell, reviewOfNotes } from "./editPlace.ts";
-import { parseHeldKey } from "./src/ReviewPayload.ts";
+import { noAgent, parseHeldKey } from "./src/ReviewPayload.ts";
 import { requireInstalled } from "./installed.ts";
 
 type NoteMessage = { from?: string; text?: string; commit?: string };
@@ -191,13 +191,18 @@ const recordAwaited = (reported: Map<string, string>): void => {
 let known = readAwaited() ?? flatten(read() ?? {});
 
 /** a thread this agent is to hear: sent to it, or claimed first by it of
-    those sent to no one */
+    those sent to no one in particular. One the reviewer sent to no agent is
+    nobody's */
 const isMine = (notes: Notes, where: string): boolean => {
   const colon = where.lastIndexOf(":");
   const path = where.slice(0, colon);
   const line = Number(where.slice(colon + 1));
   const me = name ?? unnamedAgent;
-  const to = notes[path]?.find((candidate) => candidate.line === line)?.to ?? claimOf(storeDir, path, line);
+  const sentTo = notes[path]?.find((candidate) => candidate.line === line)?.to;
+  if (sentTo === noAgent) {
+    return false;
+  }
+  const to = sentTo ?? claimOf(storeDir, path, line);
   return (to ?? claimThread(storeDir, path, line, me)) === me;
 };
 const printFresh = (): void => {

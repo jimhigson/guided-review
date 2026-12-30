@@ -99,7 +99,7 @@ import {
   saveToHold,
   type Clash,
 } from "./stackEdit.ts";
-import { type EditIndex, heldKey, type PushState, type RebuildRecipe, type ReviewPayload, type ShellReview as PageShellReview, type ReviewStop, stackSignature, stagedRef, uncommittedRef, workingRef } from "./src/ReviewPayload.ts";
+import { type EditIndex, heldKey, noAgent, type PushState, type RebuildRecipe, type ReviewPayload, type ShellReview as PageShellReview, type ReviewStop, stackSignature, stagedRef, uncommittedRef, workingRef } from "./src/ReviewPayload.ts";
 
 const marker = "<!--REVIEW_SERVER-->";
 const shellPattern = /<script type="application\/json" id="shell">(?<json>[\s\S]*?)<\/script>/;
@@ -212,7 +212,19 @@ const flatten = (notes: Notes): Set<string> =>
     ),
   );
 
-const asMarkdown = (notes: Notes): string => {
+/** the threads agents are to hear of: all but those the reviewer sent to no
+    agent, their own */
+const forAgents = (notes: Notes): Notes =>
+  Object.fromEntries(
+    Object.entries(notes)
+      .map(([path, forPath]) => [path, forPath.filter((note) => note.to !== noAgent)] as const)
+      .filter(([, forPath]) => forPath.length > 0),
+  );
+
+/** the notes as an agent reads them (notes.md, a hand-off): a thread sent to
+    no agent isn't there */
+const asMarkdown = (all: Notes): string => {
+  const notes = forAgents(all);
   const thread = (raw: Note): string => {
     const note = normalise(raw);
     const messages = note.messages ?? [];
@@ -289,7 +301,7 @@ class ReviewStore {
     this.ticksFile = join(dir, "ticks.json");
     this.githubFile = join(dir, "github.json");
     this.tickedDir = join(dir, "ticked");
-    this.#seen = flatten(this.readNotes());
+    this.#seen = flatten(forAgents(this.readNotes()));
   }
 
   /** says, once each, what has come into scope since the reading order was
@@ -441,7 +453,8 @@ class ReviewStore {
     ReviewStore.written(this, "notes");
     // the markdown twin is what a person or an agent actually reads
     writeFileSync(this.notesMarkdown, asMarkdown(notes), "utf8");
-    const now = flatten(notes);
+    // and the log says what an agent watching it is to hear
+    const now = flatten(forAgents(notes));
     for (const line of [...now].filter((entry) => !this.#seen.has(entry)).sort()) {
       console.log(`  note ${this.label} ${line}`);
     }
@@ -451,7 +464,7 @@ class ReviewStore {
   /** put the notes where the agent running the skill will find them */
   handOff(notes: Notes): number {
     this.writeNotes(notes);
-    const count = flatten(notes).size;
+    const count = flatten(forAgents(notes)).size;
     console.log(`\n=== ${count} review note(s) handed off (${this.label}) ===`);
     console.log(`    read ${this.notesMarkdown}`);
     console.log(asMarkdown(notes));
@@ -2459,9 +2472,10 @@ const liveAction = (action: string, store: ReviewStore | undefined, args: Record
     if (text.trim() === "" || (last?.from === "reviewer" && last.text === text)) {
       return Promise.resolve(done(200));
     }
-    // sent to a named agent, or to whichever agent claims it first (""):
-    // either way no claim of before stands. Not said, it goes where it went
-    const to = args.to === "" || validAgentName(args.to) ? args.to : undefined;
+    // sent to a named agent, to whichever agent claims it first (""), or to
+    // no agent at all: either way no claim of before stands. Not said, it
+    // goes where it went
+    const to = args.to === "" || args.to === noAgent || validAgentName(args.to) ? args.to : undefined;
     if (to !== undefined) {
       dropClaim(dirname(store.notesFile), path, line);
     }

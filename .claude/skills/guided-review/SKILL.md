@@ -1439,10 +1439,16 @@ node .claude/skills/guided-review/reply.ts --notes <store>/notes.json --as ed --
 - **The reviewer chooses who gets each note.** Each note's box has a picker
   that lists every named agent: listening, **busy** (between two `--once`
   waits, or stopped lately) or **away** (not seen for half an hour). An
-  `@name` in the note does the same as picking that agent.
-- **A note sent to no agent goes to whichever agent claims it first.** Each
+  `@name` in the note does the same as picking that agent. The picker is
+  there whenever the page is served, with **any agent** and **no agent**.
+- **A note sent to any agent goes to whichever agent claims it first.** Each
   claim is a file in `<store>/claims/`, linked into place whole, so exactly
   one agent gets the note.
+- **A note sent to no agent is the reviewer's own.** Its `to` is
+  `(no agent)` (`noAgent`, `src/ReviewPayload.ts`): kept in `notes.json`
+  with the rest, but left out of `notes.md`, a hand-off, Copy notes, the log
+  and every agent's wait, and counted as nobody's turn. Sending a later word
+  in it to an agent hands the thread over.
 - **A thread stays with whoever has it.** The reviewer's later messages in
   it go to the same agent, until they pick another. A thread an agent
   starts with `reply.ts --as` is that agent's.
@@ -2218,7 +2224,8 @@ diffs stay in `ui-monospace`.
   already), and ticking a selected item's box ticks the selection. A file
   the reader ticks on its own - from the tree, its row or Space - moves the
   selection (and the tree's focus) on to the next file below it still to
-  read, in the order the view showed; with none below it stays. Several
+  read, in the order the view showed, and the reading goes there too, its
+  diff open; with none below it stays. Several
   ticked at once leave it, so Space again unticks them, and a tick from
   elsewhere (another page, an agent) moves nothing (`readerTicked.ts`). A plain
   click on a chapter goes to its first file and leaves it open; its caret

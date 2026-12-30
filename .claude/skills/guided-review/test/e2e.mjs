@@ -1424,6 +1424,9 @@ const scenarioM = async () => {
   await item("lib/a.ts").click();
   await press("Space");
   check(S, "ticking a file moves the selection to the next unticked file below it", JSON.stringify(await selected()) === '["lib/b.ts"]' && (await focused()) === "lib/b.ts", `${JSON.stringify(await selected())} focus ${await focused()}`);
+  const reading = async () => ({ file: new URL(page.url()).searchParams.get("file"), diff: await page.locator('.row[data-path="lib/b.ts"] .diff-toggle').getAttribute("aria-expanded").catch(() => null) });
+  const onB = await until(async () => ((await reading()).file === "lib/b.ts" && (await reading()).diff === "true" ? true : undefined), 5_000);
+  check(S, "...and the reading goes to that file, its diff open", onB === true, JSON.stringify(await reading()));
   await press("Space");
   check(S, "...so Space again ticks that one, and moves on", JSON.stringify(await ticked()) === '["lib/a.ts","lib/b.ts"]' && JSON.stringify(await selected()) === '["lib/c.ts"]', `${JSON.stringify(await ticked())} ${JSON.stringify(await selected())}`);
   await page.locator('.row[data-path="lib/c.ts"] .row-head input.tick').check();
@@ -4827,8 +4830,9 @@ const scenarioAM = async () => {
 
 /* ---- AU: several agents listening on one review, each note sent to one -----
    each agent names itself (awaitNotes.ts --as); each note's picker offers
-   them, or an @name in it sends it; one sent to no agent goes to the first
-   to claim it; whoever has a thread hears the reviewer's next word on it */
+   them, or an @name in it sends it; one sent to any agent goes to the first
+   to claim it, and one sent to no agent to none - the reviewer's own;
+   whoever has a thread hears the reviewer's next word on it */
 const scenarioAU = async () => {
   const S = "AU";
   const repo = fresh("repo-au");
@@ -4896,9 +4900,9 @@ const scenarioAU = async () => {
   await page.keyboard.press("Alt+KeyN");
   const offered = await until(async () => {
     const options = await page.locator(".note-zone .note-to option").allInnerTexts();
-    return options.length === 3 ? options : undefined;
+    return options.length === 4 ? options : undefined;
   }, 15_000);
-  check(S, "a note's picker offers each named agent listening, and any agent", JSON.stringify(offered) === '["any agent","bob","ed"]', JSON.stringify(await page.locator(".note-zone .note-to option").allInnerTexts()));
+  check(S, "a note's picker offers each named agent listening, any agent, and none", JSON.stringify(offered) === '["any agent","bob","ed","no agent — just for you"]', JSON.stringify(await page.locator(".note-zone .note-to option").allInnerTexts()));
   await page.keyboard.press("Escape");
   await page.locator(".note-zone button", { hasText: "Cancel" }).click().catch(() => {});
 
@@ -4914,12 +4918,23 @@ const scenarioAU = async () => {
   await writeNote(4, "tidy a4 up");
   const first = await until(() => (whoHeard("tidy a4").length > 0 ? true : undefined), 10_000);
   await sleep(1500);
-  check(S, "a note sent to no agent reaches exactly one of them - unnamed or not", first === true && whoHeard("tidy a4").length === 1, JSON.stringify(whoHeard("tidy a4")));
+  check(S, "a note sent to any agent reaches exactly one of them - unnamed or not", first === true && whoHeard("tidy a4").length === 1, JSON.stringify(whoHeard("tidy a4")));
   const claimer = whoHeard("tidy a4")[0];
   // an unnamed agent's claim isn't named: one unnamed agent reads as it always did
   const says = claimer === "unnamed" ? "sent — waiting for an agent to notice" : `sent to ${claimer}`;
   const shown = await until(async () => ((await pending("tidy a4")).includes(says) ? true : undefined), 5_000);
   check(S, "...and the thread says which has it", shown === true, `${claimer}: ${await pending("tidy a4")}`);
+
+  // 3b. sent to no agent at all: the reviewer's own, handed to none
+  await writeNote(9, "remember why a9 is 9", "(no agent)");
+  await sleep(3_000);
+  check(S, "a note sent to no agent reaches none of them", whoHeard("remember why a9").length === 0, JSON.stringify(whoHeard("remember why a9")));
+  check(S, "...is kept with the review all the same", readFileSync(notesFile, "utf8").includes("remember why a9"));
+  check(S, "...isn't in the notes an agent reads", !readFileSync(join(ROOT, id, "notes.md"), "utf8").includes("remember why a9") && readFileSync(join(ROOT, id, "notes.md"), "utf8").includes("rename a2"), readFileSync(join(ROOT, id, "notes.md"), "utf8").slice(0, 300));
+  check(S, "...and its thread says it is kept for the reviewer, waiting on nobody", /kept for you/.test(await pending("remember why a9")) && !/waiting/.test(await pending("remember why a9")), await pending("remember why a9"));
+  await sayOn("remember why a9", "ed, over to you on a9", "ed");
+  await until(() => (ed.heard().includes("over to you on a9") ? true : undefined), 10_000);
+  check(S, "...until it is sent on to an agent, which then hears it", JSON.stringify(whoHeard("over to you on a9")) === '["ed"]' && /sent to ed|ed is on it/.test(await pending("remember why a9")), `${JSON.stringify(whoHeard("over to you on a9"))} ${await pending("remember why a9")}`);
 
   // 4. an agent's reply says which agent it is; the next word goes back to it
   execFileSync(process.execPath, [`${SKILL}/reply.ts`, "--notes", notesFile, "--as", "bob", "--path", "a.ts", "--line", "2", "--text", "renamed it"]);

@@ -17,7 +17,7 @@
 
 import { githubStore } from "./github.ts";
 import { type GithubReview, type GithubThread } from "./githubTypes.ts";
-import { isClosed, messagesOf, type Note, type Notes, notesStore } from "./notes.ts";
+import { isClosed, messagesOf, noAgent, type Note, type Notes, notesStore } from "./notes.ts";
 import { pathsWithRows } from "./payload.ts";
 import { makeStore, payloadVersionStore, useStore } from "./stores.ts";
 
@@ -39,9 +39,10 @@ export type CommentThread = {
 /** whose turn a note is: the reviewer spoke last, so the agent owes them; the
     agent spoke last, asking, or with the thread its own all along - a
     finding nobody has answered - so the reader owes it; else answered. A
-    thread the reviewer closed is resolved, whoever spoke last */
+    thread the reviewer closed is resolved, whoever spoke last - as is one
+    sent to no agent: nobody owes anybody */
 export const stateOfNote = (note: Note): ThreadState => {
-  if (isClosed(note)) {
+  if (isClosed(note) || note.to === noAgent) {
     return "resolved";
   }
   const messages = messagesOf(note);

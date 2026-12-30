@@ -3,6 +3,7 @@
    beside the review; without a server there is nowhere for them to go, so the
    whole note-authoring surface stays off. */
 
+import { noAgent } from "./ReviewPayload.ts";
 import { act, followLive, liveStore, onLiveOpen, reviewPart } from "./live.ts";
 import { reviewId, server } from "./payload.ts";
 import { makeStore, toast } from "./stores.ts";
@@ -34,11 +35,22 @@ export type Note = {
       opens it again, being news */
   closedThrough?: number;
   /** the named agent the thread is for: the one the reviewer sent it to, or
-      that claimed it first (agents.ts) - absent, whichever agent claims it */
+      that claimed it first (agents.ts) - absent, whichever agent claims it;
+      `noAgent`, none: the reviewer's own */
   to?: string;
 };
 
 export type Notes = Record<string, Note[]>;
+
+/** the threads agents are to hear of: all but those sent to no agent */
+export { noAgent };
+
+export const forAgents = (notes: Notes): Notes =>
+  Object.fromEntries(
+    Object.entries(notes)
+      .map(([path, forPath]) => [path, forPath.filter((note) => note.to !== noAgent)] as const)
+      .filter(([, forPath]) => forPath.length > 0),
+  );
 
 export const notesStore = makeStore<Notes>({});
 
@@ -205,8 +217,10 @@ if (server !== undefined) {
   });
 }
 
+/** the notes as an agent would be handed them: a thread sent to no agent is
+    left out */
 export const notesAsMarkdown = (): string =>
-  Object.entries(notesStore.get())
+  Object.entries(forAgents(notesStore.get()))
     .map(
       ([path, forPath]) =>
         `### ${path}\n` +
@@ -224,8 +238,10 @@ export const notesAsMarkdown = (): string =>
     )
     .join("\n\n");
 
-/** the thread's last word is the reviewer's, so a reply is coming */
-export const awaitingReply = (messages: NoteMessage[]): boolean =>
+/** the thread's last word is the reviewer's, so a reply is coming - unless
+    it was sent to no agent */
+export const awaitingReply = (messages: NoteMessage[], note?: Note): boolean =>
+  note?.to !== noAgent &&
   server !== undefined && messages.length > 0 && messages[messages.length - 1]?.from !== "agent";
 
 /** an agent has confirmed it has seen every message in the thread so far -

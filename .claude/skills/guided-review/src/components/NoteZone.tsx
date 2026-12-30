@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
 
-import { awaitingReply, isAcked, isClosed, listeningStore, messagesOf, noteAt, notesStore, sayOnNote, setClosed } from "../notes.ts";
+import { awaitingReply, isAcked, isClosed, listeningStore, messagesOf, noAgent, noteAt, notesStore, sayOnNote, setClosed } from "../notes.ts";
+import { server } from "../payload.ts";
 import { offlineStore } from "../offline.ts";
 import { useStore } from "../stores.ts";
 import { Markdown } from "./Markdown.tsx";
@@ -47,7 +48,7 @@ export const NoteZone = ({ path, line, done, commit }: NoteZoneProps) => {
   // several agents listening: who the thread is for, and who it can go to
   const listening = useStore(listeningStore);
   const sentTo = note?.to;
-  const names = [...new Set([...Object.keys(listening), ...(sentTo === undefined ? [] : [sentTo])])].sort();
+  const names = [...new Set([...Object.keys(listening), ...(sentTo === undefined || sentTo === noAgent ? [] : [sentTo])])].sort();
   const [pick, setPick] = useState(picks.get(draftKey));
 
   // only the box just opened takes the caret - a poll redrawing every zone must
@@ -121,7 +122,12 @@ export const NoteZone = ({ path, line, done, commit }: NoteZoneProps) => {
               : <span class="note-text">{message.text}</span>}
             </div>
           ))}
-          {awaitingReply(messages) &&
+          {sentTo === noAgent && (
+            <div class="note-pending note-own">
+              <span>kept for you — sent to no agent</span>
+            </div>
+          )}
+          {awaitingReply(messages, note) &&
             (offline ?
               <div class="note-pending">
                 <span>saved locally — an agent will pick this up later</span>
@@ -171,7 +177,7 @@ export const NoteZone = ({ path, line, done, commit }: NoteZoneProps) => {
         <button type="button" onClick={send}>
           Send
         </button>
-        {names.length > 0 && (
+        {server !== undefined && (
           <label class="note-to">
             to
             <select
@@ -182,13 +188,14 @@ export const NoteZone = ({ path, line, done, commit }: NoteZoneProps) => {
                 setPick(event.currentTarget.value);
               }}
             >
-              <option value="">{sentTo === undefined ? "any agent" : "any agent (first to claim)"}</option>
+              <option value="">{sentTo === undefined || sentTo === noAgent ? "any agent" : "any agent (first to claim)"}</option>
               {names.map((name) => (
                 <option value={name} key={name}>
                   {name}
                   {listening[name] === "listening" ? "" : listening[name] === "busy" ? " (busy)" : " (away)"}
                 </option>
               ))}
+              <option value={noAgent}>no agent — just for you</option>
             </select>
           </label>
         )}

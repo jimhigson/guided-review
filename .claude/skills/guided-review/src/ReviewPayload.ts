@@ -504,3 +504,8 @@ declare global {
     state that says something else (checkoutSync.ts) */
 export const stackSignature = (reviews: readonly { key?: string; label: string; headSha?: string }[]): string =>
   reviews.map((review) => `${review.key ?? review.label}@${review.headSha ?? ""}`).join(" ");
+
+/** a note thread sent to no agent: the reviewer's own, kept with the review
+    and handed to none - not a name any agent can have (agents.ts
+    validAgentName) */
+export const noAgent = "(no agent)";
