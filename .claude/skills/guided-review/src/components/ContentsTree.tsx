@@ -1,3 +1,4 @@
+import { takeReaderTicked } from "../readerTicked.ts";
 import {
   hotkeysCoreFeature,
   type ItemInstance,
@@ -260,7 +261,30 @@ export const ContentsTree = ({ state, nodes, label, as: Container, rootClass }: 
 
   // the files, and the order ticking puts them in, are the tree's structure
   useEffect(() => {
+    // the order the reader saw, before what was just read moves up
+    const seen = widget.getItems().map((item) => item.getId());
+    const ticked = takeReaderTicked();
     widget.rebuildTree();
+    // a file the reader ticked: the selection moves on to the next one
+    // below it still to read, wherever the tick was made. Several ticked at
+    // once - a selection, a folder - leave it where it is, so Space again
+    // unticks them
+    const isFileOf = (id: string, files: string[]): boolean => {
+      const node = byId.get(id);
+      return node?.kind === "file" && files.includes(node.file.id);
+    };
+    const last = new Set(ticked).size === 1 ? seen.findIndex((id) => isFileOf(id, ticked)) : -1;
+    if (last >= 0) {
+      const next = seen.slice(last + 1).find((id) => {
+        const node = byId.get(id);
+        return node?.kind === "file" && !isRead(node.file);
+      });
+      if (next !== undefined) {
+        widget.setSelectedItems([next]);
+        widget.getItemInstance(next).setFocused();
+        widget.getDataRef<{ selectUpToAnchorId?: string | null }>().current.selectUpToAnchorId = next;
+      }
+    }
     if (refocus.current) {
       refocus.current = false;
       widget.updateDomFocus();

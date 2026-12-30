@@ -1420,6 +1420,31 @@ const scenarioM = async () => {
   await page.getByRole("button", { name: "Clear ticks" }).click();
   await sleep(300);
 
+  // ticking a file moves the selection on to the next one below it to read
+  await item("lib/a.ts").click();
+  await press("Space");
+  check(S, "ticking a file moves the selection to the next unticked file below it", JSON.stringify(await selected()) === '["lib/b.ts"]' && (await focused()) === "lib/b.ts", `${JSON.stringify(await selected())} focus ${await focused()}`);
+  await press("Space");
+  check(S, "...so Space again ticks that one, and moves on", JSON.stringify(await ticked()) === '["lib/a.ts","lib/b.ts"]' && JSON.stringify(await selected()) === '["lib/c.ts"]', `${JSON.stringify(await ticked())} ${JSON.stringify(await selected())}`);
+  await page.locator('.row[data-path="lib/c.ts"] .row-head input.tick').check();
+  await sleep(500);
+  check(S, "...ticked in the reading too, past a directory's heading", JSON.stringify(await selected()) === '["web/d.ts"]', JSON.stringify(await selected()));
+  await page.locator('.row[data-path="web/e.ts"] .row-head input.tick').check();
+  await sleep(500);
+  check(S, "...and with nothing below to read, it stays where it was", JSON.stringify(await selected()) === '["web/d.ts"]', JSON.stringify(await selected()));
+  await page.getByRole("button", { name: "Clear ticks" }).click();
+  await sleep(300);
+  // the reading order's contents, where what is read gathers at the top
+  await page.selectOption('select[aria-label="Contents view"]', "guided");
+  await page.waitForSelector('.tree[role="tree"] [role=treeitem][aria-label="lib/b.ts"]');
+  await item("lib/b.ts").click();
+  await press("Space");
+  check(S, "in the reading order's contents too, as the file read moves up", JSON.stringify(await selected()) === '["lib/c.ts"]' && (await focused()) === "lib/c.ts", `${JSON.stringify(await selected())} focus ${await focused()}`);
+  await page.getByRole("button", { name: "Clear ticks" }).click();
+  await sleep(300);
+  await page.selectOption('select[aria-label="Contents view"]', "tree");
+  await page.waitForSelector(".fs-tree [role=treeitem]");
+
   // the chapters view is the same tree widget
   await page.selectOption('select[aria-label="Contents view"]', "guided");
   await page.waitForSelector('.tree[role="tree"] [role=treeitem]');

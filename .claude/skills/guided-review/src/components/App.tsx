@@ -1,3 +1,4 @@
+import { readerTicked } from "../readerTicked.ts";
 import { Fragment } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 
@@ -223,6 +224,10 @@ export const App = () => {
     setTicks(tickKeysOf(file), on);
     // reading a file folds it away; changing your mind brings it back
     setCollapsed((previous) => withMembership(previous, file.id, on));
+    // and the contents moves its selection on to the next one to read
+    if (on) {
+      readerTicked(file.id);
+    }
   };
 
   const tickGroup = (index: number, on: boolean) => {

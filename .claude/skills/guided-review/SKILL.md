@@ -2215,7 +2215,12 @@ diffs stay in `ui-monospace`.
   move, left/right fold and unfold, Home/End, Enter goes to the file (or a
   chapter's first file); click, ctrl/cmd-click, shift-click, shift-arrows and
   ctrl-A select; Space ticks everything selected (or unticks it, all ticked
-  already), and ticking a selected item's box ticks the selection. A plain
+  already), and ticking a selected item's box ticks the selection. A file
+  the reader ticks on its own - from the tree, its row or Space - moves the
+  selection (and the tree's focus) on to the next file below it still to
+  read, in the order the view showed; with none below it stays. Several
+  ticked at once leave it, so Space again unticks them, and a tick from
+  elsewhere (another page, an agent) moves nothing (`readerTicked.ts`). A plain
   click on a chapter goes to its first file and leaves it open; its caret
   folds it. A folder a shift-range only passes through doesn't pull in its
   other files - judged by the files it stands for, since a read file moves
