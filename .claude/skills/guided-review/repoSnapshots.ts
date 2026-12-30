@@ -35,6 +35,18 @@ export type StoreSnapshot = {
   progress: { ticked: number; total: number; changed: number };
   /** what came into its scope since it was written, and what left */
   news: string[];
+  /** a review whose reading is kept by its leaves (readTree.ts), or every PR
+      at once: what its page is sent of it - its leaves ticked, and each row
+      read or half by them, with what of each half row was read */
+  read?: { ticks: Record<string, true>; marks: Record<string, string> };
+  /** its leaves, in the order its stops come */
+  leaves?: string[];
+  /** each row's leaves */
+  leafRows?: Record<string, string[]>;
+  /** every PR at once: the PR whose store keeps each leaf's tick */
+  owners?: Record<string, string>;
+  /** its leaves read already through other ticks of their file, to keep */
+  carry?: { key: string; sha: string }[];
 };
 
 export type RepoSnapshot = {

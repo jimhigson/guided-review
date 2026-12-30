@@ -107,33 +107,9 @@ export const fileKey = (file: { path: string; commit?: string }): string =>
 export const tickKeyOf = (file: { path: string; commit?: string }): string =>
   tickKey(file.path, file.commit);
 
-/** every row of a commit bar's stop - a commit, what is staged, what
-    isn't, review edits - by tick key, with the key of the same file read
-    whole. A file ticked whole is ticked in each of them (ticks.ts) */
-let stopRows: { of: ReviewPayload["groups"]; whole: Map<string, string> } | undefined;
-export const stopRowsWhole = (): Map<string, string> => {
-  if (stopRows?.of !== allGroups) {
-    const whole = new Map<string, string>();
-    for (const group of allGroups) {
-      if (group.stop === true && group.commit !== undefined) {
-        for (const item of group.items) {
-          whole.set(tickKey(item.path, group.commit), tickKey(item.path, undefined));
-        }
-      }
-    }
-    stopRows = { of: allGroups, whole };
-  }
-  return stopRows.whole;
-};
-
 /** every key ticking this row should mark: reading all the commits at once,
-    a file read in one of them is read in all of them. Unticked in one stop,
-    a file isn't read whole either - else it would stay ticked there */
-export const tickKeysOf = (file: ReviewFile, on = true): string[] => {
-  const whole = on ? undefined : stopRowsWhole().get(tickKeyOf(file));
-  if (whole !== undefined) {
-    return [tickKeyOf(file), whole];
-  }
+    a file read in one of them is read in all of them */
+export const tickKeysOf = (file: ReviewFile): string[] => {
   if (file.commit === undefined || selectedCommit !== undefined) {
     return [tickKeyOf(file)];
   }

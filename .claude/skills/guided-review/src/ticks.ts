@@ -10,8 +10,8 @@
    so nothing in it is ever half read. */
 
 import { act, followLive, liveStore, onLiveOpen, reviewPart } from "./live.ts";
-import { meta, payload, reviewId, server, stopRowsWhole } from "./payload.ts";
-import { makeStore, payloadVersionStore, toast } from "./stores.ts";
+import { meta, payload, reviewId, server } from "./payload.ts";
+import { makeStore, toast } from "./stores.ts";
 
 // keyed by review: without it every review served on this port - or carried
 // in one stack page - would inherit another's ticks
@@ -42,7 +42,7 @@ const sameSet = (left: Set<string>, right: Set<string>): boolean => left.size ==
 
 type ServerTicks = { ticks: Record<string, true> | undefined; marks: Record<string, string> | undefined };
 
-let derivedFrom: (ServerTicks & { review: string; intents: number; rows: number }) | undefined;
+let derivedFrom: (ServerTicks & { review: string; intents: number }) | undefined;
 let intentsChanged = 0;
 /** the review in view's ticks and marks as the server last said them */
 let known: (ServerTicks & { review: string }) | undefined;
@@ -60,8 +60,8 @@ const derive = (): void => {
     // for a page come back - is not none: what the page has stands until they are
     said = known;
   }
-  const from = { ...said, review: reviewId, intents: intentsChanged, rows: payloadVersionStore.get() };
-  if (derivedFrom !== undefined && from.ticks === derivedFrom.ticks && from.marks === derivedFrom.marks && from.review === derivedFrom.review && from.intents === derivedFrom.intents && from.rows === derivedFrom.rows) {
+  const from = { ...said, review: reviewId, intents: intentsChanged };
+  if (derivedFrom !== undefined && from.ticks === derivedFrom.ticks && from.marks === derivedFrom.marks && from.review === derivedFrom.review && from.intents === derivedFrom.intents) {
     return;
   }
   derivedFrom = from;
@@ -79,14 +79,6 @@ const derive = (): void => {
         ticked.delete(key);
       }
       // ticked again, a file is read as it is now; unticked, not read at all
-      half.delete(key);
-    }
-  }
-  // a file read whole, as it is now, is read in each commit it changes in,
-  // and in what is staged and what isn't
-  for (const [key, whole] of stopRowsWhole()) {
-    if (ticked.has(whole) && !half.has(whole)) {
-      ticked.add(key);
       half.delete(key);
     }
   }
@@ -120,8 +112,6 @@ const send = (intent: Intent): void => {
 
 if (server !== undefined) {
   followLive(derive);
-  // a commit bar's rows come and go with the branch
-  payloadVersionStore.subscribe(derive);
   onLiveOpen(() => {
     for (const intent of intents.filter((each) => !each.sent && each.gathering !== true)) {
       send(intent);

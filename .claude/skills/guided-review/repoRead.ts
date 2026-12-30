@@ -23,6 +23,7 @@ import { becameOn, carryHold, countsBetween, fileAt, holdsOn, onBranch, renamesB
 import { isImagePath } from "./src/imagePaths.ts";
 import { changeIdOf, hashOf, sinceTicked } from "./src/sinceTicked.ts";
 import { type EditIndex, type PushState, type ReviewStop, stagedRef, tickKey, workingRef } from "./src/ReviewPayload.ts";
+import { type Leaf, readRuns, type RowLeaves } from "./readTree.ts";
 
 /** a git command's trimmed output, or undefined when it fails */
 export const gitOut = (repo: string, ...args: string[]): string | undefined => {
@@ -207,6 +208,11 @@ export class RepoReader {
 
   /** the stack's PRs, trunk end first, as their branches - a review of one
       PR is a stack of one */
+  /** the page's reviews, in the order its shell has them */
+  shellReviews(): readonly ShellReview[] {
+    return this.#shell.reviews;
+  }
+
   layers(): string[] {
     return this.#shell.reviews
       .filter((review) => review.aggregate !== true && review.head !== undefined)
@@ -826,6 +832,15 @@ export class RepoReader {
     return half;
   }
 
+  /** whether a diff read as `was` has nothing on it now the page would mark
+      as changed since (createDiffEditor.tsx draws it with sinceTicked) */
+  static nothingNew(was: { before: string; after: string }, now: { before: string; after: string }): boolean {
+    const lines = (text: string): string[] => text.split(/\r\n|\r|\n/);
+    const marked = sinceTicked({ before: lines(was.before), after: lines(was.after) }, { before: lines(now.before), after: lines(now.after) });
+    // a new file is one hunk: its lines are what is compared, as on the page
+    return now.before === "" ? marked.newLines.length === 0 : marked.hunks.every((hunk) => !hunk.since);
+  }
+
   /** whether a tick's diff and the row's now differ in nothing, by key `ticked id\0id now` */
   #readStill = new Map<string, boolean>();
 
@@ -849,13 +864,7 @@ export class RepoReader {
     } catch {
       was = undefined;
     }
-    let still = false;
-    if (typeof was?.before === "string" && typeof was.after === "string") {
-      const lines = (text: string): string[] => text.split(/\r\n|\r|\n/);
-      const marked = sinceTicked({ before: lines(was.before), after: lines(was.after) }, { before: lines(now.before), after: lines(now.after) });
-      // a new file is one hunk: its lines are what is compared, as on the page
-      still = now.before === "" ? marked.newLines.length === 0 : marked.hunks.every((hunk) => !hunk.since);
-    }
+    const still = typeof was?.before === "string" && typeof was.after === "string" && RepoReader.nothingNew({ before: was.before, after: was.after }, now);
     this.#readStill.set(cacheKey, still);
     return still;
   }
@@ -868,16 +877,33 @@ export class RepoReader {
    * is now where that is still the same, else the one found again in git
    * (ticksFromHistory). A review nothing has been ticked in (`entries`
    * null) starts with its mechanical files ticked, where the reader agreed
-   * to that. Undefined where there is nothing to write
+   * to that. A review whose reading is kept by its leaves (readTree.ts,
+   * `rows`) has a file read whole - a plain key, written from outside - ticked
+   * as each of its leaves. Undefined where there is nothing to write
    */
-  settleTicks(store: StoreLike, entries: unknown[] | null, at: RowContext): unknown[] | undefined {
+  settleTicks(store: StoreLike, entries: unknown[] | null, at: RowContext, rows?: ReadonlyMap<string, RowLeaves>): unknown[] | undefined {
     let changed = entries === null;
-    const list: unknown[] = entries ?? this.#built(store)?.mechanical ?? [];
+    const keyOf = (entry: unknown): unknown => (typeof entry === "string" ? entry : typeof entry === "object" && entry !== null ? (entry as { key?: unknown }).key : undefined);
+    const shaOf = (entry: unknown): unknown => (typeof entry === "object" && entry !== null ? (entry as { sha?: unknown }).sha : undefined);
+    let list: unknown[] = entries ?? this.#built(store)?.mechanical ?? [];
+    if (rows !== undefined) {
+      // a plain key of a row made of leaves is each of them; the last word
+      // on a key stands
+      const expanded = list.flatMap((entry) => {
+        const key = keyOf(entry);
+        const leaves = typeof key === "string" && shaOf(entry) === undefined ? (rows.get(key)?.leaves ?? []) : [];
+        return leaves.length === 0 ? [entry] : leaves;
+      });
+      const last = new Map(expanded.map((entry, index) => [keyOf(entry), index]));
+      const deduped = expanded.filter((entry, index) => last.get(keyOf(entry)) === index);
+      if (JSON.stringify(deduped) !== JSON.stringify(list)) {
+        changed = true;
+        list = deduped;
+      }
+    }
     if (list.length === 0) {
       return undefined;
     }
-    const keyOf = (entry: unknown): unknown => (typeof entry === "string" ? entry : typeof entry === "object" && entry !== null ? (entry as { key?: unknown }).key : undefined);
-    const shaOf = (entry: unknown): unknown => (typeof entry === "object" && entry !== null ? (entry as { sha?: unknown }).sha : undefined);
     // the old ticks of a diff that has moved on since, looked for in git at once
     const moved = list.flatMap((entry) => {
       const key = keyOf(entry);
@@ -1026,6 +1052,177 @@ export class RepoReader {
     const id = changeIdOf(sides.before, now);
     RepoReader.keepTicked(store.ticksFile, id, { before: sides.before, after: now });
     return id;
+  }
+
+  /* ---- the leaves: each file's change in each stop (readTree.ts) -------- */
+
+  /** the file a tick key is of: `path`, `<stop>:path`, `held:<c>:<b>:path` */
+  static pathOfKey(key: string): string {
+    return key.replace(/^held:[0-9a-f]{40}:[^:]+:/, "").replace(/^([0-9a-f]{40}|staged|working|uncommitted):/, "");
+  }
+
+  /** each commit of a range and the files it changes, oldest first - one
+      `git log` for the lot, and a range's never changes, so it is kept */
+  #rangeFiles = new Map<string, { sha: string; files: ScopeFile[] }[]>();
+
+  #commitFiles(base: string, head: string): { sha: string; files: ScopeFile[] }[] {
+    const range = `${base}..${head}`;
+    const kept = this.#rangeFiles.get(range);
+    if (kept !== undefined) {
+      return kept;
+    }
+    const commits: { sha: string; files: ScopeFile[] }[] = [];
+    const listed = gitOut(this.repo, "log", "--reverse", "--no-merges", "--format=%x00%H", "--name-status", "-M", range) ?? "";
+    for (const part of listed.split("\u0000").slice(1)) {
+      const [sha = "", ...lines] = part.split("\n");
+      if (/^[0-9a-f]{40}$/.test(sha)) {
+        commits.push({ sha, files: parseNameStatus(lines.join("\n")) });
+      }
+    }
+    // only a range between full shas is the same range for good
+    if (/^[0-9a-f]{40}\.\.[0-9a-f]{40}$/.test(range)) {
+      if (this.#rangeFiles.size > 200) {
+        this.#rangeFiles.clear();
+      }
+      this.#rangeFiles.set(range, commits);
+    }
+    return commits;
+  }
+
+  /**
+   * a review's leaves, in the order its stops come: each commit from `base`
+   * to its head, then - its checkout on the disk - what is staged and what
+   * is only in the working tree. Owned by the review: its store keeps their
+   * ticks
+   */
+  leavesOf(store: StoreLike, base: string, onDisk: boolean): Leaf[] {
+    const head = store.headSha ?? gitOut(this.repo, "rev-parse", store.head ?? "HEAD")?.trim();
+    const baseSha = gitOut(this.repo, "rev-parse", base)?.trim() ?? base;
+    const leaves: Leaf[] = [];
+    const add = (stop: string, files: readonly ScopeFile[]): void => {
+      for (const file of files) {
+        leaves.push({ key: tickKey(file.path, stop), stop, path: file.path, ...(file.from === undefined ? {} : { from: file.from }), owner: store.id });
+      }
+    };
+    if (head !== undefined && head !== "") {
+      for (const { sha, files } of this.#commitFiles(baseSha, head)) {
+        add(sha, files);
+      }
+    }
+    if (onDisk) {
+      add(stagedRef, parseNameStatus(gitOut(this.repo, "diff", "--cached", "--name-status", "-M") ?? ""));
+      add(workingRef, [...parseNameStatus(gitOut(this.repo, "diff", "--name-status", "-M") ?? ""), ...untrackedFiles(this.repo)]);
+    }
+    return leaves;
+  }
+
+  /** what of a half row has been read, by the id it is kept as: the row's
+      before side, and its file as the leaves read from the start leave it */
+  #since = new Map<string, string>();
+
+  sinceOfRow(
+    store: StoreLike,
+    row: string,
+    leaves: readonly string[],
+    ticked: ReadonlySet<string>,
+    half: Readonly<Record<string, string>>,
+    at: RowContext,
+  ): string | undefined {
+    const now = this.rowNow(store, row, at);
+    if (now === undefined) {
+      return undefined;
+    }
+    let after = now.before;
+    const read: string[] = [];
+    for (const key of leaves) {
+      if (!ticked.has(key) || half[key] !== undefined) {
+        break;
+      }
+      const leaf = this.rowNow(store, key, at);
+      if (leaf === undefined) {
+        break;
+      }
+      after = leaf.after;
+      read.push(`${key}=${leaf.id}`);
+    }
+    const cacheKey = `${store.id}\u0000${row}\u0000${now.id}\u0000${read.join(",")}`;
+    const kept = this.#since.get(cacheKey);
+    if (kept !== undefined) {
+      return kept;
+    }
+    const id = changeIdOf(now.before, after);
+    RepoReader.keepTicked(store.ticksFile, id, { before: now.before, after });
+    if (this.#since.size > 5_000) {
+      this.#since.clear();
+    }
+    this.#since.set(cacheKey, id);
+    return id;
+  }
+
+  /** each leaf looked at for being read through other ticks, by `store\0key`:
+      its id then, and the other ticks' - looked at again only once either is
+      something else, so one the reader unticks stays unticked */
+  #lookedAt = new Map<string, string>();
+
+  /**
+   * the leaves of a review read already, though not ticked as themselves -
+   * or ticked, and changed since - by what the file's ticks were of, alone
+   * or in runs (readTree.ts readRuns), judged as the page marks what changed
+   * since (nothingNew): a commit made of staged and working edits that were
+   * read, two read commits squashed into one, a fixup folded in, a file git
+   * stops pairing with its old name.
+   * Each looked at as it comes, as it changes and as the file's other ticks
+   * do - never by its own tick, so unticking it holds. Their ticks, to be kept
+   */
+  readElsewhere(
+    store: StoreLike,
+    leaves: readonly Leaf[],
+    ticked: ReadonlySet<string>,
+    half: Readonly<Record<string, string>>,
+    ticksOfPath: (path: string) => { key: string; ticksFile: string; id: string }[],
+    at: RowContext,
+  ): { key: string; sha: string }[] {
+    const found: { key: string; sha: string }[] = [];
+    for (const leaf of leaves) {
+      if (ticked.has(leaf.key) && half[leaf.key] === undefined) {
+        continue;
+      }
+      const ofFile = [...ticksOfPath(leaf.path), ...(leaf.from === undefined ? [] : ticksOfPath(leaf.from))];
+      const others = ofFile.filter((tick) => tick.key !== leaf.key);
+      if (others.length === 0) {
+        continue;
+      }
+      const now = this.rowNow(store, leaf.key, at);
+      const seen = `${store.id}\u0000${leaf.key}`;
+      const looked = `${now?.id ?? ""}|${others.map((tick) => tick.id).sort().join(",")}`;
+      if (now === undefined || this.#lookedAt.get(seen) === looked) {
+        continue;
+      }
+      if (this.#lookedAt.size > 20_000) {
+        this.#lookedAt.clear();
+      }
+      this.#lookedAt.set(seen, looked);
+      // its own tick, where it has one, is a part of what was read too
+      const kept = ofFile.flatMap(({ ticksFile, id }) => {
+        const sides = RepoReader.keptSides(ticksFile, id);
+        return sides === undefined ? [] : [{ id, ...sides }];
+      });
+      if (kept.some((tick) => tick.id === now.id) || readRuns(kept).some((run) => RepoReader.nothingNew(run, now))) {
+        RepoReader.keepTicked(store.ticksFile, now.id, now);
+        found.push({ key: leaf.key, sha: now.id });
+      }
+    }
+    return found;
+  }
+
+  /** what a tick was of, as kept beside its ticks file */
+  static keptSides(ticksFile: string, id: string): { before: string; after: string } | undefined {
+    try {
+      const read = JSON.parse(readFileSync(RepoReader.tickedFile(ticksFile, id), "utf8")) as { before?: unknown; after?: unknown };
+      return typeof read.before === "string" && typeof read.after === "string" ? { before: read.before, after: read.after } : undefined;
+    } catch {
+      return undefined;
+    }
   }
 }
 

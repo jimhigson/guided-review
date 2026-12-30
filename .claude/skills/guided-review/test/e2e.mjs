@@ -336,6 +336,10 @@ const ticksOnDisk = (id) => {
   }
 };
 
+/** whether a file's tick is in a review's ticks file: kept for the file
+    whole, or - a PR's - as its commits' or the disk's changes to it */
+const tickedOnDisk = (id, path) => ticksOnDisk(id).some((key) => key === path || key.endsWith(`:${path}`));
+
 const shellOf = (html) =>
   JSON.parse(readFileSync(html, "utf8").match(/id="shell">([\s\S]*?)<\/script>/)[1]).reviews;
 
@@ -1037,7 +1041,10 @@ const scenarioJ = async () => {
   await page.locator('.row[data-path="b.ts"] input.tick').check();
   await sleep(1500);
   const stored = JSON.parse(readFileSync(ticksFile, "utf8"));
-  check(S, "a tick is stored with what it was of", stored.some((entry) => entry.key === "a.ts" && typeof entry.sha === "string"), JSON.stringify(stored));
+  // a PR's reading is kept by its commits' files, and what is on the disk only
+  const headSha = sh("git rev-parse HEAD", repo).trim();
+  const shaOf = (key) => stored.find((entry) => entry.key === key)?.sha;
+  check(S, "a tick is stored with what it was of: the commit's change, and the edit on the disk", typeof shaOf(`${headSha}:a.ts`) === "string" && typeof shaOf("working:a.ts") === "string", JSON.stringify(stored));
   await page.reload();
   await page.waitForSelector(".row");
   await sleep(5000);
@@ -1097,8 +1104,8 @@ const scenarioJ = async () => {
   const cRead = await until(async () => !(await changedChip("c.ts")));
   check(S, "Mark read clears the mark, the file still ticked", cRead === true && (await isTicked("c.ts")));
   await sleep(1500);
-  const cEntry = JSON.parse(readFileSync(ticksFile, "utf8")).find((entry) => entry.key === "c.ts");
-  check(S, "...and the tick is of the file as it is now", typeof cEntry?.sha === "string", JSON.stringify(cEntry));
+  const cEntry = JSON.parse(readFileSync(ticksFile, "utf8")).find((entry) => entry.key === "working:c.ts");
+  check(S, "...and the tick is of the file as it is now - its edit on the disk read too", typeof cEntry?.sha === "string", JSON.stringify(JSON.parse(readFileSync(ticksFile, "utf8"))));
   await page.reload();
   await page.waitForSelector(".row");
   await sleep(5000);
@@ -2316,7 +2323,7 @@ const scenarioS = async () => {
   check(S, "the rebase is taken into the open page", rebuilt === true);
   await sleep(4000);
   const stored = JSON.parse(readFileSync(join(ROOT, id, "ticks.json"), "utf8")).map((entry) => entry.key ?? entry);
-  check(S, "the commits' rows' ticks follow them to what the rebase made of them", stored.length === 5 && !stored.some((key) => oldCommits.some((sha) => key.startsWith(sha))), JSON.stringify(stored));
+  check(S, "the commits' rows' ticks follow them to what the rebase made of them", stored.length === 3 && !stored.some((key) => oldCommits.some((sha) => key.startsWith(sha))), JSON.stringify(stored));
 
   // whole PR: the rebase changed both files' before and after - their hashes
   // - but not what the PR does to them
@@ -2341,7 +2348,7 @@ const scenarioS = async () => {
   await sleep(4000);
   await openCommit("feature: more b");
   const storedAgain = JSON.parse(readFileSync(join(ROOT, id, "ticks.json"), "utf8")).map((entry) => entry.key ?? entry);
-  check(S, "a commit amended with nothing changed keeps its row's tick", rebuiltAgain === true && (await isTicked("b.ts")) && !(await changed("b.ts")) && storedAgain.length === 5 && !storedAgain.some((key) => key.startsWith(before.slice(0, 7))), JSON.stringify(storedAgain));
+  check(S, "a commit amended with nothing changed keeps its row's tick", rebuiltAgain === true && (await isTicked("b.ts")) && !(await changed("b.ts")) && storedAgain.length === 3 && !storedAgain.some((key) => key.startsWith(before.slice(0, 7))), JSON.stringify(storedAgain));
 
   // and a real change to what the PR does still says so - ticked, marked
   await openCommit("all");
@@ -3231,7 +3238,7 @@ const scenarioAA = async () => {
   }, 15_000);
   const idOf = Object.fromEntries(shellOf(html).map((review) => [review.key, review.reviewId]));
   const stored = readFileSync(join(ROOT, idOf.two, "ticks.json"), "utf8");
-  check(S, "a PR ticked from another's view has every file it has now ticked", all === true && stored.includes('"e.ts"'), stored.replace(/\s+/g, ""));
+  check(S, "a PR ticked from another's view has every file it has now ticked", all === true && tickedOnDisk(idOf.two, "e.ts"), stored.replace(/\s+/g, ""));
   check(S, "no page errors", errors.length === 0, errors.slice(0, 3).join(" | "));
   await page.close();
   server.stop();
@@ -4977,7 +4984,9 @@ const scenarioAU = async () => {
    an old tick's id is of both sides whole and kept nothing of them: once the
    diff moved on, nothing said what changed since. What it was of is found
    again in git - here only the reflog has it, the commit amended since - so
-   the half tick shows what changed */
+   the half tick shows what changed. A review of one commit keeps its files'
+   ticks as they are; a PR's are of its commits' files (readTree.ts), and
+   its old ticks of files read whole a one-off migration's to carry over */
 const scenarioAT = async () => {
   const S = "AT";
   const { hashOf } = await import(`${SKILL}/src/sinceTicked.ts`);
@@ -4994,7 +5003,7 @@ const scenarioAT = async () => {
   write(repo, { "a.ts": "const a = 2;\nconst b = 1;\nconst extra = 3;\n" });
   sh("git add -A && git commit -q --amend -m feature", repo);
   const id = `at-${Date.now()}`;
-  const { html } = build(repo, "at", { meta: { title: "AT" }, groups: [{ title: "All", items: ["a.ts", "c.ts"].map((path) => ({ path, status: "M" })) }] }, `--mode pr --base main --head feature --id ${id}`);
+  const { html } = build(repo, "at", { meta: { title: "AT" }, groups: [{ title: "All", items: ["a.ts", "c.ts"].map((path) => ({ path, status: "M" })) }] }, `--mode commit --ref feature --id ${id}`);
   const ticksFile = join(ROOT, id, "ticks.json");
   mkdirSync(join(ROOT, id), { recursive: true });
   const legacy = `${hashOf(before)}:${createHash("sha256").update(ticked, "utf8").digest("hex")}`;
@@ -5515,7 +5524,7 @@ const scenarioAO = async () => {
   clearInterval(sampling);
   const after = seen.slice(seen.indexOf("ticked"));
   check(S, "a tick shows at once, and never flickers back", after.length > 10 && after.every((state) => state === "ticked"), JSON.stringify(seen));
-  check(S, "...and lands in the ticks file", ticksOnDisk(id).includes("c.ts"), JSON.stringify(ticksOnDisk(id)));
+  check(S, "...and lands in the ticks file", tickedOnDisk(id, "c.ts"), JSON.stringify(ticksOnDisk(id)));
   const otherRequests = asked.filter((each) => !/ \/(state|vs\/.*|mermaid\/.*|favicon\.ico)$/.test(each));
   check(S, "...with no request over http: it goes up the socket", otherRequests.length === 0, JSON.stringify(otherRequests));
 
@@ -5918,7 +5927,8 @@ const scenarioBE = async () => {
   await page.locator('.row[data-path="src/moved.ts"] input.tick').first().check();
   const stamped = await until(() => {
     const entries = existsSync(join(ROOT, id, "ticks.json")) ? JSON.parse(readFileSync(join(ROOT, id, "ticks.json"), "utf8")) : [];
-    return entries.length === 1 && String(entries[0].sha).startsWith("d1:") ? true : undefined;
+    // its commit's change and the edit on the disk, each kept with what it was of
+    return entries.length === 2 && entries.some((entry) => entry.key === "working:src/moved.ts") && entries.every((entry) => String(entry.sha).startsWith("d1:")) ? true : undefined;
   });
   check(S, "(the moved file read, its tick saying what it is of)", stamped === true);
 
@@ -6026,10 +6036,13 @@ const scenarioBF = async () => {
   server.stop();
 };
 
-/* ── BG: read whole, read in every commit ─────────────────────────────────
-   A PR's commit bar reads each commit on its own, but a file ticked reading
-   all of it has been read as it is now - so it is ticked in each commit it
-   changes in too. Unticked in one of them, it isn't read whole either */
+/* ── BG: what has been read is a tree ─────────────────────────────────────
+   Only a file's change in one commit (or what is staged, or only on the
+   disk) is kept as read. A file read whole is read when each of its
+   commits' changes is; ticking it ticks each of them, and unticking one
+   leaves it half. A commit is read when its files are, the PR when its
+   files are. A change remade - two read commits squashed, read edits
+   committed - is still read */
 const scenarioBG = async () => {
   const S = "BG";
   const repo = fresh("repo-bg");
@@ -6057,28 +6070,139 @@ const scenarioBG = async () => {
     await sleep(300);
   };
   const box = (path) => page.locator(`.row[data-path="${path}"] .row-head input.tick`).first();
+  const state = (path) => tickBoxOf(page, path).catch(() => "no row");
+  const becomes = async (path, want) => (await until(async () => ((await state(path)) === want ? true : undefined), 8_000)) === true;
+  const count = () => page.locator(".meter .count").innerText().then((text) => text.trim()).catch(() => "");
   await until(async () => ((await steps()).length === 3 ? true : undefined), 10_000);
 
+  // down: a file read whole is read in each commit
   await box("a.ts").check();
-  await until(() => (ticksOnDisk(id).includes("a.ts") ? true : undefined), 10_000);
+  await becomes("a.ts", "ticked");
   await read(first);
-  const inFirst = await until(async () => ((await tickBoxOf(page, "a.ts").catch(() => "")) === "ticked" ? true : undefined), 5_000);
-  check(S, "a file ticked reading all of it is ticked in each commit it changes in", inFirst === true, `${await current()}: a.ts ${await tickBoxOf(page, "a.ts").catch(() => "no row")}`);
-  check(S, "...and a file not ticked isn't", (await tickBoxOf(page, "b.ts").catch(() => "")) === "unticked", await tickBoxOf(page, "b.ts").catch(() => "no row"));
+  check(S, "a file ticked reading all of it is ticked in each commit it changes in", await becomes("a.ts", "ticked"), `${await current()}: a.ts ${await state("a.ts")}`);
+  check(S, "...and a file not ticked isn't", (await state("b.ts")) === "unticked", await state("b.ts"));
   await read(second);
-  check(S, "...the last commit too", (await tickBoxOf(page, "a.ts").catch(() => "")) === "ticked", `${await current()}: a.ts ${await tickBoxOf(page, "a.ts").catch(() => "no row")}`);
+  check(S, "...the last commit too", await becomes("a.ts", "ticked"), `${await current()}: a.ts ${await state("a.ts")}`);
+  check(S, "what is kept is each commit's change, not the file read whole", ticksOnDisk(id).length === 2 && !ticksOnDisk(id).includes("a.ts") && ticksOnDisk(id).every((key) => key.endsWith(":a.ts")), JSON.stringify(ticksOnDisk(id)));
 
+  // up: unticked in one commit, the file read whole is read in part
   await box("a.ts").uncheck();
-  await until(() => (!ticksOnDisk(id).includes("a.ts") ? true : undefined), 10_000);
-  check(S, "unticked in one commit, it stays unticked there", (await tickBoxOf(page, "a.ts").catch(() => "")) === "unticked", await tickBoxOf(page, "a.ts").catch(() => "no row"));
+  check(S, "unticked in one commit, it is unticked there", await becomes("a.ts", "unticked"), await state("a.ts"));
   await read("all");
-  check(S, "...and isn't ticked reading all of it either", (await tickBoxOf(page, "a.ts").catch(() => "")) === "unticked" && !ticksOnDisk(id).includes("a.ts"), `${await tickBoxOf(page, "a.ts").catch(() => "no row")} ${JSON.stringify(ticksOnDisk(id))}`);
+  check(S, "...and reading all of it, it is half read", await becomes("a.ts", "half"), await state("a.ts"));
+  await read(first);
+  check(S, "...still read in the commit it wasn't unticked in", await becomes("a.ts", "ticked"), await state("a.ts"));
+  await read(second);
+  await box("a.ts").check();
+  await read("all");
+  check(S, "a file read in every commit it changes in is read whole", await becomes("a.ts", "ticked"), await state("a.ts"));
+  check(S, "...and the PR counts it read", (await until(async () => ((await count()) === "1/2" ? true : undefined), 8_000)) === true, await count());
+
+  // ticked whole, the PR is read; each commit with it
+  await box("b.ts").check();
+  check(S, "every file read, the PR is read", (await until(async () => ((await count()) === "2/2" ? true : undefined), 8_000)) === true, await count());
+
+  // a change remade is still read: the two read commits squashed into one
+  sh("git reset -q --soft main && git commit -qm squashed", repo);
+  const squashed = sh("git rev-parse --short HEAD", repo).trim();
+  await until(async () => ((await steps()).some((label) => label.includes(squashed)) ? true : undefined), 30_000);
+  await read(squashed);
+  check(S, "two read commits squashed into one: the one is read", (await becomes("a.ts", "ticked")) && (await becomes("b.ts", "ticked")), `a.ts ${await state("a.ts")}, b.ts ${await state("b.ts")}`);
+  await read("all");
+  check(S, "...and the PR still is", (await until(async () => ((await count()) === "2/2" ? true : undefined), 8_000)) === true && (await state("a.ts")) === "ticked", `${await count()} a.ts ${await state("a.ts")}`);
+
+  // read edits committed: the commit made of them is read
+  write(repo, { "a.ts": "export const a = 3;\n" });
+  check(S, "an edit on the disk since: the file is half read", await becomes("a.ts", "half"), await state("a.ts"));
+  await box("a.ts").check();
+  await becomes("a.ts", "ticked");
+  sh("git commit -qam edited", repo);
+  const edited = sh("git rev-parse --short HEAD", repo).trim();
+  await until(async () => ((await steps()).some((label) => label.includes(edited)) ? true : undefined), 30_000);
+  await read(edited);
+  check(S, "read edits committed: the commit they make is read", await becomes("a.ts", "ticked"), await state("a.ts"));
+  await read("all");
+  check(S, "...and the file read whole still is", await becomes("a.ts", "ticked"), await state("a.ts"));
   check(S, "no page errors", errors.length === 0, errors.slice(0, 3).join(" | "));
   await page.close();
   server.stop();
 };
 
-const scenarios = { BG: scenarioBG, BF: scenarioBF, BE: scenarioBE, AU: scenarioAU, AT: scenarioAT, AS: scenarioAS, AR: scenarioAR, AQ: scenarioAQ, AP: scenarioAP, BD: scenarioBD, BC: scenarioBC, BB: scenarioBB, BA: scenarioBA, AO: scenarioAO, AN: scenarioAN, AM: scenarioAM, AL: scenarioAL, AK: scenarioAK, AJ: scenarioAJ, AI: scenarioAI, AH: scenarioAH, AG: scenarioAG, AF: scenarioAF, AE: scenarioAE, AD: scenarioAD, AC: scenarioAC, AB: scenarioAB, AA: scenarioAA, Z: scenarioZ, Y: scenarioY, X: scenarioX, W: scenarioW, V: scenarioV, U: scenarioU, T: scenarioT, S: scenarioS, R: scenarioR, Q: scenarioQ, P: scenarioP, O: scenarioO, N: scenarioN, M: scenarioM, L: scenarioL, K: scenarioK, J: scenarioJ, I: scenarioI, H: scenarioH, G: scenarioG, A: scenarioA, B: scenarioB, C: scenarioC, D: scenarioD, E: scenarioE, F: scenarioF };
+/* ── BH: every PR at once is its PRs' reading ─────────────────────────────
+   Every PR at once keeps nothing of its own: a file read there is read in
+   each PR it changes in - kept by that PR, as each of its commits' changes -
+   and a file is read there when each PR has read its part of it */
+const scenarioBH = async () => {
+  const S = "BH";
+  const repo = fresh("repo-bh");
+  gitInit(repo);
+  const commit = (files, message) => {
+    write(repo, files);
+    sh(`git add -A && git commit -qm '${message}'`, repo);
+    return sh("git rev-parse HEAD", repo).trim();
+  };
+  commit({ "README.md": "bh\n" }, "trunk");
+  sh("git checkout -qb one", repo);
+  const oneSha = commit({ "a.ts": "export const a = 1;\n" }, "one: add a");
+  sh("git checkout -qb two", repo);
+  const twoSha = commit({ "a.ts": "export const a = 2;\n", "b.ts": "export const b = 1;\n" }, "two: change a, add b");
+
+  const dir = fresh("stack-bh");
+  const entry = (key, base) => ({ key, label: key, title: key, url: "", base, head: key });
+  writeFileSync(join(dir, "stack.json"), JSON.stringify({ current: "two", entries: [entry("one", "main"), entry("two", "one")] }));
+  const item = (path, status) => ({ path, status, note: `${path} here` });
+  writeFileSync(join(dir, "one.groups.json"), JSON.stringify({ meta: { title: "one" }, groups: [{ title: "One", items: [item("a.ts", "A")] }] }));
+  writeFileSync(join(dir, "two.groups.json"), JSON.stringify({ meta: { title: "two" }, groups: [{ title: "Two", items: [item("a.ts", "M"), item("b.ts", "A")] }] }));
+  const html = join(ROOT, "bh.html");
+  sh(`node ${SKILL}/buildStack.ts --dir ${dir} --out ${html} --repo .`, repo);
+  const storeOf = (key) => shellOf(html).find((review) => (key === "all" ? review.aggregate === true : review.key === key))?.reviewId;
+  const keysIn = (key) => ticksOnDisk(storeOf(key));
+  const server = await serve(repo, html);
+  const { page, errors } = await open(server.port);
+  const state = (path) => tickBoxOf(page, path).catch(() => "no row");
+  const becomes = async (path, want) => (await until(async () => ((await state(path)) === want ? true : undefined), 10_000)) === true;
+  const go = async (key) => {
+    if (key === "all") {
+      await page.locator(".stack-bar .stack-all").click();
+    } else {
+      await page.goto(`http://127.0.0.1:${server.port}/?review=${key}`);
+    }
+    await page.waitForSelector(".row", { state: "attached" });
+    await sleep(800);
+  };
+  await page.goto(`http://127.0.0.1:${server.port}/?review=two`);
+  await page.waitForSelector(".row", { state: "attached" });
+  check(S, "(the stack has every PR at once)", storeOf("all") !== undefined, JSON.stringify(shellOf(html).map((review) => review.key)));
+
+  // down: read in every PR at once, read in each PR it changes in
+  await go("all");
+  await page.locator('.row[data-path="a.ts"] .row-head input.tick').first().check();
+  await becomes("a.ts", "ticked");
+  await go("one");
+  check(S, "a file ticked reading every PR at once is ticked in each PR it changes in", await becomes("a.ts", "ticked"), await state("a.ts"));
+  await go("two");
+  check(S, "...the PR above too", await becomes("a.ts", "ticked"), await state("a.ts"));
+  check(S, "...kept by each PR, as its commits' changes", JSON.stringify(keysIn("one")) === JSON.stringify([`${oneSha}:a.ts`]) && JSON.stringify(keysIn("two")) === JSON.stringify([`${twoSha}:a.ts`]), `${JSON.stringify(keysIn("one"))} ${JSON.stringify(keysIn("two"))}`);
+  check(S, "every PR at once keeps nothing of its own", keysIn("all").length === 0, JSON.stringify(keysIn("all")));
+
+  // up: read in a PR, read in every PR at once
+  await page.locator('.row[data-path="b.ts"] .row-head input.tick').first().check();
+  await becomes("b.ts", "ticked");
+  await go("all");
+  check(S, "a file read in the PR it is in is read in every PR at once", await becomes("b.ts", "ticked"), await state("b.ts"));
+  // PR one read through, its one chapter folds: cleared from its header
+  await go("one");
+  await page.getByRole("button", { name: "Clear ticks" }).click();
+  await becomes("a.ts", "unticked");
+  check(S, "(PR one keeps nothing read)", keysIn("one").length === 0, JSON.stringify(keysIn("one")));
+  await go("all");
+  check(S, "a file one PR hasn't read is half read in every PR at once", await becomes("a.ts", "half"), await state("a.ts"));
+  check(S, "no page errors", errors.length === 0, errors.slice(0, 3).join(" | "));
+  await page.close();
+  server.stop();
+};
+
+const scenarios = { BH: scenarioBH, BG: scenarioBG, BF: scenarioBF, BE: scenarioBE, AU: scenarioAU, AT: scenarioAT, AS: scenarioAS, AR: scenarioAR, AQ: scenarioAQ, AP: scenarioAP, BD: scenarioBD, BC: scenarioBC, BB: scenarioBB, BA: scenarioBA, AO: scenarioAO, AN: scenarioAN, AM: scenarioAM, AL: scenarioAL, AK: scenarioAK, AJ: scenarioAJ, AI: scenarioAI, AH: scenarioAH, AG: scenarioAG, AF: scenarioAF, AE: scenarioAE, AD: scenarioAD, AC: scenarioAC, AB: scenarioAB, AA: scenarioAA, Z: scenarioZ, Y: scenarioY, X: scenarioX, W: scenarioW, V: scenarioV, U: scenarioU, T: scenarioT, S: scenarioS, R: scenarioR, Q: scenarioQ, P: scenarioP, O: scenarioO, N: scenarioN, M: scenarioM, L: scenarioL, K: scenarioK, J: scenarioJ, I: scenarioI, H: scenarioH, G: scenarioG, A: scenarioA, B: scenarioB, C: scenarioC, D: scenarioD, E: scenarioE, F: scenarioF };
 try {
   browser = await chromium.launch();
   readerPage = browser.newPage.bind(browser);

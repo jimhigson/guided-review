@@ -69,6 +69,7 @@ type PayloadSlice = {
 import { forkBaseOf } from "./forkPoint.ts";
 import { nameOfCommit } from "./reviewAssembly.ts";
 import { gitOut, type HeldNow, RepoReader, sha256, type ShellReview } from "./repoRead.ts";
+import { leavesUnder } from "./readTree.ts";
 import { type RepoSnapshot, RepoSnapshots } from "./repoSnapshots.ts";
 import { ActionOutputReader } from "./actionOutputs.ts";
 import { requireInstalled } from "./installed.ts";
@@ -2107,6 +2108,10 @@ const shaOfEntry = (entry: unknown): string | undefined =>
     judging of them - key to the id each half one was ticked as */
 const ticksSeen = new Map<string, unknown[]>();
 const halfSeen = new Map<string, Record<string, string>>();
+/** per review whose reading is kept by its leaves (readTree.ts), or is
+    every PR at once: the last snapshot's roll-up of it - what its page is
+    sent - and each of its rows' leaves */
+const readSeen = new Map<string, { ticks: Record<string, true>; marks: Record<string, string>; leafRows: Record<string, string[]> }>();
 /** ticks being moved on with a save of the reader's own: never half meanwhile */
 const restamping = new Map<string, Set<string>>();
 
@@ -2115,6 +2120,16 @@ const restamping = new Map<string, Set<string>>();
     half mark stands only while its tick is the one judged: one read again,
     or ticked again from elsewhere, since is read until judged again */
 const publishTicks = (store: ReviewStore): void => {
+  const read = readSeen.get(store.id);
+  if (read !== undefined) {
+    // read by its leaves: as the snapshot rolled it up, a row with a leaf
+    // being moved on with a save never half meanwhile
+    const moving = restamping.get(store.id);
+    const movingRow = (row: string): boolean => moving !== undefined && (moving.has(row) || (read.leafRows[row] ?? []).some((leaf) => moving.has(leaf)));
+    liveHub.setReview(store.id, "ticks", read.ticks);
+    liveHub.setReview(store.id, "marks", Object.fromEntries(Object.entries(read.marks).filter(([key]) => !movingRow(key))));
+    return;
+  }
   const entries = ticksSeen.get(store.id);
   const half = halfSeen.get(store.id);
   if (entries === undefined || half === undefined) {
@@ -2196,6 +2211,23 @@ ReviewStore.ownSave = (store, keys, was, now) => {
     const sha = shaOfEntry((ticksSeen.get(store.id) ?? []).find((entry) => keyOfEntry(entry) === key));
     return sha === undefined ? [] : [{ key, sha }];
   });
+  // read by its leaves: a file read whole whose save makes its first
+  // working edit has that edit read too - the reader's own is no news
+  const read = readSeen.get(store.id);
+  const row = keys[0];
+  const working = row === undefined ? undefined : `${workingRef}:${row}`;
+  if (read !== undefined && row !== undefined && working !== undefined && was !== now && read.ticks[row] === true && read.marks[row] === undefined && !ticked.some((each) => each.key === working)) {
+    const moving = restamping.get(store.id) ?? new Set<string>();
+    restamping.set(store.id, moving);
+    moving.add(row);
+    publishTicks(store);
+    void (async () => {
+      await settleTicks(store, (entries) => [...entries.filter((entry) => keyOfEntry(entry) !== working), working]);
+      await reviewPage.snapshots.fresh(store.id).catch(() => undefined);
+      moving.delete(row);
+      publishTicks(store);
+    })();
+  }
   if (ticked.length === 0 || was === now) {
     return;
   }
@@ -2366,7 +2398,17 @@ reviewPage.snapshots.onSnapshot((snapshot, started) => {
     const at = snapshot.stores[store.id];
     if (at !== undefined && started >= judgingFrom) {
       halfSeen.set(store.id, at.half);
+      if (at.read === undefined) {
+        readSeen.delete(store.id);
+      } else {
+        readSeen.set(store.id, { ...at.read, leafRows: at.leafRows ?? {} });
+      }
       publishTicks(store);
+    }
+    // leaves read already through other ticks of their file: kept as read
+    if (at?.carry !== undefined && at.carry.length > 0) {
+      const carry = at.carry;
+      void settleTicks(store, (entries) => [...entries.filter((entry) => !carry.some((each) => each.key === keyOfEntry(entry))), ...carry]);
     }
   }
 });
@@ -2395,6 +2437,7 @@ const pageGone = (): void => {
   liveSockets -= 1;
   if (liveSockets === 0) {
     halfSeen.clear();
+    readSeen.clear();
     for (const store of reviewPage.stores()) {
       liveHub.setReview(store.id, "ticks", undefined);
       liveHub.setReview(store.id, "marks", undefined);
@@ -2407,6 +2450,55 @@ const pageGone = (): void => {
 
 /** done: an action's answer */
 const done = (status: number, result: unknown = { ok: true }): ActionResult => ({ status, result });
+
+/**
+ * ticking in a review whose reading is kept by its leaves, or every PR at
+ * once (readTree.ts): what is ticked - a row, a leaf, all of it - is the
+ * leaves under it, each in the store of the PR it is of. Answered once the
+ * roll-up of what was ticked has gone out, so the page never sees its own
+ * tick undone meanwhile. Unticked, a file's stale ticks in that store go
+ * too - of commits remade since, staged or working edits since committed -
+ * so nothing reads it as read through them again
+ */
+const tickLeaves = (store: ReviewStore, on: boolean, all: boolean, keys: string[]): Promise<ActionResult> =>
+  (async () => {
+    const snapshot = await reviewPage.snapshots.fresh(store.id);
+    const at = snapshot.stores[store.id];
+    const leafRows = new Map(Object.entries(at?.leafRows ?? {}).map(([row, leaves]) => [row, { leaves }]));
+    const leaves = all ? (at?.leaves ?? []) : leavesUnder(keys, leafRows);
+    const owners = at?.owners;
+    const stores = new Map(reviewPage.stores().map((each) => [each.id, each]));
+    const byOwner = new Map<ReviewStore, string[]>();
+    if (all && !on) {
+      // nothing at all read: every store it is read from, emptied
+      for (const id of owners === undefined ? [store.id] : new Set(Object.values(owners))) {
+        const owner = stores.get(id);
+        if (owner !== undefined) {
+          byOwner.set(owner, []);
+        }
+      }
+    }
+    for (const leaf of leaves) {
+      const owner = stores.get(owners?.[leaf] ?? store.id) ?? store;
+      byOwner.set(owner, [...(byOwner.get(owner) ?? []), leaf]);
+    }
+    for (const [owner, ofOwner] of byOwner) {
+      const current = new Set(snapshot.stores[owner.id]?.leaves ?? []);
+      const paths = new Set(ofOwner.map(RepoReader.pathOfKey));
+      await settleTicks(owner, (entries) => {
+        if (all && !on) {
+          return [];
+        }
+        const kept = entries.filter((entry) => {
+          const key = keyOfEntry(entry) ?? "";
+          return !ofOwner.includes(key) && (on || current.has(key) || !paths.has(RepoReader.pathOfKey(key)));
+        });
+        return on ? [...kept, ...ofOwner] : kept;
+      });
+    }
+    const after = (await reviewPage.snapshots.fresh(store.id)).stores[store.id];
+    return done(200, { ticked: on ? leaves.length : 0, total: after?.leaves?.length ?? leaves.length });
+  })();
 
 /**
  * the page's actions on its review's own state - only ever over the socket.
@@ -2425,6 +2517,13 @@ const liveAction = (action: string, store: ReviewStore | undefined, args: Record
   if (action === "tick") {
     const on = args.on === true;
     return (async () => {
+      // whether its reading is kept by its leaves is the snapshot's to say
+      if (!halfSeen.has(store.id)) {
+        await reviewPage.snapshots.fresh(store.id).catch(() => undefined);
+      }
+      if (readSeen.has(store.id)) {
+        return tickLeaves(store, on, args.all === true, Array.isArray(args.keys) ? args.keys.filter((key): key is string => typeof key === "string") : []);
+      }
       const rows = args.all === true ? ((await reviewPage.snapshots.fresh()).stores[store.id]?.rows ?? []) : [];
       const keys = new Set(Array.isArray(args.keys) ? args.keys.filter((key): key is string => typeof key === "string") : on ? rows : []);
       await settleTicks(store, (entries) => {
@@ -2447,7 +2546,9 @@ const liveAction = (action: string, store: ReviewStore | undefined, args: Record
   }
   // what a tick was of, both sides - the id is the one its mark says
   if (action === "ticked-sides") {
-    const sides = store.readTicked(String(args.id ?? ""));
+    // every PR at once's half leaves were ticked in their own PRs
+    const id = String(args.id ?? "");
+    const sides = store.readTicked(id) ?? reviewPage.stores().map((each) => each.readTicked(id)).find((each) => each !== undefined);
     return Promise.resolve(sides === undefined ? done(404, { error: "not kept" }) : done(200, sides));
   }
   const notes = store.notesNow();

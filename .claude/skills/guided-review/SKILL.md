@@ -44,6 +44,7 @@ in the middle:
 | `buildPage.ts` | bundles `src/` to the one script and one stylesheet `build.ts` inlines |
 | `serve.ts` | serves the built page — how a review is normally delivered; its editors become editable and save back to the working tree |
 | `repoRead.ts` | everything the server reads from git about the checkout and its reviews: which review it is, held edits, pushes, scope, commit stops, what changed since it was ticked |
+| `readTree.ts` | what has been read, as a tree: each file's change in each commit is all that is kept, and a file read whole, a commit, a PR and every PR at once are worked out from those (see "What has been read is a tree") |
 | `repoWorker.ts`, `repoSnapshots.ts` | `repoRead.ts` run off the server's main thread: a snapshot of the checkout, worked out again only where what it reads from moved, that the server answers the page from (see "How the page loads") |
 | `test/e2e.mjs` | end-to-end checks of a served review in headless Chromium, against throwaway repos (`pnpm test:e2e`). Run it before committing any change to the skill |
 | `fixtures/commitStack.sh` | a throwaway stack of 2 PRs × 5 commits, for trying a per-commit review |
@@ -381,7 +382,8 @@ the served checkout moves onto - detached - so the edit lands in its files,
 committed or amended into the PR from the commit bar when the reader is
 happy. Staged changes, and the every-PR review read whole, stay
 read-only. Notes, replies and ticks work in every review — each has its own
-`notes.json`/`ticks.json` under its own id, so `awaitNotes.ts`/`reply.ts`
+`notes.json`/`ticks.json` under its own id (the every-PR review's ticks are
+its PRs', kept in theirs), so `awaitNotes.ts`/`reply.ts`
 point at whichever review's store the note belongs to. Each PR's pill ends
 in a **…** menu (a popover, for actions on the PR itself rather than on
 reading it) whose **Switch working copy to here** runs `gh stack checkout <branch>` in the served checkout.
@@ -740,7 +742,9 @@ heading and the commits sit under them.
 **A tick is against a file of a commit**, not just a file. Reading every
 commit at once, ticking a file marks it in every commit it appears in (and in
 the every-PR review, across the PRs too), so the reading order still empties
-as you go; reading one commit, the tick is that commit's alone. A commit's
+as you go; reading one commit, the tick is that commit's alone. A PR read
+whole keeps its reading the same way, by its commits' files: see "What has
+been read is a tree". A commit's
 rows don't save to disk - nothing on disk is that file as that commit had it -
 but they are editable: an edit is held against that commit, to be committed
 or amended into it from the commit bar (see "Editing any PR"), and a tick
@@ -904,12 +908,37 @@ others degrade safely to read-only-with-notes.
   (the `read-stop` action), and kept as they are from then on. Working rows are editable and save to disk.
   Staged rows are read-only and say where to edit instead. A commit's rows
   hold their edits against it (see "Editing any PR"). A reload on a stop
-  comes back to it. A file ticked in "all", and not changed since, is
-  ticked in every stop it is in: read as it is now, each commit's part of
-  it has been read (`stopRowsWhole`, laid over the server's ticks in
-  `ticks.ts`). Unticking it in a stop unticks it in "all" too, or it would
-  stay ticked there. A stop's own tick is that stop's alone. A review
-  authored commit by commit keeps its own bar instead.
+  comes back to it. A review authored commit by commit keeps its own bar
+  instead.
+- **What has been read is a tree.** The only thing kept is a *leaf*: one
+  file's change in one stop - a commit (`<sha>:<path>`), what is staged
+  (`staged:<path>`), what is only on the disk (`working:<path>`), review
+  edits (`held:...`). Everything above a leaf is worked out from the leaves
+  under it, never kept (`readTree.ts`, in every snapshot):
+  - a file read whole - its row in "all" - is read when each of its
+    changes is, unread when none is ticked, else **half**: read in part, or
+    read and changed since. A file renamed in one commit is the same file
+    in the commits before it, under its old name
+  - a commit is read when its files are, a PR when its rows are
+  - every PR at once keeps nothing of its own: a file there is read when
+    each PR has read its part of it
+  Ticking anything ticks every leaf under it, in the store of the PR whose
+  commit it is; unticking a leaf leaves the file it is of half. A half
+  file's diff marks what of it hasn't been read: the server keeps, as the
+  half row's mark, the file as the leaves read from the start leave it
+  (`sinceOfRow`). Only a review of a branch against a base, read whole,
+  keeps its reading this way - one with no base, or read commit by commit,
+  has its rows for leaves already.
+- **A change remade is still read.** A leaf with no tick of its own - or
+  ticked, and changed since - is read where ticks of its file already read
+  it (`readElsewhere`): a tick of the very same change, or one or a run of
+  them (`readRuns` in `readTree.ts`) its diff marks nothing on as changed
+  since, judged as the page marks it (`nothingNew`). So two read commits
+  squashed into one, a read fixup folded in, read staged and working edits
+  committed, and a file git stops pairing with its old name all stay read,
+  and the tick is kept as the new leaf's. Each leaf is looked at as it comes and as
+  its file's other ticks change - never by its own tick, so unticking it
+  holds.
 - **Read, then changed:** a tick is of a *change*, not of a file. Its id
   (`sha` in `ticks.json`) is a hash of the diff's hunks: the lines each hunk
   takes out and puts in, in order. It leaves out where they sit and the
@@ -984,8 +1013,11 @@ Serving buys three things a file (or a published page) can't have:
   `<store>/ticks.json` — so it survives a rebuild into a different scratchpad
   or onto a different port, two tabs on one review agree, and **you can read
   how far the reading has got** (`cat <store>/ticks.json`) rather than having
-  to ask. Write it yourself, plain keys (`["a.ts"]`), and the page takes
-  them up at once. Unserved, ticks fall back to localStorage keyed by review id.
+  to ask. A PR's holds its commits' files (`<sha>:<path>`, `working:<path>`),
+  not files read whole - see "What has been read is a tree". Write it
+  yourself, plain keys (`["a.ts"]`), and the page takes them up at once: a
+  file read whole is ticked as each of its commits' changes. Unserved, ticks
+  fall back to localStorage keyed by review id.
 
 `<store>` is `<the html's directory>/<review id>/`, and holds all four of
 `ticks.json`, `notes.json`, `notes.md` and `token`. `serve.ts` prints it at
@@ -1623,9 +1655,13 @@ file being read. So:
   place**, the server's `rowSides` (`repoRead.ts`): what a row shows now,
   from the build, the disk, git and every PR's kept edits - review-edit
   rows, commit-bar stops and files come into the scope since included. The
-  page works out no half tick of its own. The reader's own save of a file
-  they had read moves its tick on (`restampOwnSave`): their edit is no news
-  to them.
+  page works out no half tick of its own, nor a row's state from its
+  leaves: the snapshot rolls them up (`readByLeaves` in `repoWorker.ts`)
+  and sends the review's `ticks` and `marks` from that, and a `tick` of a
+  review kept by leaves is answered once that has gone out (`tickLeaves`).
+  The reader's own save of a file they had read moves its tick on
+  (`restampOwnSave`), or - a file read whole, and the save its first edit
+  on the disk - ticks its new working leaf: their edit is no news to them.
 
 ### How the page loads, and what waits on what
 

@@ -26,8 +26,10 @@ import {
   scopeNews,
   type StoreLike,
 } from "./repoRead.ts";
+import { type Leaf, rollUp, type RowLeaves, rowsOfLayers, rowsOfLeaves } from "./readTree.ts";
 import { type RepoSnapshot, type SnapshotAsk, type StoreSnapshot } from "./repoSnapshots.ts";
 import { matchRewritten } from "./stackEdit.ts";
+import { workingRef, stagedRef } from "./src/ReviewPayload.ts";
 
 const reader = new RepoReader((workerData as { repo: string }).repo);
 const repo = reader.repo;
@@ -122,7 +124,58 @@ const cache: {
   stops: Map<string, { key: string; stops: StoreSnapshot["stops"] }>;
   /** per store: its ticks judged (repoRead.ts ticksJudged), and what at */
   judged: Map<string, { key: string; half: Record<string, string> }>;
-} = { refsKey: "", shellVersion: -1, global: undefined, perStore: new Map(), worktreeKey: "", stops: new Map(), judged: new Map() };
+  /** per store kept by its leaves: them, and each row's, and what at */
+  leaves: Map<string, { key: string } & LeafRows>;
+} = { refsKey: "", shellVersion: -1, global: undefined, perStore: new Map(), worktreeKey: "", stops: new Map(), judged: new Map(), leaves: new Map() };
+
+/** a review's leaves (readTree.ts), each row's - and each row's of its
+    commits alone, which is what every PR at once reads of it */
+type LeafRows = { leaves: Leaf[]; rows: Map<string, RowLeaves>; commitRows: Map<string, RowLeaves> };
+
+const reviewOf = (store: StoreLike) => reader.shellReviews().find((review) => review.reviewId === store.id);
+
+/** a review whose reading is kept by its leaves: one of a branch against a
+    base, read whole - a PR, a layer of a stack. Not one read commit by
+    commit, whose rows are its commits' already, nor every PR at once */
+const keepsLeaves = (store: StoreLike): boolean => store.baseRef !== undefined && !store.perCommit && reviewOf(store)?.aggregate !== true;
+
+/** every PR at once, read whole: its reading is its PRs', kept by theirs */
+const readsLayers = (store: StoreLike): boolean => reviewOf(store)?.aggregate === true && !store.perCommit && stores.some(keepsLeaves);
+
+/** the PRs every PR at once is made of, bottom first */
+const layerStores = (): StoreLike[] =>
+  reader
+    .shellReviews()
+    .filter((review) => review.aggregate !== true)
+    .flatMap((review) => stores.filter((store) => store.id === review.reviewId && keepsLeaves(store)));
+
+/** a review's leaves as they are now - worked out again only as the refs,
+    the disk (its checkout there) or where it is read from move */
+const leavesFor = (store: StoreLike): LeafRows => {
+  const onDisk = store.id === (cache.global?.editable ?? reader.editable()).reviewId;
+  const base = cache.perStore.get(store.id)?.baseNow ?? store.baseSha;
+  const key = `${cache.refsKey}|${onDisk ? cache.worktreeKey : ""}|${base}|${store.headSha ?? ""}|${store.head ?? ""}`;
+  const kept = cache.leaves.get(store.id);
+  if (kept?.key === key) {
+    return kept;
+  }
+  const leaves = reader.leavesOf(store, base, onDisk);
+  const made = {
+    key,
+    leaves,
+    rows: rowsOfLeaves(leaves),
+    commitRows: rowsOfLeaves(leaves.filter((leaf) => leaf.stop !== stagedRef && leaf.stop !== workingRef)),
+  };
+  cache.leaves.set(store.id, made);
+  return made;
+};
+
+/** each row's leaves, for a review whose reading is kept by leaves - its
+    own, or every PR at once's, its PRs' - else undefined */
+const rowLeavesFor = (store: StoreLike): Map<string, RowLeaves> | undefined =>
+  keepsLeaves(store) ? leavesFor(store).rows
+  : readsLayers(store) ? rowsOfLayers(layerStores().map((layer) => leavesFor(layer).commitRows))
+  : undefined;
 
 /** what a store's rows are judged against, as the last snapshot read it */
 const contextOf = (store: StoreLike): RowContext => {
@@ -243,6 +296,7 @@ const snapshot = (ask: SnapshotAsk): RepoSnapshot => {
       news: facts === undefined || at.scope === null ? [] : scopeNews(facts, at.scope),
     };
   }
+  readByLeaves(out, wanted);
   return {
     ...global,
     stores: out,
@@ -251,6 +305,96 @@ const snapshot = (ask: SnapshotAsk): RepoSnapshot => {
     headFile,
     headText,
   };
+};
+
+/**
+ * the reading of each review kept by its leaves, and of every PR at once,
+ * worked out from them (readTree.ts): each row read, half or unread by its
+ * leaves; how far the review has got; and the leaves read already through
+ * other ticks of their file (repoRead.ts readElsewhere), for their review's
+ * store to keep
+ */
+const readByLeaves = (out: Record<string, StoreSnapshot>, wanted: ReadonlySet<string>): void => {
+  const leafStores = stores.filter(keepsLeaves);
+  if (leafStores.length === 0) {
+    return;
+  }
+  // every leaf review's ticks, and by the file each is of
+  const tickedOf = new Map<string, Set<string>>();
+  const ofPath = new Map<string, { key: string; ticksFile: string; id: string }[]>();
+  for (const store of leafStores) {
+    const keys = new Set<string>();
+    for (const entry of RepoReader.ticksIn(store.ticksFile)) {
+      const { key, sha } = (typeof entry === "object" && entry !== null ? entry : { key: entry }) as { key?: unknown; sha?: unknown };
+      if (typeof key !== "string") {
+        continue;
+      }
+      keys.add(key);
+      if (typeof sha === "string" && sha.startsWith("d1:")) {
+        const path = RepoReader.pathOfKey(key);
+        ofPath.set(path, [...(ofPath.get(path) ?? []), { key, ticksFile: store.ticksFile, id: sha }]);
+      }
+    }
+    tickedOf.set(store.id, keys);
+  }
+  const halfOf = (store: StoreLike): Record<string, string> => out[store.id]?.half ?? {};
+  const roll = (store: StoreLike, rowLeaves: Map<string, RowLeaves>, ticked: Set<string>, half: Record<string, string>): void => {
+    const at = out[store.id];
+    if (at === undefined) {
+      return;
+    }
+    const first = rollUp(at.rows, rowLeaves, ticked, half, {});
+    // what of each half row has been read, for its page to show what hasn't -
+    // for a review a page is showing
+    const since =
+      wanted.has(store.id) ?
+        Object.fromEntries(
+          first.halfRows.flatMap((row) => {
+            const id = reader.sinceOfRow(store, row, rowLeaves.get(row)?.leaves ?? [], ticked, half, contextOf(store));
+            return id === undefined ? [] : [[row, id] as const];
+          }),
+        )
+      : {};
+    const read = Object.keys(since).length === 0 ? first : rollUp(at.rows, rowLeaves, ticked, half, since);
+    at.read = { ticks: read.ticks, marks: read.marks };
+    at.leafRows = Object.fromEntries([...rowLeaves].map(([row, { leaves }]) => [row, leaves]));
+    at.progress = read.progress;
+  };
+  for (const store of leafStores) {
+    const { leaves, rows } = leavesFor(store);
+    const ticked = tickedOf.get(store.id) ?? new Set<string>();
+    const half = halfOf(store);
+    const at = out[store.id];
+    if (at === undefined) {
+      continue;
+    }
+    const carried = reader.readElsewhere(store, leaves, ticked, half, (path) => ofPath.get(path) ?? [], contextOf(store));
+    if (carried.length > 0) {
+      at.carry = carried;
+    }
+    at.leaves = leaves.map((leaf) => leaf.key);
+    roll(store, rows, ticked, half);
+  }
+  for (const store of stores.filter(readsLayers)) {
+    const layers = layerStores();
+    const ticked = new Set(layers.flatMap((layer) => [...(tickedOf.get(layer.id) ?? [])]));
+    const half = Object.assign({}, ...layers.map(halfOf)) as Record<string, string>;
+    const at = out[store.id];
+    if (at === undefined) {
+      continue;
+    }
+    const owners: Record<string, string> = {};
+    for (const layer of layers) {
+      for (const leaf of leavesFor(layer).leaves) {
+        if (leaf.stop !== stagedRef && leaf.stop !== workingRef) {
+          owners[leaf.key] = layer.id;
+        }
+      }
+    }
+    at.owners = owners;
+    at.leaves = Object.keys(owners);
+    roll(store, rowsOfLayers(layers.map((layer) => leavesFor(layer).commitRows)), ticked, half);
+  }
 };
 
 type Inbound =
@@ -267,7 +411,7 @@ const answer = (message: Exclude<Inbound, { type: "shell" | "refresh" }>): unkno
     return undefined;
   }
   return message.type === "settle" ?
-      reader.settleTicks(store, message.entries, contextOf(store))
+      reader.settleTicks(store, message.entries, contextOf(store), keepsLeaves(store) ? leavesFor(store).rows : undefined)
     : reader.restampOwnSave(store, message.key, message.sha, message.was, message.now, contextOf(store));
 };
 
