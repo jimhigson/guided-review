@@ -12,7 +12,7 @@
 
 import { retakeRows } from "./followReview.ts";
 import { liveEditors } from "./liveEditors.ts";
-import { activeReview, activeReviewIsEditable, committedSides, server, shell, sides, stats } from "./payload.ts";
+import { activeReview, activeReviewIsEditable, committedSides, server, shell, sides, stats, takeEntry } from "./payload.ts";
 import { type EditIndex, type ShellReview, stackSignature } from "./ReviewPayload.ts";
 import { resetHolds } from "./heldSync.ts";
 import { resetStops } from "./stopSync.ts";
@@ -120,7 +120,7 @@ export const followStack = (part: StackState | null | undefined): boolean => {
     if ((was.headSha !== entry.headSha || was.baseSha !== entry.baseSha) && was.block !== undefined) {
       document.getElementById(was.block)?.remove();
     }
-    return Object.assign(was, entry);
+    return takeEntry(was, entry);
   });
   if (!next.includes(activeReview)) {
     activeReview.leftStack = true;

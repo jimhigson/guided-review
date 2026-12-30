@@ -204,12 +204,25 @@ export const selectReview = (key: string): void => {
   selectCommit(wanted !== undefined && commits.some((commit) => commit.sha === wanted) ? wanted : undefined);
 };
 
+/** a PR's entry in the page made what the server says it is now, in place:
+    what it no longer says goes - a flag the build stopped setting, as
+    `unordered` once a reading order is written for it - rather than staying
+    from before. Only what the page says of it itself (`leftStack`) stays */
+export const takeEntry = (target: ShellReview, entry: ShellReview): ShellReview => {
+  for (const key of Object.keys(target) as (keyof ShellReview)[]) {
+    if (!(key in entry) && key !== "leftStack") {
+      delete target[key];
+    }
+  }
+  return Object.assign(target, entry);
+};
+
 /** the review's build as the server has it now (followReview.ts): what the
     payload says beyond its chapters and rows - its refs, moved code, links,
     images, commits - taken in over what the page had. Its rows and chapters
     are state of their own, and stay as they are */
 export const takeBuilt = (shellEntry: ShellReview, built: Omit<ReviewPayload, "groups" | "sides" | "stats">): void => {
-  Object.assign(activeReview, shellEntry);
+  takeEntry(activeReview, shellEntry);
   payload = { ...built, groups: payload.groups, sides, stats };
   ({ meta, moves, renamedFrom, leftOut, links, images, repoRoot, conflict, packages, packageScope } = payload);
   composeStops();

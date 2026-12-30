@@ -307,7 +307,9 @@ stack, in either of two shapes:
   stack - is in the page anyway: its files in path order, one chapter per
   directory, no notes, and its pill says **!generated notes** (*awaiting review*
   when an instructions file exists). It gets its own reading order as soon
-  as someone writes its groups json and rebuilds. The page opens (with no
+  as someone writes its groups json and rebuilds, and an open page drops
+  the label then, whether it is reading that PR or another: each PR's
+  entry is taken as the server has it, and nothing it no longer says stays. The page opens (with no
   `?review=` in its url) on the trunk-most PR that has a reading order, so
   a PR in path order is never where a review starts. A local stack needs no
   remote at all: with no `origin` the trunk is the local branch and nothing

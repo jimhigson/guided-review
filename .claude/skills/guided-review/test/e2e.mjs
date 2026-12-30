@@ -2528,7 +2528,28 @@ const scenarioU = async () => {
   const bubble = await until(() => step("#1").locator(".note-bubble.is-from-you").count(), 20_000);
   check(S, "a PR with a comment on it shows a bubble on its pill", bubble === 1);
   check(S, "...and a PR without one doesn't", (await step("#3").locator(".note-bubble").count()) === 0);
-  check(S, "no page errors", errors.length === 0, errors.slice(0, 3).join(" | "));
+
+  // a reading order written for #3 while it is open - read on one page, in
+  // the bar of another - and the stack built again: neither says any more
+  // that it has none
+  await page.goto(`http://127.0.0.1:${server.port}/?review=3`);
+  await page.waitForSelector(".row", { state: "attached" });
+  const elsewhere = await open(server.port);
+  await elsewhere.page.goto(`http://127.0.0.1:${server.port}/?review=2`);
+  await elsewhere.page.waitForSelector(".row", { state: "attached" });
+  const saysNone = async (on) => on.locator(".stack-step", { has: on.locator(".stack-number", { hasText: /^#3$/ }) }).locator(".stack-unordered").count();
+  check(S, "(both pages say #3 has no notes yet)", (await saysNone(page)) === 1 && (await saysNone(elsewhere.page)) === 1, `${await saysNone(page)} ${await saysNone(elsewhere.page)}`);
+  const uiFiles = sh(`${SKILL}/changedFiles.sh pr api ui`, repo).trim().split("\n").map((line) => line.split("\t"));
+  writeFileSync(join(dir, "3.groups.json"), JSON.stringify({ meta: { title: "ui" }, groups: [{ title: "ui, as written", items: uiFiles.map(([status, path]) => ({ path, status: status.charAt(0), note: "written" })) }] }));
+  sh(`node ${SKILL}/buildStack.ts --dir ${dir} --out ${html} --repo .`, repo);
+  const written = await until(async () => ((await page.locator(".group-title", { hasText: "ui, as written" }).count()) > 0 ? true : undefined), 20_000);
+  check(S, "(the reading order written for the PR being read comes into its page)", written === true);
+  const goneHere = await until(async () => ((await saysNone(page)) === 0 ? true : undefined), 10_000);
+  check(S, "a PR given a reading order while it is being read no longer says it has no notes", goneHere === true, String(await saysNone(page)));
+  const goneThere = await until(async () => ((await saysNone(elsewhere.page)) === 0 ? true : undefined), 10_000);
+  check(S, "...nor does its pill on a page reading another PR", goneThere === true, String(await saysNone(elsewhere.page)));
+  check(S, "no page errors", errors.length === 0 && elsewhere.errors.length === 0, [...errors, ...elsewhere.errors].slice(0, 3).join(" | "));
+  await elsewhere.page.close();
   await page.close();
   server.stop();
 };
