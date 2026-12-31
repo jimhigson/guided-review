@@ -1374,6 +1374,36 @@ reader in the thread, and that pressing the same button again will now go
 through. `restack.ts status` says what is held, what is stale and what the last
 conflict was.
 
+### Commenting on a PR yourself
+
+A thread doesn't have to start with the reviewer. To point something out in
+a PR - a line that needs their eye, a question before you go on, something
+you found reading it - run `reply.ts` on a line with no thread yet. It
+starts one, with your message first. The page shows it in that file's diff,
+and counts it on the PR's pill as the reviewer's turn.
+
+```bash
+node .claude/skills/guided-review/reply.ts --notes <store>/notes.json --as <name> \
+  --path src/model/campaign.ts --line 42 --asking \
+  --text 'this drops a campaign with no `formatVersion` without a word - intended?'
+```
+
+- **Which PR's `<store>`:** in a stack every PR has its own, and
+  `serve.ts` prints each at startup (`#1251  <dir>/<review id>/notes.md`).
+  A comment on #1251 goes in #1251's `notes.json`, and shows when #1251 is
+  read.
+- **`--line`** is the line as the PR has it now, the diff's right-hand side.
+  `--line 0` is the file as a whole, where an image's notes go too. A
+  thread is the file's, shared by every commit that touches it.
+- **`--as <name>`** makes the thread yours: what the reviewer says on it
+  comes to you through `awaitNotes.ts --as <name>`. Without it, the next
+  word goes to whichever agent is listening.
+- Markdown, and short, as for a reply; `--asking` marks a question.
+- **This stays local.** Nothing goes to GitHub. A comment on the forge PR
+  itself (`gh pr comment`, or `gh api` for one on a line) is public, so
+  post one only when the reviewer asks for it. With `prComments.ts --watch`
+  running, it then shows in the page with the PR's other comments.
+
 ### Keeping the notes channel open
 
 A note nobody reads is worse than no note: the reviewer thinks they've been
