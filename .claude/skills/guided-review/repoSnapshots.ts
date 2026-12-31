@@ -63,6 +63,8 @@ export type RepoSnapshot = {
   /** when it was worked out, and how long that took */
   at: number;
   tookMs: number;
+  /** where a slow one went: each part that took a while, and how long */
+  phases?: [string, number][];
   /** the file saying where HEAD is, and what it said - a checkout switched
       since makes the snapshot no answer at all, however young it is */
   headFile: string;
@@ -276,6 +278,12 @@ export class RepoSnapshots {
       ) ?
         latest
       : undefined;
+  }
+
+  /** HEAD is where it was when the snapshot began: what it says of the
+      checkout still stands */
+  static headStill(snapshot: RepoSnapshot): boolean {
+    return snapshot.headText === RepoSnapshots.#read(snapshot.headFile);
   }
 
   static #read(file: string): string {

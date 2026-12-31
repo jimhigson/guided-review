@@ -354,32 +354,35 @@ export class RepoReader {
       commits rewritten as (matchRewritten), so edits whose commit was
       rewritten are matched to what it became */
   holds(seen: ReadonlyMap<string, string> = new Map()): HeldNow[] {
-    return this.layers().flatMap((branch) =>
-      holdsOn(this.repo, branch).map((held) => {
-        const kept: HeldNow = {
-          branch,
-          anchor: held.anchor,
-          commit: held.commit,
-          short: held.anchor.slice(0, 7),
-          subject: subjectOf(this.repo, held.anchor),
-          tip: gitOut(this.repo, "rev-parse", `refs/heads/${branch}`) === held.anchor,
-          files: renamesBetween(this.repo, held.anchor, held.commit),
-          madeAt: Number(gitOut(this.repo, "log", "-1", "--format=%ct", held.commit) ?? "") || undefined,
-        };
-        if (gitOut(this.repo, "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`) === undefined || onBranch(this.repo, held.anchor, branch)) {
-          return kept;
-        }
-        const became = becameOn(this.repo, held.anchor, branch, seen);
-        const carried = became === undefined ? undefined : carryHold(this.repo, held, became);
-        return {
-          ...kept,
-          stranded: {
-            ...(became === undefined ? {} : { rewrittenAs: became }),
-            clash: carried !== undefined && "clash" in carried ? carried.clash : [],
-          },
-        };
-      }),
-    );
+    return this.layers().flatMap((branch) => this.holdsOf(branch, seen));
+  }
+
+  /** one PR's kept edits - see holds */
+  holdsOf(branch: string, seen: ReadonlyMap<string, string> = new Map()): HeldNow[] {
+    return holdsOn(this.repo, branch).map((held) => {
+      const kept: HeldNow = {
+        branch,
+        anchor: held.anchor,
+        commit: held.commit,
+        short: held.anchor.slice(0, 7),
+        subject: subjectOf(this.repo, held.anchor),
+        tip: gitOut(this.repo, "rev-parse", `refs/heads/${branch}`) === held.anchor,
+        files: renamesBetween(this.repo, held.anchor, held.commit),
+        madeAt: Number(gitOut(this.repo, "log", "-1", "--format=%ct", held.commit) ?? "") || undefined,
+      };
+      if (gitOut(this.repo, "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`) === undefined || onBranch(this.repo, held.anchor, branch)) {
+        return kept;
+      }
+      const became = becameOn(this.repo, held.anchor, branch, seen);
+      const carried = became === undefined ? undefined : carryHold(this.repo, held, became);
+      return {
+        ...kept,
+        stranded: {
+          ...(became === undefined ? {} : { rewrittenAs: became }),
+          clash: carried !== undefined && "clash" in carried ? carried.clash : [],
+        },
+      };
+    });
   }
 
   /** a set of kept edits' files, both sides: what each was at the commit

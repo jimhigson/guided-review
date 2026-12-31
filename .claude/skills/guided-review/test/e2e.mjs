@@ -6067,6 +6067,67 @@ const scenarioBF = async () => {
   server.stop();
 };
 
+/* ── BL: a switch is said at once, however long the repo takes to read ───
+   Which branch is checked out is one git read. Switching the working copy
+   says so at once - HEAD moves, the spinner goes - while every snapshot of
+   the repo is slow, as a big stack's is, and one is under way */
+const scenarioBL = async () => {
+  const S = "BL";
+  const repo = join(ROOT, "repo-bl");
+  rmSync(repo, { recursive: true, force: true });
+  sh(`${SKILL}/fixtures/localStack.sh ${repo}`, ROOT);
+  sh("git checkout -q api", repo);
+  const stackJson = join(ROOT, "bl-stack.json");
+  writeFileSync(stackJson, sh(`node ${SKILL}/resolveStack.ts --stack`, repo));
+  const files = sh(`${SKILL}/changedFiles.sh pr auth api`, repo)
+    .trim()
+    .split("\n")
+    .map((line) => line.split("\t"));
+  const { html } = build(
+    repo,
+    "bl",
+    { meta: { title: "api" }, groups: [{ title: "x", items: files.map(([status, path]) => ({ path, status: status.charAt(0) })) }] },
+    `--mode pr --base auth --head api --stack ${stackJson} --id bl-${Date.now()}`,
+  );
+  const slow = 6_000;
+  const server = await serve(repo, html, { env: { GR_SLOW_SNAPSHOT_MS: String(slow) } });
+  const { page, errors } = await open(server.port);
+  const branch = () => sh("git rev-parse --abbrev-ref HEAD", repo).trim();
+  const step = (name) => page.locator(".stack-step", { has: page.locator(".stack-number", { hasText: new RegExp(`^${name}$`) }) });
+  await until(async () => ((await page.locator(".commit-bar .head-pointer").count()) === 1 ? true : undefined), 30_000);
+  // a snapshot under way as the switch is asked for: a branch moved
+  sh("git branch -f bl-elsewhere HEAD", repo);
+  await sleep(500);
+
+  await step("ui").locator(".stack-pr-more").click();
+  const asked = Date.now();
+  await step("ui").locator(".stack-pr-menu [role=menuitem]", { hasText: "Switch working copy to here" }).click();
+  const switched = await until(() => (branch() === "ui" ? true : undefined), 20_000);
+  check(S, "(the working copy is on ui)", switched === true, branch());
+  const spinnerGone = await until(async () => ((await step("ui").locator(".working-copy-moving").count()) === 0 ? Date.now() : undefined), 20_000);
+  const tookMs = spinnerGone === undefined ? undefined : spinnerGone - asked;
+  check(S, "switching the working copy is said at once, not after the repo is read again", tookMs !== undefined && tookMs < slow / 2, `${tookMs}ms, each snapshot ${slow}ms`);
+  // api, being read, is checked out no more: HEAD leaves its commit bar
+  const headLeft = await until(async () => ((await page.locator(".commit-bar .head-pointer").count()) === 0 ? Date.now() : undefined), 20_000);
+  check(S, "...HEAD leaves the commit bar of the PR it left, as soon", headLeft !== undefined && headLeft - asked < slow / 2, `${headLeft === undefined ? "never" : `${headLeft - asked}ms`}`);
+  check(S, "...the menu offers no switch to where it is now", await (async () => {
+    await step("ui").locator(".stack-pr-more").click();
+    const disabled = await step("ui").locator(".stack-pr-menu [role=menuitem]", { hasText: "Switch working copy to here" }).isDisabled();
+    await page.keyboard.press("Escape");
+    return disabled;
+  })());
+  // and once the repo is read again, it stays said: a snapshot from before
+  // the switch never puts HEAD back where it was
+  let back = false;
+  const watch = setInterval(() => void page.locator(".commit-bar .head-pointer").count().then((count) => (back ||= count > 0)).catch(() => {}), 100);
+  await sleep(slow * 2 + 1_000);
+  clearInterval(watch);
+  check(S, "...and the snapshots read since don't take it back", !back && branch() === "ui");
+  check(S, "no page errors", errors.length === 0, errors.slice(0, 3).join(" | "));
+  await page.close();
+  server.stop();
+};
+
 /* ── BK: the PR and commit bars keep their nodes and their scroll ─────────
    Picking a PR or a commit changes which pill is current, and nothing else:
    every node of both bars stays the node it was, and each bar stays scrolled
@@ -6556,7 +6617,7 @@ const scenarioBH = async () => {
   server.stop();
 };
 
-const scenarios = { BK: scenarioBK, BJ: scenarioBJ, BI: scenarioBI, BH: scenarioBH, BG: scenarioBG, BF: scenarioBF, BE: scenarioBE, AU: scenarioAU, AT: scenarioAT, AS: scenarioAS, AR: scenarioAR, AQ: scenarioAQ, AP: scenarioAP, BD: scenarioBD, BC: scenarioBC, BB: scenarioBB, BA: scenarioBA, AO: scenarioAO, AN: scenarioAN, AM: scenarioAM, AL: scenarioAL, AK: scenarioAK, AJ: scenarioAJ, AI: scenarioAI, AH: scenarioAH, AG: scenarioAG, AF: scenarioAF, AE: scenarioAE, AD: scenarioAD, AC: scenarioAC, AB: scenarioAB, AA: scenarioAA, Z: scenarioZ, Y: scenarioY, X: scenarioX, W: scenarioW, V: scenarioV, U: scenarioU, T: scenarioT, S: scenarioS, R: scenarioR, Q: scenarioQ, P: scenarioP, O: scenarioO, N: scenarioN, M: scenarioM, L: scenarioL, K: scenarioK, J: scenarioJ, I: scenarioI, H: scenarioH, G: scenarioG, A: scenarioA, B: scenarioB, C: scenarioC, D: scenarioD, E: scenarioE, F: scenarioF };
+const scenarios = { BL: scenarioBL, BK: scenarioBK, BJ: scenarioBJ, BI: scenarioBI, BH: scenarioBH, BG: scenarioBG, BF: scenarioBF, BE: scenarioBE, AU: scenarioAU, AT: scenarioAT, AS: scenarioAS, AR: scenarioAR, AQ: scenarioAQ, AP: scenarioAP, BD: scenarioBD, BC: scenarioBC, BB: scenarioBB, BA: scenarioBA, AO: scenarioAO, AN: scenarioAN, AM: scenarioAM, AL: scenarioAL, AK: scenarioAK, AJ: scenarioAJ, AI: scenarioAI, AH: scenarioAH, AG: scenarioAG, AF: scenarioAF, AE: scenarioAE, AD: scenarioAD, AC: scenarioAC, AB: scenarioAB, AA: scenarioAA, Z: scenarioZ, Y: scenarioY, X: scenarioX, W: scenarioW, V: scenarioV, U: scenarioU, T: scenarioT, S: scenarioS, R: scenarioR, Q: scenarioQ, P: scenarioP, O: scenarioO, N: scenarioN, M: scenarioM, L: scenarioL, K: scenarioK, J: scenarioJ, I: scenarioI, H: scenarioH, G: scenarioG, A: scenarioA, B: scenarioB, C: scenarioC, D: scenarioD, E: scenarioE, F: scenarioF };
 try {
   browser = await chromium.launch();
   readerPage = browser.newPage.bind(browser);

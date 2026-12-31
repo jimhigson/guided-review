@@ -1778,6 +1778,13 @@ const handlePost = (
       reviewPage.snapshots.invalidate();
       reviewPage.switchTo(String(body.branch ?? ""));
       console.log(`  checked out ${String(body.branch)}`);
+      // where the checkout is, said at once: it is one git read, and every
+      // page's HEAD and which review saves to disk go by it. What moved with
+      // it - that review's rows on the disk - follows with the next snapshot
+      const checkout = reviewPage.checkoutNow();
+      if (checkout !== null) {
+        liveHub.setPage("checkout", checkout);
+      }
       // the page takes the switch in where the reader is, from its state
       respondJson(response, 200, { checkedOut: reviewPage.checkedOutBranch() ?? null });
     } catch (error) {
@@ -2028,6 +2035,13 @@ const runAction = (action: string, review: string | undefined, args: Record<stri
     };
     handlePost(reviewPage, `/${action}`, reviewPage.store(review ?? null), args, response as unknown as ServerResponse);
   }).then(async (done) => {
+    // a switch has said where the checkout is already: the rest of what it
+    // moved - the rows on the disk - comes as it is read, and a snapshot
+    // under way for something else holds nothing up
+    if (action === "switch") {
+      void syncRepo().then(followReviews);
+      return done;
+    }
     // what it moved is in the page's state before the page hears it is done:
     // the busy button comes back over what it did, never over what it undid
     if (movesTheRepo.has(action)) {
@@ -2538,8 +2552,10 @@ let prsAt = 0;
 
 /** what a snapshot says, set as the pages' state */
 const publishRepo = (snapshot: RepoSnapshot): void => {
-  // mid-rebase there is no checkout to speak of: the last one stands
-  if (snapshot.checkout !== null) {
+  // mid-rebase there is no checkout to speak of: the last one stands - and
+  // one begun before a switch has the checkout as it was: the switch said
+  // where it is now, and this mustn't take it back
+  if (snapshot.checkout !== null && RepoSnapshots.headStill(snapshot)) {
     liveHub.setPage("checkout", snapshot.checkout);
   }
   // by where the commit bar reads each - a set saved again is one change
@@ -2571,10 +2587,18 @@ let carries = 0;
 /** the repo read again, and published: edits left on a commit rewritten
     anywhere carried onto what it became first, so no page ever sees them
     left behind - only a real clash leaves them */
+/** the last snapshot said to be slow */
+let slowSaid = 0;
+
 const followRepo = async (): Promise<void> => {
   reviewPage.snapshots.want(liveHub.watched());
   const carriesBefore = carries;
   let snapshot = await reviewPage.snapshots.refresh();
+  // a slow one says where it went, so the log shows what to look at
+  if (snapshot.tookMs > 2_000 && snapshot.at !== slowSaid) {
+    slowSaid = snapshot.at;
+    console.log(`  reading the repo took ${(snapshot.tookMs / 1_000).toFixed(1)}s: ${(snapshot.phases ?? []).map(([name, ms]) => `${name} ${(ms / 1_000).toFixed(1)}s`).join(", ")}`);
+  }
   if (carries !== carriesBefore) {
     snapshot = await reviewPage.snapshots.refresh();
   }

@@ -18,6 +18,7 @@ import { parentPort, workerData } from "node:worker_threads";
 
 import {
   gitOut,
+  type HeldNow,
   readText,
   RepoReader,
   type ReaderShell,
@@ -31,7 +32,8 @@ import { judge, judgeByPlace, pathOfKey, type Place, type Reading, type Sides, u
 import { hashOf } from "./src/sinceTicked.ts";
 import { type RepoSnapshot, type SnapshotAsk, type StoreSnapshot } from "./repoSnapshots.ts";
 import { matchRewritten } from "./stackEdit.ts";
-import { workingRef, stagedRef } from "./src/ReviewPayload.ts";
+import { type PushState, workingRef, stagedRef } from "./src/ReviewPayload.ts";
+import { pushStateOf } from "./reviewAssembly.ts";
 
 const reader = new RepoReader((workerData as { repo: string }).repo);
 const repo = reader.repo;
@@ -81,7 +83,7 @@ const worktreeNow = (): string => {
   return `${status}\n${stamps.join(",")}\n${mtimeOf(indexFile)}`;
 };
 
-type Global = Omit<RepoSnapshot, "stores" | "at" | "tookMs" | "headFile" | "headText">;
+type Global = Omit<RepoSnapshot, "stores" | "at" | "tookMs" | "phases" | "headFile" | "headText">;
 
 /* every commit of a PR's branch seen rewritten since the server started, old
    to new: as each branch moves - an amend, a rebase, a reword, anywhere -
@@ -115,21 +117,134 @@ const followMoves = (before: Record<string, string> | undefined, now: Map<string
   }
 };
 
+/* Everything a snapshot works out is kept by what it is worked out from, and
+   worked out again only when that moves: a PR's base and head by the refs
+   they are read from; its files, commits and leaves by its base and head
+   (and the disk, for the one checked out); its push state by its branch and
+   the remotes; whether one commit is on another by the two of them, for
+   good; its reading by all of those and the ticks. So a checkout moves only
+   what HEAD decides - which review is on the disk - and a PR amended moves
+   that PR and those it moves, never the rest */
+
 const cache: {
-  refsKey: string;
+  /** every ref but HEAD, and whether git is part-way through something */
+  branchesKey: string;
+  headText: string;
   shellVersion: number;
   global: Global | undefined;
-  /** per store: what its head and base are now, and its scope */
+  /** per store: what its head and base are now, and its scope - and what at */
   perStore: Map<string, Pick<StoreSnapshot, "headNow" | "baseNow" | "scope">>;
+  perStoreKey: Map<string, string>;
+  /** the scope of the review on the disk, and what it was read at */
+  diskScopeKey: string;
   worktreeKey: string;
   /** per store: its stops, and what they were worked out at */
   stops: Map<string, { key: string; stops: StoreSnapshot["stops"] }>;
   /** per store kept by its leaves: them, and each row's, and what at */
   leaves: Map<string, { key: string } & LeafRows>;
+  /** per branch: its push state, and what at */
+  pushes: Map<string, { key: string; state: PushState | undefined }>;
+  /** per branch: its kept edits, and what at */
+  holds: Map<string, { key: string; holds: HeldNow[] }>;
   /** each store's reading, and what it was judged at */
-  readKey: string;
-  read: Record<string, Pick<StoreSnapshot, "read" | "units" | "leafRows" | "owners" | "progress">> | undefined;
-} = { refsKey: "", shellVersion: -1, global: undefined, perStore: new Map(), worktreeKey: "", stops: new Map(), leaves: new Map(), readKey: "", read: undefined };
+  read: Map<string, { key: string; part: Pick<StoreSnapshot, "read" | "units" | "leafRows" | "owners" | "progress">; judged: Judged }>;
+} = {
+  branchesKey: "",
+  headText: "",
+  shellVersion: -1,
+  global: undefined,
+  perStore: new Map(),
+  perStoreKey: new Map(),
+  diskScopeKey: "",
+  worktreeKey: "",
+  stops: new Map(),
+  leaves: new Map(),
+  pushes: new Map(),
+  holds: new Map(),
+  read: new Map(),
+};
+
+/** what a store's units were judged as: what the every-PR review reads of it */
+type Judged = { ticked: Set<string>; half: Record<string, string>; units: Unit[] };
+
+/** whether one commit is on another: a fact about the two, kept for good */
+const ancestry = new Map<string, boolean>();
+
+const isAncestor = (older: string, newer: string): boolean => {
+  const key = `${older} ${newer}`;
+  let known = ancestry.get(key);
+  if (known === undefined) {
+    known = gitOut(repo, "merge-base", "--is-ancestor", older, newer) !== undefined;
+    if (ancestry.size > 20_000) {
+      ancestry.clear();
+    }
+    ancestry.set(key, known);
+  }
+  return known;
+};
+
+/** the refs, as one for-each-ref gives them */
+type Refs = ReadonlyMap<string, string>;
+
+/** a ref by the name a store gives it - a branch, a remote's branch, a tag -
+    as the refs have it, or the name itself (a sha) */
+const shaOfName = (refs: Refs, name: string): string =>
+  refs.get(`refs/heads/${name}`) ?? refs.get(`refs/remotes/${name}`) ?? refs.get(name) ?? refs.get(`refs/tags/${name}`) ?? name;
+
+/** the PRs left on an older head of the one below (stackEdit.ts staleAbove),
+    from the refs and what is on what */
+const staleOf = (refs: Refs, layers: readonly string[]): string[] => {
+  const stale: string[] = [];
+  for (const [index, branch] of layers.entries()) {
+    const below = layers[index - 1];
+    const tip = refs.get(`refs/heads/${branch}`);
+    if (below === undefined || tip === undefined) {
+      continue;
+    }
+    if (stale.includes(below)) {
+      stale.push(branch);
+      continue;
+    }
+    const belowNow = refs.get(`refs/heads/${below}`);
+    if (belowNow !== undefined && !isAncestor(belowNow, tip)) {
+      stale.push(branch);
+    }
+  }
+  return stale;
+};
+
+/** each PR's branch against its remote's copy: worked out again for a branch
+    only as it, or a remote, moves */
+const pushesOf = (refs: Refs, remotesKey: string): Record<string, PushState> => {
+  const pushes: Record<string, PushState> = {};
+  for (const review of reader.shellReviews()) {
+    if (review.local !== true || review.head === undefined) {
+      continue;
+    }
+    const key = `${refs.get(`refs/heads/${review.head}`) ?? ""}|${remotesKey}`;
+    let kept = cache.pushes.get(review.head);
+    if (kept?.key !== key) {
+      kept = { key, state: pushStateOf(repo, review.head) };
+      cache.pushes.set(review.head, kept);
+    }
+    if (kept.state !== undefined) {
+      pushes[review.head] = kept.state;
+    }
+  }
+  return pushes;
+};
+
+/** every PR's kept edits: a branch's read again only as they, or it, move */
+const holdsOf = (refs: Refs, editsKeyOf: (branch: string) => string): HeldNow[] =>
+  reader.layers().flatMap((branch) => {
+    const key = `${refs.get(`refs/heads/${branch}`) ?? ""}|${editsKeyOf(branch)}|${rewrites.size}|${[...rewrites].at(-1)?.join(" ") ?? ""}`;
+    let kept = cache.holds.get(branch);
+    if (kept?.key !== key) {
+      kept = { key, holds: reader.holdsOf(branch, rewrites).map((held) => ({ ...held, sides: reader.heldSides(held) })) };
+      cache.holds.set(branch, kept);
+    }
+    return kept.holds;
+  });
 
 /** a review's leaves (readTree.ts), each row's - and each row's of its
     commits alone, which is what every PR at once reads of it */
@@ -157,7 +272,8 @@ const layerStores = (): StoreLike[] =>
 const leavesFor = (store: StoreLike): LeafRows => {
   const onDisk = store.id === (cache.global?.editable ?? reader.editable()).reviewId;
   const base = cache.perStore.get(store.id)?.baseNow ?? store.baseSha;
-  const key = `${cache.refsKey}|${onDisk ? cache.worktreeKey : ""}|${base}|${store.headSha ?? ""}|${store.head ?? ""}`;
+  // by its base and head, and the disk where it is on it - no other ref
+  const key = `${onDisk ? `disk|${cache.worktreeKey}|${cache.perStore.get(store.id)?.headNow ?? ""}` : ""}|${base}|${store.headSha ?? ""}|${store.head ?? ""}`;
   const kept = cache.leaves.get(store.id);
   if (kept?.key === key) {
     return kept;
@@ -190,61 +306,123 @@ const contextOf = (store: StoreLike): RowContext => {
   };
 };
 
+/** how long each part of a snapshot took, for the server to say where a
+    slow one went */
+const phases: [string, number][] = [];
+let phaseAt = 0;
+const phase = (name: string): void => {
+  const now = performance.now();
+  const ms = Math.round(now - phaseAt);
+  if (ms >= 50) {
+    phases.push([name, ms]);
+  }
+  phaseAt = now;
+};
+
+/** for the e2e checks: every snapshot as slow as a big stack's, so what
+    must never wait for one is seen not to */
+const slowSnapshotMs = Number(process.env.GR_SLOW_SNAPSHOT_MS ?? "0");
+
 const snapshot = (ask: SnapshotAsk): RepoSnapshot => {
   const started = performance.now();
+  phases.length = 0;
+  phaseAt = started;
+  if (slowSnapshotMs > 0) {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, slowSnapshotMs);
+  }
   // read commit by commit is the build's to say, and the build may be new
   for (const store of stores) {
     store.perCommit = reader.factsOf(store.id)?.perCommit ?? false;
   }
   // HEAD as it was when this began: what it is asked against afterwards
   const headText = readText(headFile);
-  const refsKey = refsNow(headText);
-  const refsMoved = refsKey !== cache.refsKey || shellVersion !== cache.shellVersion || cache.global === undefined;
-  if (refsMoved) {
+  const refList = gitOut(repo, "for-each-ref", "--format=%(refname) %(objectname)") ?? "";
+  const refs: Refs = new Map(
+    refList
+      .split("\n")
+      .filter((line) => line !== "")
+      .map((line) => [line.slice(0, line.indexOf(" ")), line.slice(line.indexOf(" ") + 1)] as const),
+  );
+  const mid = reader.midOperation();
+  const branchesKey = `${refList}\n${mid}`;
+  const shellMoved = shellVersion !== cache.shellVersion || cache.global === undefined;
+  const branchesMoved = shellMoved || branchesKey !== cache.branchesKey;
+  const headMoved = shellMoved || headText !== cache.headText;
+  phase("refs");
+  if (branchesMoved || headMoved) {
+    const was = cache.global;
+    // the branches, from the refs: no git
+    const heads = new Map([...refs].flatMap(([name, sha]) => (name.startsWith("refs/heads/") ? [[name.slice("refs/heads/".length), sha] as const] : [])));
+    if (branchesMoved) {
+      followMoves(was?.heads, heads);
+      phase("moves");
+    }
+    // which review is on the disk, and HEAD - all a checkout moves
     const editable = reader.editable();
-    const pushes = reader.pushes();
-    const heads = reader.heads();
-    followMoves(cache.global?.heads, heads);
+    const remotesKey = [...refs].filter(([name]) => name.startsWith("refs/remotes/")).join(";");
+    const editsKeyOf = (branch: string): string =>
+      [...refs].filter(([name]) => name.startsWith(`refs/guided-review/edits/${branch}/`) || name === `refs/guided-review/hold/${branch}`).join(";");
+    const pushes = branchesMoved || was === undefined ? pushesOf(refs, remotesKey) : was.pushes;
+    phase("pushes");
+    const holds = branchesMoved || was === undefined ? holdsOf(refs, editsKeyOf) : was.holds;
+    phase("holds");
     cache.global = {
       editable,
       reviewEdits: reader.reviewEditsAt() ?? null,
       checkout: reader.checkoutNow(editable),
-      mid: reader.midOperation(),
+      mid,
       pushes,
       unpushed: RepoReader.unpushedOf(pushes),
-      holds: reader.holds(rewrites).map((held) => ({ ...held, sides: reader.heldSides(held) })),
-      stale: reader.stale(),
+      holds,
+      stale: branchesMoved || was === undefined ? staleOf(refs, reader.layers()) : was.stale,
       heads: Object.fromEntries(heads),
       rewrites: Object.fromEntries(rewrites),
     };
-    cache.perStore.clear();
+    phase("checkout, stale");
     for (const store of stores) {
+      // each PR's base and head by the refs they are read from, its files by
+      // them: one whose refs didn't move keeps what it had
+      const headNow = store.headSha === undefined ? undefined : store.head === undefined ? (gitOut(repo, "rev-parse", "HEAD") ?? null) : (refs.get(`refs/heads/${store.head}`) ?? gitOut(repo, "rev-parse", store.head) ?? null);
+      const onDisk = store.id === editable.reviewId;
+      const key = `${store.baseSha}|${store.baseRef === undefined ? "" : shaOfName(refs, store.baseRef)}|${store.head ?? ""}|${headNow ?? ""}|${onDisk}|${store.perCommit}`;
+      if (cache.perStoreKey.get(store.id) === key) {
+        continue;
+      }
       const baseNow = reader.baseNow(store);
       cache.perStore.set(store.id, {
-        ...(store.headSha === undefined ? {} : { headNow: gitOut(repo, "rev-parse", store.head ?? "HEAD") ?? null }),
+        ...(headNow === undefined ? {} : { headNow }),
         baseNow,
         // the checked-out review's scope is read from disk, below
-        scope: store.id === editable.reviewId ? null : (reader.scope(store, false, baseNow) ?? null),
+        scope: onDisk ? null : (reader.scope(store, false, baseNow) ?? null),
       });
+      cache.perStoreKey.set(store.id, key);
     }
-    cache.refsKey = refsKey;
+    phase("bases, files");
+    cache.branchesKey = branchesKey;
+    cache.headText = headText;
     cache.shellVersion = shellVersion;
   }
   const global = cache.global as Global;
   const onDiskId = global.editable.reviewId;
   const worktreeKey = onDiskId === undefined ? "" : worktreeNow();
-  const diskMoved = refsMoved || worktreeKey !== cache.worktreeKey;
   cache.worktreeKey = worktreeKey;
   const onDiskStore = stores.find((store) => store.id === onDiskId);
-  if (onDiskStore !== undefined && diskMoved) {
+  if (onDiskStore !== undefined) {
+    // the review on the disk: its files as the disk has them, read again as
+    // the disk, or what it is read against, moves
+    const diskKey = `${onDiskStore.id}|${cache.perStoreKey.get(onDiskStore.id) ?? ""}|${worktreeKey}`;
     const at = cache.perStore.get(onDiskStore.id);
-    if (at !== undefined) {
+    if (at !== undefined && (diskKey !== cache.diskScopeKey || at.scope === null)) {
       at.scope = reader.scope(onDiskStore, true, at.baseNow) ?? null;
+      cache.diskScopeKey = diskKey;
     }
   }
+  phase("disk");
   const wanted = new Set(ask.wanted);
   const htmlStamp = mtimeOf(ask.html);
   const out: Record<string, StoreSnapshot> = {};
+  /** what a store's stops are worked out from */
+  const stopsKeyOf = (store: StoreLike): string => `${store.baseSha}|${cache.perStore.get(store.id)?.headNow ?? ""}|${store.id === onDiskId ? worktreeKey : ""}`;
   for (const store of stores) {
     const onDisk = store.id === onDiskId;
     const at = cache.perStore.get(store.id) ?? { baseNow: store.baseSha, scope: null };
@@ -252,7 +430,7 @@ const snapshot = (ask: SnapshotAsk): RepoSnapshot => {
     // are the slow part, and no other page asks for them
     let stops: StoreSnapshot["stops"];
     if (wanted.has(store.id)) {
-      const key = `${refsKey}|${onDisk ? worktreeKey : ""}`;
+      const key = stopsKeyOf(store);
       const kept = cache.stops.get(store.id);
       if (kept?.key === key) {
         stops = kept.stops;
@@ -272,28 +450,33 @@ const snapshot = (ask: SnapshotAsk): RepoSnapshot => {
       news: facts === undefined || at.scope === null ? [] : scopeNews(facts, at.scope),
     };
   }
-  // what has been read, judged again only as something it is judged by moved:
-  // the refs, the disk, the build, any review's ticks, or which are in view
-  const readKey = `${refsKey}|${worktreeKey}|${htmlStamp}|${shellVersion}|${[...wanted].sort().join(",")}|${stores.map((store) => mtimeOf(store.ticksFile)).join(",")}`;
-  if (readKey === cache.readKey && cache.read !== undefined) {
-    for (const [id, part] of Object.entries(cache.read)) {
-      const at = out[id];
-      if (at !== undefined) {
-        Object.assign(at, part);
-      }
-    }
-  } else {
-    readByContent(out, wanted);
-    cache.readKey = readKey;
-    cache.read = Object.fromEntries(
-      Object.entries(out).map(([id, at]) => [id, { read: at.read, units: at.units, leafRows: at.leafRows, owners: at.owners, progress: at.progress }]),
-    );
-  }
+  phase("stops, rows");
+  // what has been read, each review's judged again only as something it is
+  // judged by moved: its base, head and files, the disk where it is on it,
+  // the kept edits, the build, whether a page is showing it, or the ticks
+  const ticksKey = stores.map((store) => mtimeOf(store.ticksFile)).join(",");
+  const editsKey = [...refs].filter(([name]) => name.startsWith("refs/guided-review/edits/") || name.startsWith("refs/guided-review/hold/")).join(";");
+  const readKeyOf = (store: StoreLike): string =>
+    [
+      cache.perStoreKey.get(store.id) ?? "",
+      store.headSha ?? "",
+      store.head === undefined ? "" : (global.heads[store.head] ?? ""),
+      store.id === onDiskId ? worktreeKey : "",
+      wanted.has(store.id) ? `stops ${stopsKeyOf(store)}` : "",
+      JSON.stringify(out[store.id]?.rows ?? []),
+      editsKey,
+      htmlStamp,
+      shellVersion,
+      ticksKey,
+    ].join("|");
+  readByContent(out, wanted, readKeyOf);
+  phase("read");
   return {
     ...global,
     stores: out,
     at: Date.now(),
     tookMs: Math.round(performance.now() - started),
+    phases: [...phases],
     headFile,
     headText,
   };
@@ -481,10 +664,28 @@ const unitsFor = (store: StoreLike, rows: readonly string[], rowLeaves: Readonly
  * the page's reviews, each row by its leaves (readTree.ts) - every PR at
  * once by its PRs' - and how far the review has got
  */
-const readByContent = (out: Record<string, StoreSnapshot>, wanted: ReadonlySet<string>): void => {
+const readByContent = (out: Record<string, StoreSnapshot>, wanted: ReadonlySet<string>, keyOf: (store: StoreLike) => string): void => {
   const byPath = readingsByPath();
-  const judged = new Map<string, { ticked: Set<string>; half: Record<string, string>; units: Unit[] }>();
-  const judgeStore = (store: StoreLike, rowLeaves: ReadonlyMap<string, RowLeaves>): { ticked: Set<string>; half: Record<string, string>; units: Unit[] } => {
+  const judged = new Map<string, Judged>();
+  /** a review judged as it was, where nothing it is judged by moved */
+  const kept = (store: StoreLike, key: string): boolean => {
+    const was = cache.read.get(store.id);
+    const at = out[store.id];
+    if (was?.key !== key || at === undefined) {
+      return false;
+    }
+    Object.assign(at, was.part);
+    judged.set(store.id, was.judged);
+    return true;
+  };
+  const keep = (store: StoreLike, key: string): void => {
+    const at = out[store.id];
+    const made = judged.get(store.id);
+    if (at !== undefined && made !== undefined) {
+      cache.read.set(store.id, { key, part: { read: at.read, units: at.units, leafRows: at.leafRows, owners: at.owners, progress: at.progress }, judged: made });
+    }
+  };
+  const judgeStore = (store: StoreLike, rowLeaves: ReadonlyMap<string, RowLeaves>): Judged => {
     const units = unitsFor(store, out[store.id]?.rows ?? [], rowLeaves, out);
     const ticked = new Set<string>();
     const half: Record<string, string> = {};
@@ -526,7 +727,12 @@ const readByContent = (out: Record<string, StoreSnapshot>, wanted: ReadonlySet<s
     at.leafRows = Object.fromEntries([...rowLeaves].flatMap(([row, { leaves }]) => (leaves.length === 0 ? [] : [[row, leaves] as const])));
     at.progress = read.progress;
   };
+  const keys = new Map(stores.map((store) => [store.id, keyOf(store)]));
   for (const store of stores.filter((each) => !readsLayers(each))) {
+    const key = keys.get(store.id) ?? "";
+    if (kept(store, key)) {
+      continue;
+    }
     const rowLeaves = keepsLeaves(store) ? leavesFor(store).rows : new Map<string, RowLeaves>();
     const { ticked, half, units } = judgeStore(store, rowLeaves);
     const at = out[store.id];
@@ -534,9 +740,15 @@ const readByContent = (out: Record<string, StoreSnapshot>, wanted: ReadonlySet<s
       at.units = units.map((unit) => unit.key);
     }
     roll(store, rowLeaves, ticked, half);
+    keep(store, key);
   }
   for (const store of stores.filter(readsLayers)) {
     const layers = layerStores();
+    // every PR at once: by its own, and each of its PRs'
+    const key = [keys.get(store.id) ?? "", ...layers.map((layer) => keys.get(layer.id) ?? "")].join("\n");
+    if (kept(store, key)) {
+      continue;
+    }
     const rowLeaves = rowsOfLayers(layers.map((layer) => leavesFor(layer).commitRows));
     const own = judgeStore(store, rowLeaves);
     const ticked = new Set(own.ticked);
@@ -566,6 +778,7 @@ const readByContent = (out: Record<string, StoreSnapshot>, wanted: ReadonlySet<s
     }
     unitsSeen.set(store.id, new Map([...own.units, ...layers.flatMap((layer) => judged.get(layer.id)?.units ?? [])].map((unit) => [unit.key, unit])));
     roll(store, rowLeaves, ticked, half);
+    keep(store, key);
   }
 };
 

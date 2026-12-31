@@ -1683,9 +1683,19 @@ loading, never the work. What holds:
   about the checkout - which review it is, its scope, commit stops, held
   edits, pushes, what changed since it was ticked - is a snapshot
   (`repoSnapshots.ts`), worked out in a worker thread (`repoWorker.ts`,
-  reading through `repoRead.ts`). Each part is worked out again only when
-  what it reads from moved: the refs for nearly all of it, `git status` and
-  the changed files' mtimes for the checked-out review's disk. `GET /`
+  reading through `repoRead.ts`). Each part is kept by what it is worked out
+  from, and worked out again only when that moves - never because some other
+  ref did. A PR's base and head are kept by the refs they're read from; its
+  files, commits, leaves and reading by its base and head, plus the disk
+  (`git status` and the changed files' mtimes) when it is the one checked
+  out. Its push state is kept by its branch and the remotes, and its held
+  edits by their refs. Whether one commit is on another is a fact about the
+  two shas, kept for good. A checkout moves only what HEAD decides: which
+  review is on the disk, so the PR left and the PR checked out, and every
+  PR at once. A PR amended moves that PR and the PRs it moves. A snapshot
+  that takes over two seconds is logged with where the time went.
+  `GR_SLOW_SNAPSHOT_MS` makes every snapshot at least that slow, for the
+  e2e checks (scenario BL). `GET /`
   and the state the socket sends wait for a snapshot at most a second or so old;
   every write the server makes (a save, a commit, a restack, a switch,
   ticks) invalidates it, so the next answer is from after the write. Notes,
@@ -1705,8 +1715,12 @@ loading, never the work. What holds:
   changed. The page takes them in in one place (`repoSync.ts`), in order:
   rewrites first, so the stop being read, its rows and its editors carry on
   as what they became. An action that moves them (`held/commit`,
-  `held/discard`, `restack`, `switch`) has them set before it is answered
-  `done`, so its busy button comes back over what it did.
+  `held/discard`, `restack`) has them set before it is answered `done`, so
+  its busy button comes back over what it did. A `switch` is said at once:
+  the server sets `checkout` as soon as git has switched (one git read) and
+  answers, and the rows on the disk follow with the next snapshot. A
+  snapshot begun before the switch never sets `checkout` back
+  (`RepoSnapshots.headStill`), and none holds the switch up.
 - **Served, the page carries one review.** A stack's page whole holds every
   PR's payload and images - tens of megabytes for a big one - and `GET /`
   sends only the review it opens on (the url's, else the first PR with a
