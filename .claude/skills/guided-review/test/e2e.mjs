@@ -6071,6 +6071,39 @@ const scenarioBF = async () => {
   server.stop();
 };
 
+/* ── BO: the stack's pie ──────────────────────────────────────────────────────
+   beside the stack's name, a pie of its PRs: read, part read, unread - in
+   the colours of each PR's own, and drawn all read or none */
+const scenarioBO = async () => {
+  const S = "BO";
+  const repo = join(ROOT, "repo-bo");
+  rmSync(repo, { recursive: true, force: true });
+  sh(`${SKILL}/fixtures/localStack.sh ${repo}`, ROOT);
+  sh("git checkout -q api", repo);
+  const dir = fresh("stack-bo");
+  writeFileSync(join(dir, "stack.json"), sh(`node ${SKILL}/resolveStack.ts --stack`, repo));
+  for (const [base, head] of [["main", "auth"], ["auth", "api"], ["api", "ui"]]) {
+    const items = sh(`${SKILL}/changedFiles.sh pr ${base} ${head}`, repo).trim().split("\n").map((line) => line.split("\t")).map(([status, path]) => ({ path, status: status.charAt(0) }));
+    writeFileSync(join(dir, `${head}.groups.json`), JSON.stringify({ meta: { title: head }, groups: [{ title: head, items }] }));
+  }
+  const html = join(ROOT, "bo.html");
+  sh(`node ${SKILL}/buildStack.ts --dir ${dir} --out ${html} --repo .`, repo);
+  const server = await serve(repo, html);
+  const { page, errors } = await open(server.port);
+  const pie = page.locator(".stack-bar .bar-pinned .stack-pie");
+  const said = () => pie.getAttribute("aria-label").catch(() => null);
+  check(S, "beside the stack's name, a pie of its PRs: none read yet", (await said()) === "3 PRs: 0 read, 0 part read, 3 unread", await said());
+  await page.locator(".row input.tick").first().check();
+  const part = await until(async () => ((await said()) === "3 PRs: 0 read, 1 part read, 2 unread" ? true : undefined), 10_000);
+  check(S, "...a file read: its PR part read", part === true, await said());
+  await page.locator(".stack-pr-pill.is-current input[type=checkbox], .stack-step:has(.stack-pr.is-current) .stack-tick-hit input").first().check();
+  const read = await until(async () => ((await said()) === "3 PRs: 1 read, 0 part read, 2 unread" ? true : undefined), 10_000);
+  check(S, "...every file of it read: one PR read, and the pie still drawn", read === true && (await pie.count()) === 1, await said());
+  check(S, "no page errors", errors.length === 0, errors.slice(0, 3).join(" | "));
+  await page.close();
+  server.stop();
+};
+
 /* ── BN: new page code waits until the page is out of sight ─────────────────
    a reader parked deep in a long diff, touching nothing, the page in view:
    newer page code arriving waits however long they sit still, since a
@@ -6887,7 +6920,7 @@ const scenarioBH = async () => {
   server.stop();
 };
 
-const scenarios = { BN: scenarioBN, BM: scenarioBM, BL: scenarioBL, BK: scenarioBK, BJ: scenarioBJ, BI: scenarioBI, BH: scenarioBH, BG: scenarioBG, BF: scenarioBF, BE: scenarioBE, AU: scenarioAU, AT: scenarioAT, AS: scenarioAS, AR: scenarioAR, AQ: scenarioAQ, AP: scenarioAP, BD: scenarioBD, BC: scenarioBC, BB: scenarioBB, BA: scenarioBA, AO: scenarioAO, AN: scenarioAN, AM: scenarioAM, AL: scenarioAL, AK: scenarioAK, AJ: scenarioAJ, AI: scenarioAI, AH: scenarioAH, AG: scenarioAG, AF: scenarioAF, AE: scenarioAE, AD: scenarioAD, AC: scenarioAC, AB: scenarioAB, AA: scenarioAA, Z: scenarioZ, Y: scenarioY, X: scenarioX, W: scenarioW, V: scenarioV, U: scenarioU, T: scenarioT, S: scenarioS, R: scenarioR, Q: scenarioQ, P: scenarioP, O: scenarioO, N: scenarioN, M: scenarioM, L: scenarioL, K: scenarioK, J: scenarioJ, I: scenarioI, H: scenarioH, G: scenarioG, A: scenarioA, B: scenarioB, C: scenarioC, D: scenarioD, E: scenarioE, F: scenarioF };
+const scenarios = { BO: scenarioBO, BN: scenarioBN, BM: scenarioBM, BL: scenarioBL, BK: scenarioBK, BJ: scenarioBJ, BI: scenarioBI, BH: scenarioBH, BG: scenarioBG, BF: scenarioBF, BE: scenarioBE, AU: scenarioAU, AT: scenarioAT, AS: scenarioAS, AR: scenarioAR, AQ: scenarioAQ, AP: scenarioAP, BD: scenarioBD, BC: scenarioBC, BB: scenarioBB, BA: scenarioBA, AO: scenarioAO, AN: scenarioAN, AM: scenarioAM, AL: scenarioAL, AK: scenarioAK, AJ: scenarioAJ, AI: scenarioAI, AH: scenarioAH, AG: scenarioAG, AF: scenarioAF, AE: scenarioAE, AD: scenarioAD, AC: scenarioAC, AB: scenarioAB, AA: scenarioAA, Z: scenarioZ, Y: scenarioY, X: scenarioX, W: scenarioW, V: scenarioV, U: scenarioU, T: scenarioT, S: scenarioS, R: scenarioR, Q: scenarioQ, P: scenarioP, O: scenarioO, N: scenarioN, M: scenarioM, L: scenarioL, K: scenarioK, J: scenarioJ, I: scenarioI, H: scenarioH, G: scenarioG, A: scenarioA, B: scenarioB, C: scenarioC, D: scenarioD, E: scenarioE, F: scenarioF };
 try {
   browser = await chromium.launch();
   readerPage = browser.newPage.bind(browser);

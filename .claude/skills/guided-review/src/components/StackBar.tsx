@@ -1,4 +1,4 @@
-import { ReadPie, readCounts } from "./ReadPie.tsx";
+import { ReadPie, readCounts, StackPie } from "./ReadPie.tsx";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 
 import { prTip } from "../barTips.ts";
@@ -162,6 +162,40 @@ export const StackBar = () => {
     );
   };
 
+  /** its files read, and read and changed since - the pill's pie */
+  const countsOf = (review: ShellReview): { read: number; half: number; total: number } => {
+    const sibling = progress[review.key];
+    return review.key === active.key ?
+        readCounts(files.map(tickKeyOf), ticked, changed)
+      : { read: (sibling?.ticked ?? 0) - (sibling?.changed ?? 0), half: sibling?.changed ?? 0, total: sibling?.total ?? 0 };
+  };
+
+  /** how read a PR is, whole: every file and none changed since, some of
+      them, or none */
+  const readingOf = (review: ShellReview): "read" | "part" | "unread" => {
+    const { read, half, total } = countsOf(review);
+    return total > 0 && read >= total ? "read" : read + half > 0 ? "part" : "unread";
+  };
+
+  /** the stack's pie: how many PRs are read, part read and unread - and,
+      hovered, what else is true of them */
+  const stackPie = () => {
+    const readings = layers.map(readingOf);
+    const count = (which: string) => readings.filter((reading) => reading === which).length;
+    const heads = layers.flatMap((review) => (review.head === undefined ? [] : [review.head]));
+    const notRebased = heads.filter((head) => stale.includes(head)).length;
+    const notPushed = heads.filter((head) => unpushed.has(head)).length;
+    const edited = heads.filter((head) => holds.some((held) => held.branch === head)).length;
+    const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+    const also = [
+      notRebased > 0 ? `${notRebased} not rebased` : "",
+      notPushed > 0 ? `${notPushed} not pushed` : "",
+      edited > 0 ? `${plural(edited, "PR")} with review edits` : "",
+    ].filter((line) => line !== "");
+    const tip = [`${plural(layers.length, "PR")}: ${count("read")} read, ${count("part")} part read, ${count("unread")} unread`, ...(also.length > 0 ? [also.join(" · ")] : [])].join("\n");
+    return <StackPie read={count("read")} part={count("part")} total={layers.length} tip={tip} />;
+  };
+
   /** a PR with nothing left to do in it: every file read and none changed
       since, no review edits, no conversation open */
   const settled = (review: ShellReview): boolean =>
@@ -228,7 +262,6 @@ export const StackBar = () => {
 
   const readCheckbox = (review: ShellReview) => {
     const isActiveReview = review.key === active.key;
-    const sibling = progress[review.key];
     const read = readOf(review);
     const onToggle = (on: boolean) => {
       if (isActiveReview) {
@@ -250,11 +283,7 @@ export const StackBar = () => {
         <label class="stack-tick-hit">
           <TickBox small state={read} label={`Tick every file in ${prName(review)}`} onTick={onToggle} />
         </label>
-        <ReadPie
-          {...(isActiveReview ?
-            readCounts(files.map(tickKeyOf), ticked, changed)
-          : { read: (sibling?.ticked ?? 0) - (sibling?.changed ?? 0), half: sibling?.changed ?? 0, total: sibling?.total ?? 0 })}
-        />
+        <ReadPie {...countsOf(review)} />
       </>
     );
   };
@@ -304,6 +333,7 @@ export const StackBar = () => {
     <nav class="stack-bar bar-scrolls" aria-label="PR stack" ref={bar}>
       <span class="bar-pinned">
       <span class="stack-label">stack ({layers.length} PR{layers.length === 1 ? "" : "s"})</span>
+      {stackPie()}
       {everyLayer !== undefined && (
         // not a step of the chain - a way of reading the whole chain at once,
         // so it sits apart from the arrows rather than in them. A plain

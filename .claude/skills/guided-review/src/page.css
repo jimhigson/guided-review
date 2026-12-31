@@ -3097,6 +3097,9 @@ button.busy-button.is-busy { cursor: progress; }
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ink-soft) 35%, transparent);
 }
 
+/* the stack's own, beside its name: the size of the name's letters */
+.read-pie.stack-pie { width: 14px; height: 14px; margin-inline: 0.1em 0.45em; }
+
 /* reading by chapter, one at a time: the chapters either side, under it */
 .chapter-nav {
   display: flex;
