@@ -862,6 +862,10 @@ ul.fs-dir-children {
 
 /* bubbles a click lists, in the comments menu (CommentsMenu.tsx) */
 .note-bubbles.is-listed { cursor: pointer; }
+/* a branch's - a chapter's, a folder's, the root's - at half strength, so
+   the files the comments are on stand out from what carries them */
+.note-bubbles.is-branch { opacity: 0.5; }
+.note-bubbles.is-branch:hover { opacity: 1; }
 .note-bubbles.is-listed:hover .note-bubble { box-shadow: 0 0 0 1px currentColor; }
 
 .comments-menu {

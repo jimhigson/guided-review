@@ -5843,6 +5843,9 @@ const scenarioBC = async () => {
   // main moves on, and the PR is rebased onto it: its own diff is as it was
   write(repo, { "z.txt": "elsewhere\n" });
   sh("git add z.txt && git commit -qm 'main moves on'", repo);
+  // main moved on, the PR not rebased yet: main's new file isn't the PR's
+  await sleep(4_000);
+  check(S, "main moving on alone doesn't put its new files in the PR", (await rowInfo(page, "z.txt")) === null && !/reading again z\.txt/.test(server.log()), server.log().split("\n").filter((line) => line.includes("moved") || line.includes("z.txt")).join(" / "));
   mark = frames.length;
   sh(`git worktree add -q ${outside} feature`, repo);
   sh("git rebase -q main", outside);
@@ -6211,6 +6214,9 @@ const scenarioBM = async () => {
   check(S, "an open chapter in the contents carries its files' bubbles", (await sideChapter("Code").locator('.caret[aria-expanded="true"]').count()) === 1 && codeHead.keys.length === 4 && JSON.stringify(codeHead.keys) === JSON.stringify(codeFiles.keys), JSON.stringify([codeHead.keys, codeFiles.keys]));
   check(S, "...as does an open chapter in the reading order", (await threadsShown(page.locator("main .group.is-open .group-head", { hasText: "Code" }))).keys.length === 4);
   check(S, "...and a chapter with no comments, none", (await sideChapter("Docs").locator(".note-bubble").count()) === 0);
+  const opacityOf = (locator) => locator.locator(".note-bubbles").first().evaluate((node) => getComputedStyle(node).opacity);
+  check(S, "a chapter's bubbles show at half strength, so the files they are on stand out", (await opacityOf(sideChapter("Code"))) === "0.5" && (await opacityOf(page.locator("main .group-head", { hasText: "Code" }))) === "0.5");
+  check(S, "...and a file's at full strength", (await opacityOf(sideFile("long.ts"))) === "1", await opacityOf(sideFile("long.ts")));
 
   // a file's bubble: its comments by line, and nothing else happens
   const scrolled = await page.evaluate(() => window.scrollY);

@@ -60,7 +60,7 @@ export const CommentBubbles = ({
     );
   return (
     <span
-      class={`note-bubbles ${listed === undefined ? "" : "is-listed"}`}
+      class={`note-bubbles ${listed === undefined ? "" : "is-listed"} ${listed === "files" ? "is-branch" : ""}`}
       {...(open === undefined ? {} : { onClick: open, role: "button", tabIndex: -1, "aria-haspopup": "menu" })}
     >
       {threadStates.map((state) => {

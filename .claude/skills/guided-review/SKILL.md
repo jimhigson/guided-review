@@ -2010,8 +2010,10 @@ diffs stay in `ui-monospace`.
   The file keeps its bubbles on its pill once ticked, and its row in the
   reading order shows the same (notes and forge threads alike). A chapter
   or directory carries them for its files, open or folded, in the contents
-  and in the reading order, and so do a commit's pill and a PR's. One
-  component draws every one (`CommentBubbles`), from one model
+  and in the reading order, and so do a commit's pill and a PR's. A
+  branch's bubbles (a chapter's, a folder's, the stray comments' and the
+  root's) show at half opacity, so the files the comments are on stand
+  out. One component draws every one (`CommentBubbles`), from one model
   (`commentCounts.ts`). A ticked file marked changed since ticked is half
   read: it loses its pill and is a whole row again, its box half.
 
