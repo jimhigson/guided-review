@@ -6170,6 +6170,8 @@ const scenarioBK = async () => {
       ({ selector, scrollLeft }) => {
         const bar = document.querySelector(selector);
         if (bar === null) return undefined;
+        // scrolled as a reader scrolls it: the bar is theirs from then on
+        bar.dispatchEvent(new WheelEvent("wheel", { deltaX: 1, bubbles: true }));
         if (scrollLeft !== undefined) bar.scrollLeft = scrollLeft;
         bar.__kept = true;
         for (const node of bar.querySelectorAll("*")) node.__kept = true;
@@ -6186,6 +6188,7 @@ const scenarioBK = async () => {
         const pill = [...(bar?.querySelectorAll("button") ?? [])].find((node) => node.textContent?.includes(text));
         if (bar === null || pill === undefined) return undefined;
         const pinned = bar.querySelector(".bar-pinned")?.getBoundingClientRect().right ?? bar.getBoundingClientRect().left;
+        bar.dispatchEvent(new WheelEvent("wheel", { deltaX: 1, bubbles: true }));
         bar.scrollLeft += pill.getBoundingClientRect().left - pinned - 60;
         bar.__kept = true;
         for (const node of bar.querySelectorAll("*")) node.__kept = true;
@@ -6267,6 +6270,33 @@ const scenarioBK = async () => {
   check(S, "...and the commit bar is the same bar, showing p3's commits from their start", commitsOfP3.bar === true && commitsOfP3.scrollLeft === 0, JSON.stringify(commitsOfP3));
   check(S, "no page errors", errors.length === 0, errors.slice(0, 3).join(" | "));
   await page.close();
+
+  // a page opened on a PR, and a commit, far along their bars: each bar
+  // scrolled to show it - and still, once everything has come in
+  const sixth = sh("git log --format=%H -1 --grep='number 6' p6", repo).trim();
+  const opened = await browser.newPage({ viewport: { width: 700, height: 800 }, colorScheme: "dark" });
+  await opened.goto(`http://127.0.0.1:${server.port}/?review=p6&commit=${sixth}`);
+  await opened.waitForSelector(".row", { state: "attached" });
+  const shownOn = async (selector, current) =>
+    opened.evaluate(
+      ({ selector, current }) => {
+        const bar = document.querySelector(selector);
+        const pill = bar?.querySelector(current);
+        if (bar === null || pill === null || pill === undefined) return { shown: false, why: "no bar or pill" };
+        const box = bar.getBoundingClientRect();
+        const pinned = bar.querySelector(".bar-pinned")?.getBoundingClientRect().right ?? box.left;
+        const at = pill.getBoundingClientRect();
+        return { shown: at.left >= pinned - 1 && at.right <= box.right + 1, left: Math.round(at.left), right: Math.round(at.right), pinned: Math.round(pinned), barRight: Math.round(box.right), scrollLeft: bar.scrollLeft };
+      },
+      { selector, current },
+    );
+  const prShown = await until(async () => ((await shownOn(".stack-bar", ".stack-pr-pill.is-current")).shown ? true : undefined), 10_000);
+  const commitShown = await until(async () => ((await shownOn(".commit-bar", ".commit-pill:has(.is-current)")).shown ? true : undefined), 10_000);
+  check(S, "a page opened on a PR far along the stack shows its pill in the stack bar", prShown === true, JSON.stringify(await shownOn(".stack-bar", ".stack-pr-pill.is-current")));
+  check(S, "...and on a commit far along its PR, that commit's pill in the commit bar", commitShown === true, JSON.stringify(await shownOn(".commit-bar", ".commit-pill:has(.is-current)")));
+  await sleep(4_000);
+  check(S, "...both still in view once everything has come in", (await shownOn(".stack-bar", ".stack-pr-pill.is-current")).shown && (await shownOn(".commit-bar", ".commit-pill:has(.is-current)")).shown, JSON.stringify([await shownOn(".stack-bar", ".stack-pr-pill.is-current"), await shownOn(".commit-bar", ".commit-pill:has(.is-current)")]));
+  await opened.close();
   server.stop();
 };
 

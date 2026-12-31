@@ -140,8 +140,9 @@ export const StackBar = () => {
   useStackSummary();
 
   // a long stack scrolls; the one being read should be on screen when it
-  // does - brought there as the bar comes up, and after only where it isn't
-  useLayoutEffect(() => keepCurrentInView(bar.current, "stack"), [activeReview.key]);
+  // does (barScroll.ts) - looked at each time the bar is drawn, which moves
+  // it only where that is needed
+  useLayoutEffect(() => keepCurrentInView(bar.current, "stack"));
 
   const active = activeReview;
   const layers = shell.reviews.filter((review) => review.aggregate !== true);

@@ -1906,11 +1906,16 @@ diffs stay in `ui-monospace`.
   keyed App, once for the page's life, and App hands it what it does to the
   review in view through `pageActions.ts`. So picking a PR or a commit makes
   no node of either bar anew, and each stays scrolled where it was: the pill
-  clicked is still under the pointer. A bar scrolls only to bring its
-  current pill into view when it isn't, and only as far as that takes
-  (`barScroll.ts`); it is centred once, when it first shows its list — the
-  stack's PRs, or one PR's commits. Scenario BK checks both bars keep
-  their nodes and their scroll across clicks.
+  clicked is still under the pointer (`barScroll.ts`). Until the reader
+  touches a bar (a click, a wheel, a drag, a key in it), it keeps its
+  current pill centred through everything a page does as it loads: the
+  review and then the commit the url asks for, pills growing as their
+  counts come in, the fonts. Once they have touched it, it moves only for a
+  new selection, and only as far as that takes, so a bar scrolled away from
+  the current pill stays where they put it when it redraws. A bar showing
+  another PR's commits counts as untouched again. Scenario BK checks both
+  bars keep their nodes and scroll across clicks, and that a page opened on
+  a PR and commit far along shows both.
   A sibling nobody has written a reading order for is carried
   in path order (`unordered` in its shell entry) and its pill says
   **!generated notes**, or *awaiting review* when an instructions file was left for

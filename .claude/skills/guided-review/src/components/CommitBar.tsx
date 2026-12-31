@@ -34,10 +34,9 @@ export const CommitBar = () => {
   const notes = useStore(notesStore);
   const stale = useStore(staleStore);
   const pushes = useStore(pushesStore);
-  // the commit being read on screen: brought there as the bar shows a PR's
-  // commits, and after only where it isn't - a commit picked is where it was
-  // clicked
-  useLayoutEffect(() => keepCurrentInView(bar.current, activeReview.key), [selectedCommit, activeReview.key]);
+  // the commit being read on screen (barScroll.ts) - looked at each time the
+  // bar is drawn, which moves it only where that is needed
+  useLayoutEffect(() => keepCurrentInView(bar.current, activeReview.key));
 
   // there whenever there is anything to read on its own: even a single
   // commit is worth telling apart from what is staged and what isn't, and
