@@ -33,7 +33,7 @@ export const StrayComments = () => {
     <section class="group is-open stray-comments" id={strayCommentsId}>
       <div class="group-head">
         <span class="group-title">{title}</span>
-        <CommentBubbles threads={threadsOfFiles(notes, github, paths)} where={where} />
+        <CommentBubbles threads={threadsOfFiles(notes, github, paths)} where={where} listed="files" />
       </div>
       <div class="group-body">
         <p class="blurb">
@@ -84,7 +84,7 @@ export const StrayCommentsLink = () => {
       }}
     >
       <span class="stray-comments-title">{title}</span>
-      <CommentBubbles threads={threadsOfFiles(notes, github, paths)} where={where} />
+      <CommentBubbles threads={threadsOfFiles(notes, github, paths)} where={where} listed="files" />
     </a>
   );
 };

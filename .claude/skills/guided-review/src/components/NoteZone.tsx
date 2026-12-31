@@ -3,7 +3,7 @@ import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { awaitingReply, isAcked, isClosed, listeningStore, messagesOf, noAgent, noteAt, notesStore, sayOnNote, setClosed } from "../notes.ts";
 import { server } from "../payload.ts";
 import { offlineStore } from "../offline.ts";
-import { useStore } from "../stores.ts";
+import { makeStore, useStore } from "../stores.ts";
 import { Markdown } from "./Markdown.tsx";
 
 /** what has been typed but not sent, so a redraw mid-sentence loses nothing */
@@ -21,6 +21,17 @@ let focusLine: number | undefined;
 
 export const focusNoteOnLine = (line: number): void => {
   focusLine = line;
+};
+
+/** the thread just gone to from the comments menu, lit for a moment so it's
+    plain which of a file's it is */
+const goneToStore = makeStore<string | undefined>(undefined);
+let goneToTimer: ReturnType<typeof setTimeout> | undefined;
+
+export const flashNote = (path: string, line: number): void => {
+  clearTimeout(goneToTimer);
+  goneToStore.set(`${path}:${line}`);
+  goneToTimer = setTimeout(() => goneToStore.set(undefined), 2_500);
 };
 
 export type NoteZoneProps = {
@@ -43,6 +54,7 @@ export const NoteZone = ({ path, line, done, commit }: NoteZoneProps) => {
   const note = noteAt(path, line);
   const messages = messagesOf(note);
   const draftKey = `${path}:${line}`;
+  const goneTo = useStore(goneToStore, (gone) => gone === draftKey);
   const [draft, setDraft] = useState(drafts.get(draftKey) ?? "");
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   // several agents listening: who the thread is for, and who it can go to
@@ -100,7 +112,7 @@ export const NoteZone = ({ path, line, done, commit }: NoteZoneProps) => {
   // onto it - so the layout lives on a wrapper of ours inside it
   if (isClosed(note)) {
     return (
-      <div class="note-zone note-zone-closed">
+      <div class={`note-zone note-zone-closed ${goneTo ? "is-gone-to" : ""}`}>
         <button type="button" class="note-reopen" onClick={reopen}>
           {messages.length} note{messages.length === 1 ? "" : "s"} · closed · reopen
         </button>
@@ -109,7 +121,7 @@ export const NoteZone = ({ path, line, done, commit }: NoteZoneProps) => {
   }
 
   return (
-    <div class="note-zone">
+    <div class={`note-zone ${goneTo ? "is-gone-to" : ""}`}>
       {messages.length > 0 && (
         <div class="note-thread">
           {messages.map((message, index) => (

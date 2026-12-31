@@ -411,13 +411,13 @@ export const ContentsTree = ({ state, nodes, label, as: Container, rootClass }: 
             {done}/{node.files.length}
           </span>
         )}
-        {/* folded, its files' bubbles are out of sight - so it carries them */}
-        {!open && (
-          <CommentBubbles
-            threads={threadsOfFiles(notes, github, node.files.map((file) => file.path))}
-            where={node.name}
-          />
-        )}
+        {/* its files' bubbles, together - open or folded, so every level of
+            the tree says what is under it, and a click lists the lot */}
+        <CommentBubbles
+          threads={threadsOfFiles(notes, github, node.files.map((file) => file.path))}
+          where={node.name}
+          listed="files"
+        />
         {node.tail?.(folder)}
       </>
     );

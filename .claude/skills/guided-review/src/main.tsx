@@ -5,6 +5,7 @@ import { render } from "preact";
 import "./tokenRefresh.ts";
 
 import { App } from "./components/App.tsx";
+import { CommentsMenu } from "./components/CommentsMenu.tsx";
 import { Header } from "./components/Header.tsx";
 import { loadStopSides } from "./stopSync.ts";
 import { type StackState } from "./checkoutSync.ts";
@@ -59,6 +60,7 @@ const mountApp = (root: HTMLElement): void => {
   render(
     <>
       <Header />
+      <CommentsMenu />
       <App key={reviewId} />
     </>,
     root,

@@ -60,6 +60,10 @@ export const holdActiveFile = (id: string): void => {
   held = id;
 };
 
+/** going somewhere no row is - a comment on a file the change no longer
+    has: the file held is let go, so nothing pulls the page back to it */
+export const letGoOfRow = (): void => letGo();
+
 /** the file being held as the one read, if one is */
 export const heldFile = (): string | undefined => held;
 
@@ -101,27 +105,58 @@ export const rowTopOf = (id: string): number | undefined => {
 /** how far below the top of the window a row is put: under the header */
 const headerBottom = (): number => document.querySelector("header")?.getBoundingClientRect().bottom ?? 0;
 
-/** scrolls to a row, smoothly - and once there, keeps it there as whatever
-    is above it settles (a diff opening, an editor loading, a chapter
-    drawing), for as long as it is the file held and a little while */
-export const scrollToRow = (id: string): void => {
+/** a place in a row to go to rather than its top - a line of its diff: how
+    far down the screen it is now, or undefined until that can be told (the
+    row's editor not built yet) */
+export type RowPlace = () => number | undefined;
+
+/** where a place gone to is put: a little under the header, so the lines
+    before it show too */
+const placeTop = (): number => headerBottom() + Math.min(160, (window.innerHeight - headerBottom()) / 4);
+
+/** how long a place is waited for, its row held meanwhile - an editor can
+    take a while to build on a busy machine */
+const placeWait = 8_000;
+
+/** scrolls to a row, smoothly - or to a place in it - and once there, keeps
+    it there as whatever is above it settles (a diff opening, an editor
+    loading, a chapter drawing), for as long as it is the file held and a
+    little while. A place not known yet holds the row's top until it is */
+export const scrollToRow = (id: string, place?: RowPlace): void => {
   const node = rowNodes.get(id);
   if (node === undefined) {
     return;
   }
-  node.scrollIntoView({ block: "start", behavior: "smooth" });
+  const at = place?.();
+  if (at === undefined) {
+    node.scrollIntoView({ block: "start", behavior: "smooth" });
+  } else {
+    window.scrollBy({ top: at - placeTop(), behavior: "smooth" });
+  }
+  let found = at !== undefined;
+  let started = false;
   const keep = (): void => {
-    const until = performance.now() + 1_500;
+    if (started) {
+      return;
+    }
+    started = true;
+    const gaveUp = performance.now() + placeWait;
+    let until = performance.now() + 1_500;
     const step = (): void => {
       const now = rowNodes.get(id);
       if (held !== id || now === undefined || !now.isConnected) {
         return;
       }
-      const off = now.getBoundingClientRect().top - headerBottom();
+      const there = place?.();
+      if (there !== undefined && !found) {
+        found = true;
+        until = performance.now() + 1_500;
+      }
+      const off = there === undefined ? now.getBoundingClientRect().top - headerBottom() : there - placeTop();
       if (Math.abs(off) > 2) {
         window.scrollBy({ top: off, behavior: "instant" });
       }
-      if (performance.now() < until) {
+      if (performance.now() < until || (place !== undefined && !found && performance.now() < gaveUp)) {
         requestAnimationFrame(step);
       }
     };
@@ -129,6 +164,16 @@ export const scrollToRow = (id: string): void => {
   };
   if ("onscrollend" in window) {
     window.addEventListener("scrollend", keep, { once: true });
+    // a place in a row already on screen: nothing scrolls, and no scroll
+    // ends - but the place is still to be gone to, once it can be told
+    const y = window.scrollY;
+    if (place !== undefined) {
+      setTimeout(() => {
+        if (window.scrollY === y) {
+          keep();
+        }
+      }, 150);
+    }
   } else {
     setTimeout(keep, 600);
   }

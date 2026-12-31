@@ -127,6 +127,15 @@ const scheduleAutoDismiss = (id: number, onRemoved?: () => void): DismissTimers 
   }, 7_600),
 });
 
+/** says what was just done, with a way to take it back - gone on the usual
+    timer all the same, since nothing waits on the answer */
+export const toastUndoable = (text: string, undo: () => void): number => {
+  const id = (lastToastId += 1);
+  toastStore.set([...toastStore.get(), { id, text, kind: "info", leaving: false, actions: [{ label: "Undo", onClick: undo }] }]);
+  scheduleAutoDismiss(id);
+  return id;
+};
+
 /** a toast carrying actions asks for a decision, so it waits for one rather
     than vanishing on the usual timer. Returns the new toast's id, for a
     caller that wants to replace or dismiss it later */

@@ -1,4 +1,5 @@
 import { type CommentThread, type ThreadState, threadStates } from "../commentCounts.ts";
+import { listComments } from "./CommentsMenu.tsx";
 
 const plural = (n: number, word: string): string => `${n} ${word}${n === 1 ? "" : "s"}`;
 
@@ -30,21 +31,38 @@ const tipOf = (state: ThreadState, threads: CommentThread[], where: string): str
  * is in, most pressing first: red and filled while any wait for the reader,
  * yellow and filled where the reader spoke last, grey and hollow once
  * resolved (see commentCounts.ts). Each counts its own, and hovering it lists
- * them. The one component every bubble in the page is drawn by
+ * them. Listed - the comments are this page's, there to go to - a click opens
+ * the comments menu (CommentsMenu.tsx) on every one of them, whichever bubble
+ * it was, and nothing else: not the row, the chapter or the file it sits in.
+ * The one component every bubble in the page is drawn by
  */
 export const CommentBubbles = ({
   threads,
   where,
+  listed,
 }: {
   threads: CommentThread[];
   /** what the comments are on, for the tooltip: "this file", "this PR" */
   where: string;
+  /** a click lists them: on one file, or on several, each under its name */
+  listed?: "one file" | "files";
 }) => {
   if (threads.length === 0) {
     return null;
   }
+  const open =
+    listed === undefined ? undefined : (
+      (event: MouseEvent) => {
+        event.stopPropagation();
+        event.preventDefault();
+        listComments({ anchor: event.currentTarget as HTMLElement, threads, where, files: listed === "files" });
+      }
+    );
   return (
-    <span class="note-bubbles">
+    <span
+      class={`note-bubbles ${listed === undefined ? "" : "is-listed"}`}
+      {...(open === undefined ? {} : { onClick: open, role: "button", tabIndex: -1, "aria-haspopup": "menu" })}
+    >
       {threadStates.map((state) => {
         const these = threads.filter((thread) => thread.state === state);
         if (these.length === 0) {

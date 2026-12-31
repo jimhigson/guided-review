@@ -2481,7 +2481,7 @@ const scenarioT = async () => {
   check(S, "...and the chapter without comments shows none", (await page.locator(".tree-group", { hasText: "More" }).locator(".tree-group-head .note-bubble").count()) === 0);
   await sideChapter.locator(".caret").click();
   await sleep(300);
-  check(S, "unfolded, the chapter carries no bubble of its own", (await sideChapter.locator(".note-bubble").count()) === 0);
+  check(S, "unfolded, the chapter still carries its files' bubble", (await sideChapter.locator(".note-bubble.is-from-you").count()) === 1);
   // a question still open on it: a whole row, still ticked, not a pill
   const openRow = page.locator(".tree-file", { has: page.locator(".note-bubble.is-from-you") });
   check(
@@ -6067,6 +6067,153 @@ const scenarioBF = async () => {
   server.stop();
 };
 
+/* ── BM: a bubble's comments, listed ─────────────────────────────────────────
+   a click on a bubble in the contents lists the comments it counts - by line
+   for a file, under their files' names for a chapter - and nothing else: the
+   file isn't selected or gone to. A comment clicked in the list is gone to:
+   its line on screen, unfolded where an unchanged stretch hid it, the thread
+   lit. Clear closes the open ones there, and only those - GitHub's stay, and
+   Undo opens them again. A chapter, open or folded, and a folder of the files
+   tree carry their files' bubbles; a comment on a file the change no longer
+   has is gone to among the stray comments */
+const scenarioBM = async () => {
+  const S = "BM";
+  const repo = fresh("repo-bm");
+  gitInit(repo);
+  const lines = (name, n) => Array.from({ length: n }, (_, i) => `export const ${name}${i} = ${i};`).join("\n") + "\n";
+  write(repo, { "src/long.ts": lines("v", 120), "src/other.ts": "const other = 1;\n", "docs/readme.md": "# readme\n", "src/gone.ts": "a\nb\n" });
+  sh("git add . && git commit -qm base && git checkout -qb feature", repo);
+  swap(repo, "src/long.ts", "v3 = 3", "v3 = 300");
+  swap(repo, "src/long.ts", "v110 = 110", "v110 = 1100");
+  swap(repo, "src/other.ts", "other = 1", "other = 2");
+  swap(repo, "docs/readme.md", "# readme", "# read me");
+  sh("git commit -qam change", repo);
+  const id = `bm-${Date.now()}`;
+  const { html } = build(
+    repo,
+    "bm",
+    {
+      meta: { title: "BM" },
+      groups: [
+        { title: "Code", items: ["src/long.ts", "src/other.ts"].map((path) => ({ path, status: "M" })) },
+        { title: "Docs", items: [{ path: "docs/readme.md", status: "M" }] },
+      ],
+    },
+    `--mode pr --base main --head feature --id ${id}`,
+  );
+  mkdirSync(join(ROOT, id), { recursive: true });
+  const said = (from, text, extra = {}) => ({ from, text, ...extra });
+  putNotes(id, {
+    // line 61 is deep in an unchanged stretch, folded away
+    "src/long.ts": [
+      { line: 61, messages: [said("agent", "is this still used?", { asking: true })] },
+      { line: 111, messages: [said("reviewer", "why 1100?")] },
+    ],
+    "src/other.ts": [{ line: 1, messages: [said("reviewer", "rename?"), said("agent", "done")] }],
+    "src/gone.ts": [{ line: 2, messages: [said("agent", "this moved out", { asking: true })] }],
+  });
+  writeFileSync(join(ROOT, id, "github.json"), JSON.stringify({
+    pr: 1, url: "https://example.invalid/pull/1", title: "BM", state: "OPEN", fetchedAt: new Date().toISOString(), viewer: "me",
+    threads: [{
+      id: "t-bm", replyTo: 1, path: "src/long.ts", line: 4, side: "RIGHT", outdated: false, resolved: false, url: "https://example.invalid/t",
+      comments: [{ author: "someone", body: "a constant?", createdAt: "", url: "" }],
+    }],
+    conversation: [], verdicts: [], checks: [],
+  }));
+  const notesOnDisk = () => JSON.parse(readFileSync(join(ROOT, id, "notes.json"), "utf8"));
+  const closedOnDisk = () => Object.entries(notesOnDisk()).flatMap(([path, notes]) => notes.filter((note) => note.closedThrough !== undefined).map((note) => `${path}:${note.line}`)).sort();
+
+  const server = await serve(repo, html);
+  const { page, errors } = await open(server.port);
+  await page.selectOption('select[aria-label="Contents view"]', "guided");
+  await sleep(300);
+  const menu = page.locator(".comments-menu:popover-open");
+  const sideFile = (name) => page.locator(".sidebar .tree-file", { has: page.locator(".tree-base", { hasText: new RegExp(`^${name.replace(".", "\\.")}$`) }) });
+  const sideChapter = (title) => page.locator(".sidebar .tree-group-head", { hasText: title });
+  const items = () => menu.locator(".comments-menu-item").evaluateAll((nodes) => nodes.map((node) => node.innerText.replace(/\s+/g, " ").trim()));
+  const fileNames = () => menu.locator(".comments-menu-name").allInnerTexts();
+  await until(() => sideFile("long.ts").locator(".note-bubble").count());
+
+  // every level carries what is under it, open or not
+  const codeHead = await threadsShown(sideChapter("Code"));
+  const codeFiles = await threadsShown(page.locator(".sidebar .tree-group", { hasText: "Code" }).locator(".tree-file"));
+  check(S, "an open chapter in the contents carries its files' bubbles", (await sideChapter("Code").locator('.caret[aria-expanded="true"]').count()) === 1 && codeHead.keys.length === 4 && JSON.stringify(codeHead.keys) === JSON.stringify(codeFiles.keys), JSON.stringify([codeHead.keys, codeFiles.keys]));
+  check(S, "...as does an open chapter in the reading order", (await threadsShown(page.locator("main .group.is-open .group-head", { hasText: "Code" }))).keys.length === 4);
+  check(S, "...and a chapter with no comments, none", (await sideChapter("Docs").locator(".note-bubble").count()) === 0);
+
+  // a file's bubble: its comments by line, and nothing else happens
+  const scrolled = await page.evaluate(() => window.scrollY);
+  const selectedBefore = await page.locator(".sidebar .tree .is-selected").allInnerTexts();
+  await sideFile("long.ts").locator(".note-bubble").first().click();
+  await menu.waitFor({ timeout: 3_000 }).catch(() => undefined);
+  const ofFile = await items();
+  check(S, "a click on a file's bubble lists its comments, each by its line", ofFile.length === 3 && ofFile[0].includes("L4") && ofFile[0].includes("someone on GitHub") && ofFile[1].includes("L61") && ofFile[2].includes("L111"), JSON.stringify(ofFile));
+  check(S, "...without the file's name, it being the file's own", (await fileNames()).length === 0);
+  check(S, "...and the click neither goes to the file nor selects it", (await page.evaluate(() => window.scrollY)) === scrolled && JSON.stringify(await page.locator(".sidebar .tree .is-selected").allInnerTexts()) === JSON.stringify(selectedBefore));
+  await sideFile("long.ts").locator(".note-bubble").first().click();
+  await sleep(300);
+  check(S, "a second click on the bubble closes the list", (await menu.count()) === 0);
+
+  // gone to: the line on screen, unfolded, the thread lit
+  await sideFile("long.ts").locator(".note-bubble").first().click();
+  await menu.locator(".comments-menu-item", { hasText: "L61" }).click();
+  const zone = page.locator('.row[data-path="src/long.ts"] .note-zone', { hasText: "is this still used?" });
+  const shown = await until(async () => {
+    const box = await zone.evaluate((node) => {
+      const at = node.getBoundingClientRect();
+      const header = document.querySelector("header")?.getBoundingClientRect().bottom ?? 0;
+      return { top: at.top, height: at.height, header, window: window.innerHeight };
+    }).catch(() => undefined);
+    return box !== undefined && box.height > 0 && box.top > box.header && box.top < box.window - 40 ? box : undefined;
+  }, 10_000);
+  check(S, "a comment clicked in the list is gone to: its line on screen, unfolded from an unchanged stretch", shown !== undefined, JSON.stringify(shown ?? (await zone.evaluate((node) => node.getBoundingClientRect().toJSON()).catch((error) => error.message))));
+  check(S, "...the list closed", (await menu.count()) === 0);
+  check(S, "...and the thread lit for a moment, so it's plain which", (await page.locator(".note-zone.is-gone-to", { hasText: "is this still used?" }).count()) === 1);
+  check(S, "...its file the one being read", (await page.locator('.row[data-path="src/long.ts"]').evaluate((node) => node.classList.contains("is-active"))) || (await sideFile("long.ts").evaluate((node) => node.classList.contains("is-active"))));
+
+  // a chapter's: under their files' names; Clear closes the open ones
+  await sideChapter("Code").locator(".note-bubble").first().click();
+  await menu.waitFor({ timeout: 3_000 }).catch(() => undefined);
+  check(S, "a chapter's bubble lists its comments under their files' names", JSON.stringify(await fileNames()) === '["long.ts","other.ts"]' && (await items()).length === 4, JSON.stringify([await fileNames(), await items()]));
+  check(S, "...offers to clear the open ones, and says GitHub's stay", (await menu.locator(".comments-menu-clear").innerText()).includes("2") && (await menu.locator(".comments-menu-note").count()) === 1, await menu.locator(".comments-menu-foot").innerText().catch(() => "none"));
+  await menu.locator(".comments-menu-clear").click();
+  const closed = await until(() => {
+    const now = closedOnDisk();
+    return now.length === 2 ? now : undefined;
+  });
+  check(S, "Clear closes the chapter's open threads, and only those", JSON.stringify(closed) === '["src/long.ts:111","src/long.ts:61"]', JSON.stringify(closedOnDisk()));
+  const greyed = await until(async () => {
+    const shownNow = await threadsShown(sideChapter("Code"));
+    return shownNow.keys.filter((key) => !key.startsWith("is-resolved")).length === 1 ? shownNow.keys : undefined;
+  });
+  check(S, "...its bubbles say so - only GitHub's thread still open", greyed !== undefined, JSON.stringify((await threadsShown(sideChapter("Code"))).keys));
+  await page.locator(".toast", { hasText: "cleared" }).locator("button", { hasText: "Undo" }).click();
+  const reopened = await until(() => closedOnDisk().length === 0);
+  check(S, "...and Undo opens them again", reopened === true, JSON.stringify(closedOnDisk()));
+
+  // a folder of the files tree carries its files', open
+  await page.selectOption('select[aria-label="Contents view"]', "tree");
+  await page.waitForSelector(".fs-tree [role=treeitem]").catch(() => undefined);
+  const srcHead = page.locator('.sidebar .fs-tree .fs-dir-head[role=treeitem][aria-label="src"]');
+  check(S, "an open folder of the files tree carries the bubbles of the files under it", (await srcHead.getAttribute("aria-expanded").catch(() => null)) === "true" && (await threadsShown(srcHead)).keys.length === 4, JSON.stringify((await threadsShown(srcHead)).keys));
+  await page.selectOption('select[aria-label="Contents view"]', "guided");
+  await sleep(300);
+
+  // a stray comment: to its place at the end
+  await page.locator(".stray-comments-link .note-bubble").first().click();
+  await menu.waitFor({ timeout: 3_000 }).catch(() => undefined);
+  check(S, "the stray comments' bubble lists them under their files", JSON.stringify(await fileNames()) === '["gone.ts"]');
+  await menu.locator(".comments-menu-item").first().click();
+  const strayShown = await until(async () => {
+    const box = await page.locator('.stray-file[data-path="src/gone.ts"]').evaluate((node) => ({ top: node.getBoundingClientRect().top, window: window.innerHeight }));
+    return box.top >= 0 && box.top < box.window - 40 ? box : undefined;
+  }, 5_000);
+  check(S, "...and one clicked is gone to among them", strayShown !== undefined, JSON.stringify(await page.locator('.stray-file[data-path="src/gone.ts"]').evaluate((node) => node.getBoundingClientRect().top)));
+  check(S, "no page errors", errors.length === 0, errors.slice(0, 3).join(" | "));
+  await page.close();
+  server.stop();
+};
+
 /* ── BL: a switch is said at once, however long the repo takes to read ───
    Which branch is checked out is one git read. Switching the working copy
    says so at once - HEAD moves, the spinner goes - while every snapshot of
@@ -6647,7 +6794,7 @@ const scenarioBH = async () => {
   server.stop();
 };
 
-const scenarios = { BL: scenarioBL, BK: scenarioBK, BJ: scenarioBJ, BI: scenarioBI, BH: scenarioBH, BG: scenarioBG, BF: scenarioBF, BE: scenarioBE, AU: scenarioAU, AT: scenarioAT, AS: scenarioAS, AR: scenarioAR, AQ: scenarioAQ, AP: scenarioAP, BD: scenarioBD, BC: scenarioBC, BB: scenarioBB, BA: scenarioBA, AO: scenarioAO, AN: scenarioAN, AM: scenarioAM, AL: scenarioAL, AK: scenarioAK, AJ: scenarioAJ, AI: scenarioAI, AH: scenarioAH, AG: scenarioAG, AF: scenarioAF, AE: scenarioAE, AD: scenarioAD, AC: scenarioAC, AB: scenarioAB, AA: scenarioAA, Z: scenarioZ, Y: scenarioY, X: scenarioX, W: scenarioW, V: scenarioV, U: scenarioU, T: scenarioT, S: scenarioS, R: scenarioR, Q: scenarioQ, P: scenarioP, O: scenarioO, N: scenarioN, M: scenarioM, L: scenarioL, K: scenarioK, J: scenarioJ, I: scenarioI, H: scenarioH, G: scenarioG, A: scenarioA, B: scenarioB, C: scenarioC, D: scenarioD, E: scenarioE, F: scenarioF };
+const scenarios = { BM: scenarioBM, BL: scenarioBL, BK: scenarioBK, BJ: scenarioBJ, BI: scenarioBI, BH: scenarioBH, BG: scenarioBG, BF: scenarioBF, BE: scenarioBE, AU: scenarioAU, AT: scenarioAT, AS: scenarioAS, AR: scenarioAR, AQ: scenarioAQ, AP: scenarioAP, BD: scenarioBD, BC: scenarioBC, BB: scenarioBB, BA: scenarioBA, AO: scenarioAO, AN: scenarioAN, AM: scenarioAM, AL: scenarioAL, AK: scenarioAK, AJ: scenarioAJ, AI: scenarioAI, AH: scenarioAH, AG: scenarioAG, AF: scenarioAF, AE: scenarioAE, AD: scenarioAD, AC: scenarioAC, AB: scenarioAB, AA: scenarioAA, Z: scenarioZ, Y: scenarioY, X: scenarioX, W: scenarioW, V: scenarioV, U: scenarioU, T: scenarioT, S: scenarioS, R: scenarioR, Q: scenarioQ, P: scenarioP, O: scenarioO, N: scenarioN, M: scenarioM, L: scenarioL, K: scenarioK, J: scenarioJ, I: scenarioI, H: scenarioH, G: scenarioG, A: scenarioA, B: scenarioB, C: scenarioC, D: scenarioD, E: scenarioE, F: scenarioF };
 try {
   browser = await chromium.launch();
   readerPage = browser.newPage.bind(browser);

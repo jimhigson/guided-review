@@ -1,4 +1,4 @@
-/* What the header asks of the review being read. The header - the stack bar,
+/* What the header (and the page's comments menu) asks of the review being read. The header - the stack bar,
    the commit bar, the title and its controls - is the page's for its life:
    picking another PR or commit changes what is in it, never its nodes, so a
    bar scrolled along stays where it is. The reading below it is remade for
@@ -6,6 +6,7 @@
    each render's own. */
 
 import { type ReviewFile } from "./ReviewPayload.ts";
+import { type CommentThread } from "./commentCounts.ts";
 
 export type PageActions = {
   /** ticks a file of the review in view, as its row does */
@@ -13,12 +14,16 @@ export type PageActions = {
   /** every diff open to read, or every one folded back */
   setAllDiffs: (on: boolean) => void;
   clearTicks: () => void;
+  /** to a comment of the review: its line, in its file's row - or its place
+      among the comments on files no longer in the change */
+  goToThread: (thread: CommentThread) => void;
 };
 
 let current: PageActions = {
   tickFile: () => undefined,
   setAllDiffs: () => undefined,
   clearTicks: () => undefined,
+  goToThread: () => undefined,
 };
 
 /** the review in view's actions, as of its last render */
@@ -31,4 +36,5 @@ export const pageActions: PageActions = {
   tickFile: (file, on) => current.tickFile(file, on),
   setAllDiffs: (on) => current.setAllDiffs(on),
   clearTicks: () => current.clearTicks(),
+  goToThread: (thread) => current.goToThread(thread),
 };

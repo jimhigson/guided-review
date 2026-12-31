@@ -67,13 +67,12 @@ export const Group = memo(function Group({ group, index, files, open, state }: G
         <span class="group-count">
           {done}/{files.length} files
         </span>
-        {/* folded, its rows' comments are out of sight - so it carries them */}
-        {!open && (
-          <CommentBubbles
-            threads={threadsOfFiles(notes, github, files.map((file) => file.path))}
-            where="this chapter"
-          />
-        )}
+        {/* its rows' comments, together, open or folded - a click lists them */}
+        <CommentBubbles
+          threads={threadsOfFiles(notes, github, files.map((file) => file.path))}
+          where="this chapter"
+          listed="files"
+        />
         <button
           type="button"
           class="caret"

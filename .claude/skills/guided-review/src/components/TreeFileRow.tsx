@@ -114,7 +114,7 @@ export const TreeFileRow = ({ file, state, notes, showDir, pillDir, item }: Tree
       {/* whose turn each thread is - kept on a ticked file's pill too, since
           a reply landing there is exactly what's worth noticing. The PR's own
           threads on the file count as well as the page's notes */}
-      <CommentBubbles threads={threadsOfFile(notes, github, file.path)} where="this file" />
+      <CommentBubbles threads={threadsOfFile(notes, github, file.path)} where="this file" listed="one file" />
     </li>
   );
 };

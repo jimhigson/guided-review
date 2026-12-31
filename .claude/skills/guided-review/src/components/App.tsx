@@ -22,11 +22,14 @@ import {
 import { type ReadingActions, type ReadingState } from "../readingState.ts";
 import { type ReviewFile, uncommittedRef } from "../ReviewPayload.ts";
 import { keepPlace, placeToRestore, scrollBackTo } from "../readingPlace.ts";
-import { holdActiveFile, scrollToRow, watchRows } from "../rowNodes.ts";
+import { type CommentThread } from "../commentCounts.ts";
+import { liveEditors } from "../liveEditors.ts";
+import { holdActiveFile, letGoOfRow, type RowPlace, scrollToRow, watchRows } from "../rowNodes.ts";
 import { payloadVersionStore, useStore } from "../stores.ts";
 import { changedSinceRead, clearAllTicks, setTicks, tickedStore, withMembership } from "../ticks.ts";
 import { filePathFromUrl, recordFileInUrl } from "../urlState.ts";
 import { Group } from "./Group.tsx";
+import { flashNote } from "./NoteZone.tsx";
 import { Intro } from "./Intro.tsx";
 import { ContentsTab } from "./ContentsTab.tsx";
 import { PrConversation } from "./PrConversation.tsx";
@@ -143,6 +146,8 @@ export const App = () => {
   const oneChapter = contentsMode === "guided" && !allChaptersAtOnce;
   const [shownChapter, setShownChapter] = useState(() => groupKeyAt(files.find((file) => file.id === activeId)?.groupIndex ?? 0));
   const [scrollTo, setScrollTo] = useState<string | undefined>(() => (place === undefined ? restoredFile?.id : undefined));
+  // where in the row scrolled to: a comment's line, gone to from its menu
+  const placeIn = useRef<RowPlace | undefined>(undefined);
   // the place kept is scrolled back to once the rows are drawn
   useEffect(() => {
     if (place !== undefined) {
@@ -256,6 +261,30 @@ export const App = () => {
 
   const goToNext = (file: ReviewFile) => goTo(nextUnread(files, ticked, file));
 
+  /** to a comment: its line in its file's row - the row it was written
+      reading, where the file has several - or, the file having no row now,
+      its place among the comments on files no longer in the change */
+  const goToThread = (thread: CommentThread) => {
+    const rows = files.filter((file) => file.path === thread.path);
+    const file =
+      rows.find((row) => thread.commit !== undefined && row.commit === thread.commit) ??
+      rows.find((row) => row.id === activeId) ??
+      rows[0];
+    const { line } = thread;
+    if (thread.forgeAuthor === undefined && line !== undefined) {
+      flashNote(thread.path, line);
+    }
+    if (file === undefined) {
+      letGoOfRow();
+      document
+        .querySelector(`.stray-file[data-path="${CSS.escape(thread.path)}"]`)
+        ?.scrollIntoView({ block: "start", behavior: "smooth" });
+      return;
+    }
+    goTo(file);
+    placeIn.current = line === undefined || line === 0 ? undefined : () => liveEditors.get(fileKey(file))?.lineTop(line);
+  };
+
   // Space ticks (or unticks) the file being read - the one the contents
   // highlights - unless it is being typed into: an editor, a note, a field
   useEffect(() => {
@@ -291,7 +320,8 @@ export const App = () => {
       return;
     }
     holdActiveFile(scrollTo);
-    scrollToRow(scrollTo);
+    scrollToRow(scrollTo, placeIn.current);
+    placeIn.current = undefined;
     setScrollTo(undefined);
   }, [scrollTo]);
 
@@ -340,6 +370,7 @@ export const App = () => {
     tickFile,
     setAllDiffs: (on) => state.setAllDiffs(on),
     clearTicks: () => state.clearTicks(),
+    goToThread,
   });
 
   const state: ReadingState = {

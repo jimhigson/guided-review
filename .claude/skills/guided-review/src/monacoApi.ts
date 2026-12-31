@@ -58,6 +58,7 @@ export type MonacoTextModel = {
   onDidChangeContent: (listener: () => void) => MonacoDisposable;
   setValue: (value: string) => void;
   getValue: () => string;
+  getLineCount: () => number;
   getFullModelRange: () => MonacoRange;
   /** an edit like typing: undoable, and the views follow it line by line */
   pushEditOperations: (
@@ -97,6 +98,14 @@ export type MonacoCodeEditor = {
   onDidContentSizeChange: (listener: () => void) => MonacoDisposable;
   getContentHeight: () => number;
   getPosition: () => MonacoPosition;
+  /** moving the cursor to a line unfolds the unchanged stretch hiding it */
+  setPosition: (position: MonacoPosition) => void;
+  /** the lines drawn - an unchanged stretch folded away is in none */
+  getVisibleRanges: () => MonacoRange[];
+  getDomNode: () => HTMLElement | null;
+  /** from the top of the editor's content, view zones above it included */
+  getTopForLineNumber: (line: number) => number;
+  getScrollTop: () => number;
   setModel: (model: MonacoTextModel) => void;
   layout: () => void;
   dispose: () => void;

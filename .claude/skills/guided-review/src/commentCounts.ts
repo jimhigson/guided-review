@@ -34,6 +34,9 @@ export type CommentThread = {
   first: string;
   /** on the forge: who started it. Absent for the page's own notes */
   forgeAuthor?: string;
+  /** a note: the commit it was written reading, where there was one - the
+      row to go to it in, of the file's rows */
+  commit?: string;
 };
 
 /** whose turn a note is: the reviewer spoke last, so the agent owes them; the
@@ -74,7 +77,17 @@ const ofNotes = (notes: Note[], path: string): CommentThread[] =>
   notes.flatMap((note) => {
     const messages = messagesOf(note);
     const [first] = messages;
-    return first === undefined ? [] : [{ state: stateOfNote(note), path, line: note.line, first: firstLineOf(first.text) }];
+    return first === undefined ? [] : (
+        [
+          {
+            state: stateOfNote(note),
+            path,
+            line: note.line,
+            first: firstLineOf(first.text),
+            ...(first.commit === undefined ? {} : { commit: first.commit }),
+          },
+        ]
+      );
   });
 
 const ofForge = (threads: GithubThread[], viewer: string | undefined): CommentThread[] =>

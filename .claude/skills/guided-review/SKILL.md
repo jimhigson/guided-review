@@ -1998,11 +1998,33 @@ diffs stay in `ui-monospace`.
     is resolved.
   Hovering a bubble lists its comments, each as file, line and first line.
   The file keeps its bubbles on its pill once ticked, and its row in the
-  reading order shows the same (notes and forge threads alike). A folded
-  chapter (or directory) carries them for its files, as does a folded
-  chapter in the reading order, a commit's pill and a PR's. One component
-  draws every one (`CommentBubbles`), from one model (`commentCounts.ts`). A ticked file marked changed since ticked is half read: it loses
-  its pill and is a whole row again, its box half.
+  reading order shows the same (notes and forge threads alike). A chapter
+  or directory carries them for its files, open or folded, in the contents
+  and in the reading order, and so do a commit's pill and a PR's. One
+  component draws every one (`CommentBubbles`), from one model
+  (`commentCounts.ts`). A ticked file marked changed since ticked is half
+  read: it loses its pill and is a whole row again, its box half.
+
+  **A click on a bubble lists its comments** (`CommentsMenu.tsx`), in the
+  contents and in the reading order: a file's, a chapter's or folder's, or
+  the stray comments'. The click does only that, so the file isn't
+  selected or gone to, and a second click closes the list. A file's
+  comments are listed by line. Several files' comments are grouped under
+  each file's name. A comment clicked in the list is gone to: its file's
+  row opens, the page scrolls to its line, and the thread is lit for a
+  moment. A line in a folded unchanged stretch is unfolded first: moving
+  monaco's cursor to it does that, once the diff is worked out
+  (`LiveEditor.lineTop`), and `rowNodes.ts` `scrollToRow` holds the row
+  until the line can be told. A stray comment is gone to in its card.
+  **Clear** closes every thread still open in the list, and only the
+  page's own: GitHub's are resolved on GitHub, and the list says so. A
+  toast offers Undo, and each closed thread can be reopened from its note.
+  The menu is one popover for the page, drawn beside the header. It closes
+  before it goes anywhere, without handing focus back to the bubbles,
+  since focusing them would scroll them into view and stop the page's
+  scroll to the comment. The stack bar's and commit bar's bubbles only
+  have the hover list: their comments can be in another PR or commit than
+  the one in view. Scenario BM checks all of this.
 
   **A parent's bubbles are exactly its children's, together. This is a hard
   rule.** A PR's pill holds what its chapters hold. A chapter holds what its

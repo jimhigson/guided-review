@@ -38,6 +38,10 @@ export type LiveEditor = {
   /** the row's commit was rewritten: the same editor, under its new key
       (rewrites.ts) */
   rekey: (nextKey: string, nextCommit: string | undefined) => void;
+  /** how far down the screen a line of the after side is - unfolded first
+      where an unchanged stretch hides it; undefined before the editor is laid
+      out */
+  lineTop: (line: number) => number | undefined;
 };
 
 export const liveEditors = new Map<string, LiveEditor>();

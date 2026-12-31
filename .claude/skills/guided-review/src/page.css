@@ -857,6 +857,64 @@ ul.fs-dir-children {
 /* in a PR's pill, the size of the pill's other labels */
 .stack-pr-pill .note-bubble { font-size: 0.75rem; line-height: 1.3; }
 
+/* bubbles a click lists, in the comments menu (CommentsMenu.tsx) */
+.note-bubbles.is-listed { cursor: pointer; }
+.note-bubbles.is-listed:hover .note-bubble { box-shadow: 0 0 0 1px currentColor; }
+
+.comments-menu {
+  width: min(30rem, calc(100vw - 16px));
+  max-height: min(70vh, 32rem);
+  overflow: auto;
+  padding: 0.35rem;
+}
+.comments-menu-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin: 0.1rem 0.4rem 0.3rem;
+  font-size: 0.8rem;
+  color: var(--ink-soft);
+}
+.comments-menu-counts { color: var(--ink-faint); white-space: nowrap; }
+.comments-menu-file {
+  display: flex;
+  align-items: baseline;
+  gap: 0.45rem;
+  margin: 0.45rem 0.4rem 0.1rem;
+  font-size: 0.8rem;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.comments-menu-dir { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 400; color: var(--ink-faint); }
+.more-menu.comments-menu .comments-menu-item { display: flex; align-items: baseline; gap: 0.45rem; }
+.comments-menu-line { flex: none; min-width: 2.4rem; font-family: var(--mono); font-size: 0.75rem; color: var(--ink-faint); }
+.comments-menu-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.comments-menu-item.is-resolved .comments-menu-text { color: var(--ink-faint); }
+.comment-state { flex: none; }
+.comment-state::before { font-family: "bootstrap-icons"; content: "\f24b"; font-size: 0.8rem; } /* bi-chat-fill */
+.comment-state.is-for-you { color: var(--del); }
+.comment-state.is-from-you { color: var(--mod); }
+.comment-state.is-resolved { color: var(--ink-faint); }
+.comment-state.is-resolved::before { content: "\f268"; } /* bi-chat */
+.comments-menu-foot {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  margin-top: 0.35rem;
+  padding-top: 0.35rem;
+  border-top: 1px solid var(--rule);
+}
+.more-menu.comments-menu .comments-menu-clear { width: auto; font-weight: 600; }
+.comments-menu-note { font-size: 0.75rem; color: var(--ink-faint); }
+
+/* a thread gone to from the comments menu, lit for a moment */
+.note-zone.is-gone-to { animation: note-gone-to 2.4s ease-out; }
+@keyframes note-gone-to {
+  from { box-shadow: 0 0 0 2px var(--accent); }
+  to { box-shadow: 0 0 0 2px transparent; }
+}
+
 /* native checkboxes paint their own OS chrome that isn't reachable through
    the border/outline properties at all - appearance:none drops it, redrawn
    in the same shape VS Code itself uses for its own checkboxes: a bordered

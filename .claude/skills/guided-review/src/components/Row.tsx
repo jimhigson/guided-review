@@ -259,7 +259,7 @@ export const Row = memo(function Row({ file, ticked, collapsed, diffOpen, active
         </a>
         {/* a ticked file folds to its heading: its bubbles say its notes and
             PR threads are still there, and whose turn each is */}
-        <CommentBubbles threads={threadsOfFile(notes, github, file.path)} where="this file" />
+        <CommentBubbles threads={threadsOfFile(notes, github, file.path)} where="this file" listed="one file" />
         <button
           type="button"
           class="caret"

@@ -1169,6 +1169,26 @@ export const createDiffEditor = (
         unwireMoves = wireMoves(handle);
       },
       rekey,
+      lineTop(line) {
+        const editor = handle.modifiedEditor;
+        const node = editor.getDomNode();
+        if (node === null || !node.isConnected || node.getBoundingClientRect().height === 0) {
+          return undefined;
+        }
+        const at = Math.max(1, Math.min(line, modified.getLineCount()));
+        // the cursor going to a line in a folded unchanged stretch unfolds it -
+        // once the diff is worked out, there being no stretches before then:
+        // until the line is drawn, the cursor is moved to it again (from the
+        // line before, to be a move), each time this is asked
+        const drawn = editor.getVisibleRanges().some((range) => range.startLineNumber <= at && at <= range.endLineNumber);
+        if (!drawn) {
+          if (editor.getPosition().lineNumber === at) {
+            editor.setPosition({ lineNumber: at === 1 ? Math.min(2, modified.getLineCount()) : at - 1, column: 1 });
+          }
+          editor.setPosition({ lineNumber: at, column: 1 });
+        }
+        return node.getBoundingClientRect().top + editor.getTopForLineNumber(at) - editor.getScrollTop();
+      },
       retarget(committed) {
         target = saveTargetOf(commit);
         if (committed !== undefined && target?.kind !== "disk" && !dirty) {
