@@ -2265,9 +2265,16 @@ diffs stay in `ui-monospace`.
   the reader ticks on its own - from the tree, its row or Space - moves the
   selection (and the tree's focus) on to the next file below it still to
   read, in the order the view showed, and the reading goes there too, its
-  diff open; with none below it stays. Several
-  ticked at once leave it, so Space again unticks them, and a tick from
-  elsewhere (another page, an agent) moves nothing (`readerTicked.ts`). A plain
+  diff open; with none below it stays. A folder ticked whole moves it on
+  the same way, to the next file still to read after the folder in the
+  tree's order (depth first, as unfolded), unfolding a folder it is in.
+  Several ticked at once otherwise - a selection - leave it, so Space again
+  unticks them, and a tick from elsewhere (another page, an agent) moves
+  nothing (`readerTicked.ts`). A chapter, or an fs directory, whose files
+  are all read - ticked, and not changed since - is folded by default, and
+  unfolds once one isn't; one the reader folded or unfolded stays as they
+  left it. One folding away with the focus in it hands the focus to its
+  heading, the selection kept, so Space again unticks it. A plain
   click on a chapter goes to its first file and leaves it open; its caret
   folds it. A folder a shift-range only passes through doesn't pull in its
   other files - judged by the files it stands for, since a read file moves

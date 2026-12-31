@@ -164,6 +164,8 @@ export const ContentsTree = ({ state, nodes, label, as: Container, rootClass }: 
   // the tree puts the focus back once the rows have settled, or the next key
   // would go to the page instead
   const refocus = useRef(false);
+  // a folder the reader just ticked whole: the reading goes on past it
+  const folderTicked = useRef<string | undefined>(undefined);
 
   /** ticks them all, or - when they all are read already - unticks them
       all. One ticked but changed since isn't read: Space reads it again */
@@ -184,6 +186,7 @@ export const ContentsTree = ({ state, nodes, label, as: Container, rootClass }: 
       return;
     }
     const { node } = item.getItemData();
+    folderTicked.current = node?.kind === "folder" && on ? item.getId() : undefined;
     if (node?.kind === "folder" && node.tick !== undefined) {
       refocus.current = true;
       node.tick(on);
@@ -235,7 +238,12 @@ export const ContentsTree = ({ state, nodes, label, as: Container, rootClass }: 
         preventDefault: true,
         handler: (_event, current) => {
           const selected = current.getSelectedItems();
-          tickAll(filesOf(selected.length > 0 ? selected : [current.getFocusedItem()]));
+          const targets = selected.length > 0 ? selected : [current.getFocusedItem()];
+          const files = filesOf(targets);
+          const on = !files.every(isRead);
+          const only = targets.length === 1 ? targets[0] : undefined;
+          folderTicked.current = only !== undefined && only.getItemData().node?.kind === "folder" && on ? only.getId() : undefined;
+          tickAll(files, on);
         },
       },
       customOpen: {
@@ -266,26 +274,52 @@ export const ContentsTree = ({ state, nodes, label, as: Container, rootClass }: 
     const ticked = takeReaderTicked();
     widget.rebuildTree();
     // a file the reader ticked: the selection - and the reading - move on to
-    // the next one below it still to read, wherever the tick was made. Several ticked at
-    // once - a selection, a folder - leave it where it is, so Space again
-    // unticks them
+    // the next one below it still to read, wherever the tick was made. A
+    // folder ticked whole moves on to the next one still to read after it,
+    // in the tree's order - in a folder folded away, that folder opened.
+    // Several ticked at once otherwise - a selection - leave it where it is,
+    // so Space again unticks them
     const isFileOf = (id: string, files: string[]): boolean => {
       const node = byId.get(id);
       return node?.kind === "file" && files.includes(node.file.id);
     };
+    const unread = (id: string): boolean => {
+      const node = byId.get(id);
+      return node?.kind === "file" && !isRead(node.file);
+    };
+    const folder = folderTicked.current;
+    folderTicked.current = undefined;
     const last = new Set(ticked).size === 1 ? seen.findIndex((id) => isFileOf(id, ticked)) : -1;
-    if (last >= 0) {
-      const next = seen.slice(last + 1).find((id) => {
-        const node = byId.get(id);
-        return node?.kind === "file" && !isRead(node.file);
+    const below = last >= 0 ? seen.slice(last + 1).find(unread) : undefined;
+    const next =
+      below !== undefined ? { id: below, within: [] }
+      : last < 0 && folder !== undefined && ticked.length > 0 ? nextAfterFolder(nodes, folder, unread)
+      : undefined;
+    const nextNode = next === undefined ? undefined : byId.get(next.id);
+    if (next !== undefined && nextNode?.kind === "file") {
+      const id = nextNode.id;
+      const shut = next.within.filter((each) => {
+        const node = byId.get(each);
+        return node?.kind === "folder" && !isOpen(node);
       });
-      const nextNode = next === undefined ? undefined : byId.get(next);
-      if (next !== undefined && nextNode?.kind === "file") {
-        widget.setSelectedItems([next]);
-        widget.getItemInstance(next).setFocused();
-        widget.getDataRef<{ selectUpToAnchorId?: string | null }>().current.selectUpToAnchorId = next;
-        // and the reading goes to it, its diff open
-        state.goTo(nextNode.file);
+      if (shut.length > 0) {
+        setOverrides((previous) => new Map([...previous, ...shut.map((each) => [each, true] as const)]));
+      }
+      widget.setSelectedItems([id]);
+      widget.getItemInstance(id).setFocused();
+      widget.getDataRef<{ selectUpToAnchorId?: string | null }>().current.selectUpToAnchorId = id;
+      // and the reading goes to it, its diff open
+      state.goTo(nextNode.file);
+    } else {
+      // a folder read through folds away: the focus in it goes to its heading,
+      // the selection left as it is - so Space again unticks what it ticked
+      const focusedId = widget.getState().focusedItem;
+      const shown = new Set(widget.getItems().map((item) => item.getId()));
+      if (focusedId !== null && !shown.has(focusedId)) {
+        const heading = foldersAbove(nodes, focusedId).findLast((id) => shown.has(id));
+        if (heading !== undefined) {
+          widget.getItemInstance(heading).setFocused();
+        }
       }
     }
     if (refocus.current) {
@@ -421,6 +455,51 @@ export const ContentsTree = ({ state, nodes, label, as: Container, rootClass }: 
 /** read files first - they gather as pills at the top of their list - then
     the rest, each part in its own order. One changed since it was read is
     half read: with the rest, a whole row */
+/** the folders a node is in, outermost first */
+const foldersAbove = (nodes: readonly ContentsNode[], id: string): string[] => {
+  const walk = (list: readonly ContentsNode[], within: string[]): string[] | undefined => {
+    for (const node of list) {
+      if (node.id === id) {
+        return within;
+      }
+      if (node.kind === "folder") {
+        const found = walk(node.children, [...within, node.id]);
+        if (found !== undefined) {
+          return found;
+        }
+      }
+    }
+    return undefined;
+  };
+  return walk(nodes, []) ?? [];
+};
+
+/** after a folder, in the tree's order - depth first, as the tree shows it
+    unfolded - the first node `wanted` is, and the folders it is in */
+const nextAfterFolder = (nodes: readonly ContentsNode[], folder: string, wanted: (id: string) => boolean): { id: string; within: string[] } | undefined => {
+  let past = false;
+  const walk = (list: readonly ContentsNode[], within: string[]): { id: string; within: string[] } | undefined => {
+    for (const node of list) {
+      if (node.id === folder) {
+        // everything in it is what was just ticked
+        past = true;
+        continue;
+      }
+      if (past && wanted(node.id)) {
+        return { id: node.id, within };
+      }
+      if (node.kind === "folder") {
+        const found = walk(node.children, [...within, node.id]);
+        if (found !== undefined) {
+          return found;
+        }
+      }
+    }
+    return undefined;
+  };
+  return walk(nodes, []);
+};
+
 export const readFirst = (state: ReadingState, list: ContentsNode[]): ContentsNode[] => {
   const changed = changedSinceRead.get();
   const notes = notesStore.get();

@@ -1387,7 +1387,8 @@ const scenarioM = async () => {
   check(S, "shift-click selects the range", JSON.stringify(await selected()) === '["lib/a.ts","lib/b.ts","lib/c.ts"]', JSON.stringify(await selected()));
   await press("Space");
   check(S, "Space ticks everything selected", JSON.stringify(await ticked()) === '["lib/a.ts","lib/b.ts","lib/c.ts"]', JSON.stringify(await ticked()));
-  check(S, "...and the tree keeps the focus", (await focused()) !== null && (await focused()).startsWith("lib/"), String(await focused()));
+  // lib read through folds away: the focus goes to its heading
+  check(S, "...and the tree keeps the focus", (await focused()) === "lib" || ((await focused()) ?? "").startsWith("lib/"), String(await focused()));
   await press("Space");
   check(S, "Space again, all of it ticked, unticks it", (await ticked()).length === 0, JSON.stringify(await ticked()));
 
@@ -1424,8 +1425,36 @@ const scenarioM = async () => {
   await press("Space");
   check(S, "Space on a directory ticks every file in it", JSON.stringify(await ticked()) === '["lib/a.ts","lib/b.ts","lib/c.ts"]', JSON.stringify(await ticked()));
   check(S, "...without Space on the page ticking the file being read as well", !(await ticked()).includes("web/d.ts"));
+  check(S, "...and the selection moves on past it, to the next file to read", JSON.stringify(await selected()) === '["web/d.ts"]' && (await focused()) === "web/d.ts", `${JSON.stringify(await selected())} focus ${await focused()}`);
   await page.getByRole("button", { name: "Clear ticks" }).click();
   await sleep(300);
+
+  // a directory whose files are all read is folded away, until one isn't
+  const expanded = (name) => item(name).getAttribute("aria-expanded");
+  await page.locator('.row[data-path="web/d.ts"] .row-head input.tick').check();
+  await page.locator('.row[data-path="web/e.ts"] .row-head input.tick').check();
+  const folded = await until(async () => ((await expanded("web")) === "false" ? true : undefined), 5_000);
+  check(S, "a directory whose files are all read is folded away", folded === true, String(await expanded("web")));
+  await page.locator('.row[data-path="web/e.ts"] .row-head input.tick').uncheck();
+  const unfolded = await until(async () => ((await expanded("web")) === "true" ? true : undefined), 5_000);
+  check(S, "...and unfolds once one of them isn't", unfolded === true, String(await expanded("web")));
+  await page.getByRole("button", { name: "Clear ticks" }).click();
+  await sleep(300);
+  // a directory ticked whole moves on to the next file to read after it,
+  // into a directory folded away, which unfolds
+  await item("web").click();
+  check(S, "(web folded)", (await expanded("web")) === "false");
+  // a click on lib folds it, and a second unfolds it, lib selected
+  await item("lib").click();
+  await item("lib").click();
+  check(S, "(on lib's heading, lib open)", (await focused()) === "lib" && (await expanded("lib")) === "true", `${await focused()} ${await expanded("lib")}`);
+  await press("Space");
+  const intoWeb = await until(async () => (JSON.stringify(await selected()) === '["web/d.ts"]' && (await focused()) === "web/d.ts" ? true : undefined), 5_000);
+  check(S, "a directory ticked whole moves the selection on to the next file to read after it, unfolding the one it is in", intoWeb === true && (await expanded("web")) === "true", `${JSON.stringify(await selected())} focus ${await focused()} web ${await expanded("web")}`);
+  check(S, "...and the reading goes to it", (await until(async () => (new URL(page.url()).searchParams.get("file") === "web/d.ts" ? true : undefined), 5_000)) === true, page.url());
+  await page.getByRole("button", { name: "Clear ticks" }).click();
+  await sleep(300);
+  if ((await expanded("web")) === "false") await item("web").click();
 
   // ticking a file moves the selection on to the next one below it to read
   await item("lib/a.ts").click();
