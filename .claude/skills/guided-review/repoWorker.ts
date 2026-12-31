@@ -27,6 +27,8 @@ import {
   type StoreLike,
 } from "./repoRead.ts";
 import { type Leaf, rollUp, type RowLeaves, rowsOfLayers, rowsOfLeaves } from "./readTree.ts";
+import { judge, judgeByPlace, pathOfKey, type Place, type Reading, type Sides, unreadBy, type Verdict } from "./readByContent.ts";
+import { hashOf } from "./src/sinceTicked.ts";
 import { type RepoSnapshot, type SnapshotAsk, type StoreSnapshot } from "./repoSnapshots.ts";
 import { matchRewritten } from "./stackEdit.ts";
 import { workingRef, stagedRef } from "./src/ReviewPayload.ts";
@@ -122,11 +124,12 @@ const cache: {
   worktreeKey: string;
   /** per store: its stops, and what they were worked out at */
   stops: Map<string, { key: string; stops: StoreSnapshot["stops"] }>;
-  /** per store: its ticks judged (repoRead.ts ticksJudged), and what at */
-  judged: Map<string, { key: string; half: Record<string, string> }>;
   /** per store kept by its leaves: them, and each row's, and what at */
   leaves: Map<string, { key: string } & LeafRows>;
-} = { refsKey: "", shellVersion: -1, global: undefined, perStore: new Map(), worktreeKey: "", stops: new Map(), judged: new Map(), leaves: new Map() };
+  /** each store's reading, and what it was judged at */
+  readKey: string;
+  read: Record<string, Pick<StoreSnapshot, "read" | "units" | "leafRows" | "owners" | "progress">> | undefined;
+} = { refsKey: "", shellVersion: -1, global: undefined, perStore: new Map(), worktreeKey: "", stops: new Map(), leaves: new Map(), readKey: "", read: undefined };
 
 /** a review's leaves (readTree.ts), each row's - and each row's of its
     commits alone, which is what every PR at once reads of it */
@@ -186,16 +189,6 @@ const contextOf = (store: StoreLike): RowContext => {
     scope: cache.perStore.get(store.id)?.scope,
   };
 };
-
-/** the keys a ticks file holds, either shape */
-const tickedKeys = (file: string): Set<string> =>
-  new Set(
-    RepoReader.ticksIn(file).flatMap((entry) =>
-      typeof entry === "string" ? [entry]
-      : typeof entry === "object" && entry !== null && typeof (entry as { key?: unknown }).key === "string" ? [(entry as { key: string }).key]
-      : [],
-    ),
-  );
 
 const snapshot = (ask: SnapshotAsk): RepoSnapshot => {
   const started = performance.now();
@@ -268,35 +261,34 @@ const snapshot = (ask: SnapshotAsk): RepoSnapshot => {
         cache.stops.set(store.id, { key, stops });
       }
     }
-    // its ticks judged again whenever what they are judged against moved:
-    // the build, the ticks, the refs (commits, kept edits), the disk where
-    // the checkout is this review, and where the server reads the review at
-    // - which follows a rebase a moment after the refs do (liveReviews.ts)
-    const judgedKey = `${htmlStamp}|${mtimeOf(store.ticksFile)}|${refsKey}|${onDisk ? worktreeKey : ""}|${store.baseSha}|${store.headSha ?? ""}`;
-    let judged = cache.judged.get(store.id);
-    if (judged?.key !== judgedKey) {
-      judged = { key: judgedKey, half: reader.ticksJudged(store, contextOf(store)) };
-      cache.judged.set(store.id, judged);
-    }
-    const changed = { changed: Object.keys(judged.half) };
-    // its rows, and how many of them are read: a tick of a file no longer
-    // in the review is no part of reading it
+    // its rows, as its page shows them now - read or not is worked out below
     const facts = reader.factsOf(store.id);
     const rows = facts === undefined ? [] : rowsOf(facts, at.scope);
-    const ticked = tickedKeys(store.ticksFile);
-    const done = rows.filter((key) => ticked.has(key));
-    const since = new Set(changed.changed);
     out[store.id] = {
       ...at,
       ...(stops === undefined ? {} : { stops }),
-      changed: changed.changed,
-      half: judged.half,
       rows,
-      progress: { ticked: done.length, total: rows.length, changed: done.filter((key) => since.has(key)).length },
+      progress: { ticked: 0, total: rows.length, changed: 0 },
       news: facts === undefined || at.scope === null ? [] : scopeNews(facts, at.scope),
     };
   }
-  readByLeaves(out, wanted);
+  // what has been read, judged again only as something it is judged by moved:
+  // the refs, the disk, the build, any review's ticks, or which are in view
+  const readKey = `${refsKey}|${worktreeKey}|${htmlStamp}|${shellVersion}|${[...wanted].sort().join(",")}|${stores.map((store) => mtimeOf(store.ticksFile)).join(",")}`;
+  if (readKey === cache.readKey && cache.read !== undefined) {
+    for (const [id, part] of Object.entries(cache.read)) {
+      const at = out[id];
+      if (at !== undefined) {
+        Object.assign(at, part);
+      }
+    }
+  } else {
+    readByContent(out, wanted);
+    cache.readKey = readKey;
+    cache.read = Object.fromEntries(
+      Object.entries(out).map(([id, at]) => [id, { read: at.read, units: at.units, leafRows: at.leafRows, owners: at.owners, progress: at.progress }]),
+    );
+  }
   return {
     ...global,
     stores: out,
@@ -307,38 +299,212 @@ const snapshot = (ask: SnapshotAsk): RepoSnapshot => {
   };
 };
 
-/**
- * the reading of each review kept by its leaves, and of every PR at once,
- * worked out from them (readTree.ts): each row read, half or unread by its
- * leaves; how far the review has got; and the leaves read already through
- * other ticks of their file (repoRead.ts readElsewhere), for their review's
- * store to keep
- */
-const readByLeaves = (out: Record<string, StoreSnapshot>, wanted: ReadonlySet<string>): void => {
-  const leafStores = stores.filter(keepsLeaves);
-  if (leafStores.length === 0) {
-    return;
+/* ---- what has been read (readByContent.ts) ------------------------------ */
+
+/** a review's ticks, as what was read and where - read again only as its
+    ticks file changes */
+const readingsKept = new Map<string, { stamp: string; readings: StoredReading[] }>();
+
+/** a tick as kept: where its sides are, to be read only once they're wanted */
+type StoredReading = Omit<Reading, "sides" | "subject"> & { ticksFile: string };
+
+const readingsOf = (store: StoreLike): StoredReading[] => {
+  const stamp = mtimeOf(store.ticksFile);
+  const kept = readingsKept.get(store.id);
+  if (kept?.stamp === stamp) {
+    return kept.readings;
   }
-  // every leaf review's ticks, and by the file each is of
-  const tickedOf = new Map<string, Set<string>>();
-  const ofPath = new Map<string, { key: string; ticksFile: string; id: string }[]>();
-  for (const store of leafStores) {
-    const keys = new Set<string>();
-    for (const entry of RepoReader.ticksIn(store.ticksFile)) {
-      const { key, sha } = (typeof entry === "object" && entry !== null ? entry : { key: entry }) as { key?: unknown; sha?: unknown };
-      if (typeof key !== "string") {
-        continue;
-      }
-      keys.add(key);
-      if (typeof sha === "string" && sha.startsWith("d1:")) {
-        const path = RepoReader.pathOfKey(key);
-        ofPath.set(path, [...(ofPath.get(path) ?? []), { key, ticksFile: store.ticksFile, id: sha }]);
+  const readings = RepoReader.ticksIn(store.ticksFile).flatMap((entry): StoredReading[] => {
+    const { key, sha } = (typeof entry === "object" && entry !== null ? entry : { key: entry }) as { key?: unknown; sha?: unknown };
+    return typeof key !== "string" ? [] : [{ id: typeof sha === "string" ? sha : `key:${key}`, key, review: store.id, ticksFile: store.ticksFile }];
+  });
+  readingsKept.set(store.id, { stamp, readings });
+  return readings;
+};
+
+/** what each tick was of, both sides - a tick's never changes, so kept */
+const sidesKept = new Map<string, Sides | null>();
+/** what half diffs were read as, worked out here - by id */
+const madeSides = new Map<string, Sides>();
+
+const sidesOfReading = (reading: StoredReading): Sides | undefined => {
+  const at = `${reading.ticksFile}\u0000${reading.id}`;
+  let sides = sidesKept.get(at);
+  if (sides === undefined) {
+    sides = RepoReader.keptSides(reading.ticksFile, reading.id) ?? null;
+    sidesKept.set(at, sides);
+  }
+  return sides ?? undefined;
+};
+
+/** a tick with its sides and the subject of the commit it was made in */
+const fullReadings = (readings: readonly StoredReading[]): Reading[] => {
+  const subjects = reader.subjectsOf(readings.flatMap((reading) => RepoReader.commitOfKey(reading.key) ?? []));
+  return readings.map((reading) => {
+    const commit = RepoReader.commitOfKey(reading.key);
+    const subject = commit === undefined ? undefined : subjects.get(commit) || undefined;
+    const sides = sidesOfReading(reading);
+    return { id: reading.id, key: reading.key, review: reading.review, ...(subject === undefined ? {} : { subject }), ...(sides === undefined ? {} : { sides }) };
+  });
+};
+
+/** what a tick was of, or a half diff was read as, by its id - wherever kept */
+const sidesById = (id: string): Sides | undefined => madeSides.get(id) ?? stores.map((store) => RepoReader.keptSides(store.ticksFile, id)).find((sides) => sides !== undefined);
+
+/** a diff a review shows that is read or not by itself: a leaf (a file's
+    change in one stop), a PR's review edits of a file, or a row with no
+    leaves under it - and the review whose store a tick of it goes in */
+type Unit = { key: string; path: string; from?: string; subject?: string; owner: StoreLike };
+
+/** each review's units, as the last snapshot had them: unticking one looks
+    up what reads it here */
+const unitsSeen = new Map<string, Map<string, Unit>>();
+
+/** each unit's verdict, by what it is now and the ticks of its file then */
+const verdictsKept = new Map<string, Verdict>();
+
+/** every tick of the page's reviews, by the file each is of */
+const readingsByPath = (): Map<string, StoredReading[]> => {
+  const byPath = new Map<string, StoredReading[]>();
+  for (const store of stores) {
+    for (const reading of readingsOf(store)) {
+      const path = pathOfKey(reading.key);
+      byPath.set(path, [...(byPath.get(path) ?? []), reading]);
+    }
+  }
+  return byPath;
+};
+
+const candidatesOf = (unit: Unit, byPath: ReadonlyMap<string, StoredReading[]>): StoredReading[] => [
+  ...(byPath.get(unit.path) ?? []),
+  ...(unit.from === undefined || unit.from === unit.path ? [] : (byPath.get(unit.from) ?? [])),
+];
+
+const placeOf = (unit: Unit): Place => ({ key: unit.key, review: unit.owner.id, ...(unit.subject === undefined ? {} : { subject: unit.subject }) });
+
+/** a unit judged by what it is now, against every tick of its file */
+const judgeUnit = (unit: Unit, byPath: ReadonlyMap<string, StoredReading[]>): Verdict => {
+  const candidates = candidatesOf(unit, byPath);
+  if (candidates.length === 0) {
+    return { state: "unread" };
+  }
+  const now = reader.rowNow(unit.owner, unit.key, contextOf(unit.owner));
+  if (now !== undefined && candidates.some((reading) => reading.id === now.id)) {
+    return { state: "read" };
+  }
+  const cacheKey = `${unit.owner.id}\u0000${unit.key}\u0000${unit.subject ?? ""}\u0000${now === undefined ? "-" : `${now.id}:${hashOf(now.before)}:${hashOf(now.after)}`}\u0000${candidates.map((reading) => `${reading.review}/${reading.key}/${reading.id}`).join(",")}`;
+  const kept = verdictsKept.get(cacheKey);
+  if (kept !== undefined) {
+    return kept;
+  }
+  const full = fullReadings(candidates);
+  const { verdict } = now === undefined ? judgeByPlace(full, placeOf(unit)) : judge(now, full, placeOf(unit));
+  if (verdict.state === "half" && verdict.sides !== undefined) {
+    // what of it was read, for its page to mark the rest against
+    madeSides.set(verdict.id, verdict.sides);
+    RepoReader.keepTicked(unit.owner.ticksFile, verdict.id, verdict.sides);
+    if (madeSides.size > 5_000) {
+      madeSides.clear();
+    }
+  }
+  if (verdictsKept.size > 50_000) {
+    verdictsKept.clear();
+  }
+  verdictsKept.set(cacheKey, verdict);
+  return verdict;
+};
+
+/** a review's units: its leaves and its PR's review edits, where its reading
+    is kept by leaves, and any of its rows with no leaves under it */
+const unitsFor = (store: StoreLike, rows: readonly string[], rowLeaves: ReadonlyMap<string, RowLeaves>, out: Record<string, StoreSnapshot>): Unit[] => {
+  const units: Unit[] = [];
+  const known = new Set<string>();
+  const add = (unit: Unit): void => {
+    if (!known.has(unit.key)) {
+      known.add(unit.key);
+      units.push(unit);
+    }
+  };
+  if (keepsLeaves(store)) {
+    const { leaves } = leavesFor(store);
+    const subjects = reader.subjectsOf(leaves.flatMap((leaf) => (/^[0-9a-f]{40}$/.test(leaf.stop) ? [leaf.stop] : [])));
+    for (const leaf of leaves) {
+      const subject = subjects.get(leaf.stop) || undefined;
+      add({ key: leaf.key, path: leaf.path, ...(leaf.from === undefined ? {} : { from: leaf.from }), ...(subject === undefined ? {} : { subject }), owner: store });
+    }
+    const head = reviewOf(store)?.head;
+    for (const held of (cache.global?.holds ?? []).filter((each) => each.branch === head)) {
+      for (const file of held.files) {
+        add({ key: `held:${held.anchor}:${held.branch}:${file.path}`, path: file.path, ...(held.subject === "" ? {} : { subject: held.subject }), owner: store });
       }
     }
-    tickedOf.set(store.id, keys);
   }
-  const halfOf = (store: StoreLike): Record<string, string> => out[store.id]?.half ?? {};
-  const roll = (store: StoreLike, rowLeaves: Map<string, RowLeaves>, ticked: Set<string>, half: Record<string, string>, ticksFileOf: (leaf: string) => string = () => store.ticksFile): void => {
+  const leafless = rows.filter((row) => (rowLeaves.get(row)?.leaves.length ?? 0) === 0);
+  const subjects = reader.subjectsOf(leafless.flatMap((row) => RepoReader.commitOfKey(row) ?? []));
+  for (const row of leafless) {
+    const from = reader.fromOf(store, row, contextOf(store));
+    const commit = RepoReader.commitOfKey(row);
+    const subject = commit === undefined ? undefined : subjects.get(commit) || undefined;
+    add({ key: row, path: pathOfKey(row), ...(from === undefined ? {} : { from }), ...(subject === undefined ? {} : { subject }), owner: store });
+  }
+  const addLeaves = (leaves: readonly Leaf[]): void => {
+    const leafSubjects = reader.subjectsOf(leaves.flatMap((leaf) => (/^[0-9a-f]{40}$/.test(leaf.stop) ? [leaf.stop] : [])));
+    for (const leaf of leaves) {
+      const subject = leafSubjects.get(leaf.stop) || undefined;
+      add({ key: leaf.key, path: leaf.path, ...(leaf.from === undefined ? {} : { from: leaf.from }), ...(subject === undefined ? {} : { subject }), owner: store });
+    }
+  };
+  // a review of a branch reads every commit of the branch as it is now, too:
+  // the page reads a commit remade under it at once (rewrites.ts). One kept
+  // by leaves has them once the review follows the branch, a moment later;
+  // one written per commit never does - its rows are the build's commits,
+  // whatever became of them - so it has the branch's always
+  if (store.baseRef !== undefined && reviewOf(store)?.aggregate !== true) {
+    const tip = store.head === undefined ? undefined : cache.global?.heads[store.head];
+    if (!keepsLeaves(store)) {
+      addLeaves(leavesFor(tip === undefined ? store : { ...store, headSha: tip }).leaves);
+    } else if (tip !== undefined && tip !== store.headSha) {
+      addLeaves(reader.leavesOf({ ...store, headSha: tip }, cache.perStore.get(store.id)?.baseNow ?? store.baseSha, false));
+    }
+    for (const stop of out[store.id]?.stops ?? []) {
+      for (const file of stop.files) {
+        add({ key: `${stop.key}:${file.path}`, path: file.path, ...(file.from === undefined ? {} : { from: file.from }), ...(/^[0-9a-f]{40}$/.test(stop.key) && stop.subject !== "" ? { subject: stop.subject } : {}), owner: store });
+      }
+    }
+  }
+  return units;
+};
+
+/**
+ * every review's reading, judged by what has been read (readByContent.ts):
+ * each of its units read, half or unread by the ticks of its file in any of
+ * the page's reviews, each row by its leaves (readTree.ts) - every PR at
+ * once by its PRs' - and how far the review has got
+ */
+const readByContent = (out: Record<string, StoreSnapshot>, wanted: ReadonlySet<string>): void => {
+  const byPath = readingsByPath();
+  const judged = new Map<string, { ticked: Set<string>; half: Record<string, string>; units: Unit[] }>();
+  const judgeStore = (store: StoreLike, rowLeaves: ReadonlyMap<string, RowLeaves>): { ticked: Set<string>; half: Record<string, string>; units: Unit[] } => {
+    const units = unitsFor(store, out[store.id]?.rows ?? [], rowLeaves, out);
+    const ticked = new Set<string>();
+    const half: Record<string, string> = {};
+    // the sides of every unit a tick of its file may read, read at once
+    reader.prefetchSides(store, units.filter((unit) => candidatesOf(unit, byPath).length > 0).map((unit) => unit.key), contextOf(store));
+    for (const unit of units) {
+      const verdict = judgeUnit(unit, byPath);
+      if (verdict.state !== "unread") {
+        ticked.add(unit.key);
+      }
+      if (verdict.state === "half") {
+        half[unit.key] = verdict.id;
+      }
+    }
+    unitsSeen.set(store.id, new Map(units.map((unit) => [unit.key, unit])));
+    const made = { ticked, half, units };
+    judged.set(store.id, made);
+    return made;
+  };
+  const roll = (store: StoreLike, rowLeaves: ReadonlyMap<string, RowLeaves>, ticked: ReadonlySet<string>, half: Record<string, string>): void => {
     const at = out[store.id];
     if (at === undefined) {
       return;
@@ -350,59 +516,90 @@ const readByLeaves = (out: Record<string, StoreSnapshot>, wanted: ReadonlySet<st
       wanted.has(store.id) ?
         Object.fromEntries(
           first.halfRows.flatMap((row) => {
-            const id = reader.sinceOfRow(store, row, rowLeaves.get(row)?.leaves ?? [], ticked, half, contextOf(store), (leaf, tick) => RepoReader.keptSides(ticksFileOf(leaf), tick));
+            const id = reader.sinceOfRow(store, row, rowLeaves.get(row)?.leaves ?? [], ticked, half, contextOf(store), (_leaf, tick) => sidesById(tick));
             return id === undefined ? [] : [[row, id] as const];
           }),
         )
       : {};
     const read = Object.keys(since).length === 0 ? first : rollUp(at.rows, rowLeaves, ticked, half, since);
     at.read = { ticks: read.ticks, marks: read.marks };
-    at.leafRows = Object.fromEntries([...rowLeaves].map(([row, { leaves }]) => [row, leaves]));
+    at.leafRows = Object.fromEntries([...rowLeaves].flatMap(([row, { leaves }]) => (leaves.length === 0 ? [] : [[row, leaves] as const])));
     at.progress = read.progress;
   };
-  for (const store of leafStores) {
-    const { leaves, rows } = leavesFor(store);
-    const ticked = tickedOf.get(store.id) ?? new Set<string>();
-    const half = halfOf(store);
+  for (const store of stores.filter((each) => !readsLayers(each))) {
+    const rowLeaves = keepsLeaves(store) ? leavesFor(store).rows : new Map<string, RowLeaves>();
+    const { ticked, half, units } = judgeStore(store, rowLeaves);
     const at = out[store.id];
-    if (at === undefined) {
-      continue;
+    if (at !== undefined) {
+      at.units = units.map((unit) => unit.key);
     }
-    const carried = reader.readElsewhere(store, leaves, ticked, half, (path) => ofPath.get(path) ?? [], contextOf(store));
-    if (carried.length > 0) {
-      at.carry = carried;
-    }
-    at.leaves = leaves.map((leaf) => leaf.key);
-    roll(store, rows, ticked, half);
+    roll(store, rowLeaves, ticked, half);
   }
   for (const store of stores.filter(readsLayers)) {
     const layers = layerStores();
-    const ticked = new Set(layers.flatMap((layer) => [...(tickedOf.get(layer.id) ?? [])]));
-    const half = Object.assign({}, ...layers.map(halfOf)) as Record<string, string>;
-    const at = out[store.id];
-    if (at === undefined) {
-      continue;
-    }
+    const rowLeaves = rowsOfLayers(layers.map((layer) => leavesFor(layer).commitRows));
+    const own = judgeStore(store, rowLeaves);
+    const ticked = new Set(own.ticked);
+    const half = { ...own.half };
     const owners: Record<string, string> = {};
     for (const layer of layers) {
-      for (const leaf of leavesFor(layer).leaves) {
-        if (leaf.stop !== stagedRef && leaf.stop !== workingRef) {
-          owners[leaf.key] = layer.id;
+      const of = judged.get(layer.id);
+      for (const unit of of?.units ?? []) {
+        // its PRs' commits, and their review edits - not what is only on the disk
+        if (unit.key.startsWith(`${stagedRef}:`) || unit.key.startsWith(`${workingRef}:`)) {
+          continue;
+        }
+        owners[unit.key] = layer.id;
+        if (of?.ticked.has(unit.key) === true) {
+          ticked.add(unit.key);
+        }
+        const id = of?.half[unit.key];
+        if (id !== undefined) {
+          half[unit.key] = id;
         }
       }
     }
-    at.owners = owners;
-    at.leaves = Object.keys(owners);
-    const ticksFileOf = new Map(layers.map((layer) => [layer.id, layer.ticksFile]));
-    roll(store, rowsOfLayers(layers.map((layer) => leavesFor(layer).commitRows)), ticked, half, (leaf) => ticksFileOf.get(owners[leaf] ?? "") ?? store.ticksFile);
+    const at = out[store.id];
+    if (at !== undefined) {
+      at.owners = owners;
+      at.units = [...Object.keys(owners), ...own.units.map((unit) => unit.key)];
+    }
+    unitsSeen.set(store.id, new Map([...own.units, ...layers.flatMap((layer) => judged.get(layer.id)?.units ?? [])].map((unit) => [unit.key, unit])));
+    roll(store, rowLeaves, ticked, half);
   }
+};
+
+/**
+ * the ticks to take away for these units of a review to be unread - in any
+ * of the page's reviews, wherever they were made: each that reads one, until
+ * nothing does (readByContent.ts unreadBy)
+ */
+const untickUnits = (store: StoreLike, keys: readonly string[]): { review: string; key: string; id: string }[] => {
+  const byPath = readingsByPath();
+  const seen = unitsSeen.get(store.id);
+  const gone = new Map<string, { review: string; key: string; id: string }>();
+  for (const key of keys) {
+    const unit = seen?.get(key) ?? { key, path: pathOfKey(key), owner: store };
+    const candidates = candidatesOf(unit, byPath);
+    if (candidates.length === 0) {
+      continue;
+    }
+    const full = fullReadings(candidates);
+    const now = reader.rowNow(unit.owner, unit.key, contextOf(unit.owner));
+    const away = [...unreadBy(now, full, placeOf(unit)), ...full.filter((reading) => reading.key === key)];
+    for (const reading of away) {
+      gone.set(`${reading.review}\u0000${reading.key}\u0000${reading.id}`, { review: reading.review, key: reading.key, id: reading.id });
+    }
+  }
+  return [...gone.values()];
 };
 
 type Inbound =
   | { type: "shell"; shell: ReaderShell; stores: StoreLike[] }
   | { type: "refresh"; seq: number; ask: SnapshotAsk }
   | { type: "settle"; seq: number; store: string; entries: unknown[] | null }
-  | { type: "restamp"; seq: number; store: string; key: string; sha: string; was: string; now: string };
+  | { type: "restamp"; seq: number; store: string; key: string; sha: string; was: string; now: string }
+  | { type: "untick"; seq: number; store: string; keys: string[] };
 
 /** a ticks question about one store, answered off the main thread: the
     rows' sides it needs are the build's, the disk's and git's */
@@ -411,9 +608,11 @@ const answer = (message: Exclude<Inbound, { type: "shell" | "refresh" }>): unkno
   if (store === undefined) {
     return undefined;
   }
-  return message.type === "settle" ?
-      reader.settleTicks(store, message.entries, contextOf(store), keepsLeaves(store) ? leavesFor(store).rows : undefined)
-    : reader.restampOwnSave(store, message.key, message.sha, message.was, message.now, contextOf(store));
+  return (
+    message.type === "settle" ? reader.settleTicks(store, message.entries, contextOf(store), keepsLeaves(store) ? leavesFor(store).rows : undefined)
+    : message.type === "untick" ? untickUnits(store, message.keys)
+    : reader.restampOwnSave(store, message.key, message.sha, message.was, message.now, contextOf(store))
+  );
 };
 
 parentPort?.on("message", (message: Inbound) => {

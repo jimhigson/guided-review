@@ -747,8 +747,8 @@ whole keeps its reading the same way, by its commits' files: see "What has
 been read is a tree". A commit's
 rows don't save to disk - nothing on disk is that file as that commit had it -
 but they are editable: an edit is held against that commit, to be committed
-or amended into it from the commit bar (see "Editing any PR"), and a tick
-follows its commit when that remakes it. Notes stay keyed by file and line,
+or amended into it from the commit bar (see "Editing any PR"), and what was
+read in a commit is still read in what that is remade as. Notes stay keyed by file and line,
 and are shared by every commit that touches the file.
 
 `fixtures/commitStack.sh <new dir>` builds a two-PR stack of five commits to
@@ -910,8 +910,31 @@ others degrade safely to read-only-with-notes.
   hold their edits against it (see "Editing any PR"). A reload on a stop
   comes back to it. A review authored commit by commit keeps its own bar
   instead.
-- **What has been read is a tree.** The only thing kept is a *leaf*: one
-  file's change in one stop - a commit (`<sha>:<path>`), what is staged
+- **What has been read is what was read.** A tick keeps a *reading*: the
+  change one file made where it was read, as it was then. That is its id
+  (`sha` in `ticks.json`, below) and its place: its key, the review, and
+  the commit's subject. Nothing kept is moved, rewritten or remapped when
+  commits are. Everything the page shows a tick box for is judged afresh,
+  in every snapshot, against the readings of its file in every review of
+  the page (`judge` in `readByContent.ts`):
+  - **read**: a reading of the same id, or every one of its hunks read
+    across readings, one or a run of them (`readRuns` in `readTree.ts`)
+  - **half**: some of its hunks read, the diff marking the rest; or read in
+    the same place (the same key, or the same commit subject and path) and
+    changed since
+  - **unread**: neither. A new file is judged by its lines against readings
+    of a new file; an image by its place
+
+  So a rebase, an amend, a squash, a reword, a commit remade with its dates
+  kept, a fixup folded in, read edits committed, a server restarted after a
+  rewrite it never saw: all read as they were from the first paint, never
+  unread meanwhile. A file edited a little after it was ticked is mostly
+  read. Unticking takes out the readings that make it read (`unreadBy`), so
+  it stays unticked. A review of a branch judges the branch's commits as
+  they are now as well as its own rows, so a commit remade under the page
+  is judged before the review follows it (`unitsFor` in `repoWorker.ts`).
+- **What has been read is a tree.** What is judged is a *leaf*: one file's
+  change in one stop - a commit (`<sha>:<path>`), what is staged
   (`staged:<path>`), what is only on the disk (`working:<path>`), review
   edits (`held:...`). Everything above a leaf is worked out from the leaves
   under it, never kept (`readTree.ts`, in every snapshot):
@@ -929,27 +952,14 @@ others degrade safely to read-only-with-notes.
   (`sinceOfRow`). Only a review of a branch against a base, read whole,
   keeps its reading this way - one with no base, or read commit by commit,
   has its rows for leaves already.
-- **A change remade is still read.** A leaf with no tick of its own - or
-  ticked, and changed since - is read where ticks of its file already read
-  it (`readElsewhere`): a tick of the very same change, or one or a run of
-  them (`readRuns` in `readTree.ts`) its diff marks nothing on as changed
-  since, judged as the page marks it (`nothingNew`). So two read commits
-  squashed into one, a read fixup folded in, read staged and working edits
-  committed, and a file git stops pairing with its old name all stay read,
-  and the tick is kept as the new leaf's. Each leaf is looked at as it comes and as
-  its file's other ticks change - never by its own tick, so unticking it
-  holds.
 - **Read, then changed:** a tick is of a *change*, not of a file. Its id
   (`sha` in `ticks.json`) is a hash of the diff's hunks: the lines each hunk
   takes out and puts in, in order. It leaves out where they sit and the
   unchanged lines around them (`changeSignature` in `sinceTicked.ts`). So a
   rebase onto an upstream edit in lines the PR never touched keeps the tick,
   even an import rewritten two lines from the PR's own edit. So does a file
-  rewritten byte for byte, or a commit remade with a new hash. When the
-  branch moves, the server matches each old commit to what the rewrite made
-  of it, by the lines it changes without context, else by a subject only one
-  commit has. It moves the ticks on that commit's rows over (`#rewritten`,
-  `#remapTicks`). Only a change to what the diff does marks a file. A ticked
+  rewritten byte for byte, or a commit remade with a new hash. Only a change
+  to what the diff does marks a file. A ticked
   file whose change does change (an edit on disk, a conflict redone in a
   rebase) **stays ticked**. It unfolds, its chapter too, with a "Changed
   since ticked" chip whose **Mark read** takes the change as read. Its diff
@@ -1646,7 +1656,7 @@ file being read. So:
   (`actions`, null where there are none) are parts of the review's state in
   `liveHub.ts`, set again whenever what they are read from changes: the
   store's files (watched, so an agent's `reply.ts` shows at once), a
-  snapshot judging the ticks again (`ticksJudged` in `repoRead.ts`), the CI
+  snapshot judging the ticks again (`readByContent` in `repoWorker.ts`), the CI
   read again. The page asks for none of them over http. What the reader
   does goes up as actions (`tick`, `note-say`, `note-close`, `handoff`,
   `ticked-sides`, `github-reply`, `actions-refresh`), and shows at once,
@@ -1656,9 +1666,9 @@ file being read. So:
   from the build, the disk, git and every PR's kept edits - review-edit
   rows, commit-bar stops and files come into the scope since included. The
   page works out no half tick of its own, nor a row's state from its
-  leaves: the snapshot rolls them up (`readByLeaves` in `repoWorker.ts`)
-  and sends the review's `ticks` and `marks` from that, and a `tick` of a
-  review kept by leaves is answered once that has gone out (`tickLeaves`).
+  leaves: the snapshot rolls them up (`readByContent` in `repoWorker.ts`)
+  and sends the review's `ticks` and `marks` from that, and a `tick` is
+  answered once that has gone out (`tickUnits` in `serve.ts`).
   The reader's own save of a file they had read moves its tick on
   (`restampOwnSave`), or - a file read whole, and the save its first edit
   on the disk - ticks its new working leaf: their edit is no news to them.
@@ -2010,7 +2020,7 @@ diffs stay in `ui-monospace`.
   (`tickStateOf`): one file unticked leaves it unticked, and all ticked but
   one changed since makes it half. A PR out of view is half when the server
   says one of its ticked rows changed since (`changed`, in the same
-  summary, judged as the PR in view's are, `ticksJudged`). Ticking a half box - or Space on it - reads
+  summary, judged as the PR in view's are). Ticking a half box - or Space on it - reads
   it again, as "Mark read" does: what it shows now is what is read — a status chip, the path as a copy-to-clipboard button (plus a "GitHub ↗" link when
   `--github` was passed), its `+N −M`, and a caret. **Ticking a file folds it
   away** (unticking opens it again), so the page collapses towards the bare
@@ -2203,8 +2213,9 @@ diffs stay in `ui-monospace`.
   same way - all or nothing. This is not `gh stack rebase`: that can't replace
   a commit in the middle of a branch, and needs a checkout to stop in. A
   conflict moves nothing and becomes a note to the agent (see "A conflict the
-  page hit"). After a move the server remaps every review's ticks and the
-  authored groups' commit refs to the new commits (`remapAfterMove`), and
+  page hit"). After a move the server renames the authored groups' commit
+  refs to the new commits (`remapAfterMove`) - the ticks need nothing, what
+  was read being read by what it is - and
   the reviews follow their branches there like any other move, with no
   build and no reload: the commit being read carried on to what it became,
   its rows and editors the same (`rewrites` in the server's state).

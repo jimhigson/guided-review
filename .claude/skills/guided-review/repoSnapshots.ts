@@ -24,29 +24,24 @@ export type StoreSnapshot = {
   scope: ScopeFile[] | null;
   /** its commit bar - only for a review a page has asked about lately */
   stops?: ReviewStop[] | null;
-  /** its ticked rows whose diff isn't the one ticked */
-  changed: string[];
-  /** the same, each with the id it was ticked as - judged against the ticks
-      file as it was then, so a tick moved on since isn't taken for half */
-  half: Record<string, string>;
   /** its rows as its page shows them now, by tick key (repoRead.ts rowsOf) */
   rows: string[];
   /** how many of them are ticked, and of those, changed since */
   progress: { ticked: number; total: number; changed: number };
   /** what came into its scope since it was written, and what left */
   news: string[];
-  /** a review whose reading is kept by its leaves (readTree.ts), or every PR
-      at once: what its page is sent of it - its leaves ticked, and each row
-      read or half by them, with what of each half row was read */
+  /** what its page is sent of its reading, judged by what has been read
+      (readByContent.ts): each of its units and rows read or half, with what
+      of each half one was read */
   read?: { ticks: Record<string, true>; marks: Record<string, string> };
-  /** its leaves, in the order its stops come */
-  leaves?: string[];
-  /** each row's leaves */
+  /** what of it is read or not by itself (repoWorker.ts Unit): its leaves,
+      its PR's review edits, its rows with no leaves - every PR at once, its
+      PRs' commits' */
+  units?: string[];
+  /** each row's leaves, for a row made of them */
   leafRows?: Record<string, string[]>;
-  /** every PR at once: the PR whose store keeps each leaf's tick */
+  /** every PR at once: the PR whose store keeps each unit's tick */
   owners?: Record<string, string>;
-  /** its leaves read already through other ticks of their file, to keep */
-  carry?: { key: string; sha: string }[];
 };
 
 export type RepoSnapshot = {
@@ -206,7 +201,12 @@ export class RepoSnapshots {
       its rows' sides: `settle` gives every tick that doesn't say what it is
       of the row's id now (repoRead.ts settleTicks), `restamp` moves a tick
       on with the reader's own save (restampOwnSave). In turn with snapshots */
-  ask(question: { type: "settle"; store: string; entries: unknown[] | null } | { type: "restamp"; store: string; key: string; sha: string; was: string; now: string }): Promise<unknown> {
+  ask(
+    question:
+      | { type: "settle"; store: string; entries: unknown[] | null }
+      | { type: "restamp"; store: string; key: string; sha: string; was: string; now: string }
+      | { type: "untick"; store: string; keys: string[] },
+  ): Promise<unknown> {
     this.#worker ??= this.#start();
     const seq = ++this.#seq;
     this.#worker.postMessage({ ...question, seq });

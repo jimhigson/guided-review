@@ -1190,40 +1190,17 @@ class ReviewPage {
     console.log(moved === undefined ? `  couldn't check ${branch} out again - the checkout stays detached` : `  checked ${branch} out again`);
   }
 
-  /** what remaking commits has to bring along: every review's ticks of
-      them, and the authored groups naming them, onto what they became. The
-      reviews themselves follow their branches (liveReviews.ts) */
+  /** what remaking commits has to bring along: the authored groups naming
+      them, onto what they became - what was read in them stays read by what
+      it is (readByContent.ts). The reviews themselves follow their branches
+      (liveReviews.ts) */
   remapAfterMove(replaced: Map<string, string>): void {
     if (replaced.size === 0) {
       return;
     }
-    this.#remapTicks(replaced);
     this.#remapGroupsFiles(replaced);
     // and the page carries the reader's place onto what they became
     this.#rewrote(replaced);
-  }
-
-  /** every review's ticks of a commit's rows moved onto what that commit was
-      remade as - whether the diff a row shows is still the one ticked is the
-      page's to judge, by what it changes */
-  #remapTicks(replaced: Map<string, string>): void {
-    const remapKey = (key: string): string => {
-      const colon = key.indexOf(":");
-      const commit = colon === -1 ? undefined : key.slice(0, colon);
-      const now = commit === undefined ? undefined : replaced.get(commit);
-      return now === undefined ? key : `${now}${key.slice(colon)}`;
-    };
-    for (const store of this.stores()) {
-      const ticks = store.readTicks();
-      const moved = ticks.map((entry) =>
-        typeof entry === "string" ? remapKey(entry)
-        : typeof entry === "object" && entry !== null && "key" in entry ? { ...entry, key: remapKey(String((entry as { key: unknown }).key)) }
-        : entry,
-      );
-      if (JSON.stringify(moved) !== JSON.stringify(ticks)) {
-        store.writeTicks(moved);
-      }
-    }
   }
 
   /**
@@ -2091,7 +2068,7 @@ setInterval(publishPage, 1_000).unref();
    files, written by the page's own actions (below), by an agent (reply.ts,
    ackNote.ts) or by prComments.ts, each watched; the CI read again; the
    ticks judged again by a snapshot, against the rows as they are now
-   (repoRead.ts ticksJudged). The page asks for none of it, and judges no
+   (repoWorker.ts readByContent). The page asks for none of it, and judges no
    tick itself. */
 
 const { default: chokidar } = await import("chokidar");
@@ -2104,53 +2081,27 @@ const keyOfEntry = (entry: unknown): string | undefined =>
 const shaOfEntry = (entry: unknown): string | undefined =>
   typeof entry === "object" && entry !== null && typeof (entry as { sha?: unknown }).sha === "string" ? (entry as { sha: string }).sha : undefined;
 
-/** per review: its ticks as last read whole, and the last snapshot's
-    judging of them - key to the id each half one was ticked as */
+/** per review: its ticks as last read whole */
 const ticksSeen = new Map<string, unknown[]>();
-const halfSeen = new Map<string, Record<string, string>>();
-/** per review whose reading is kept by its leaves (readTree.ts), or is
-    every PR at once: the last snapshot's roll-up of it - what its page is
-    sent - and each of its rows' leaves */
+/** per review: the last snapshot's judging of its reading (readByContent.ts)
+    - what its page is sent - and each of its rows' leaves */
 const readSeen = new Map<string, { ticks: Record<string, true>; marks: Record<string, string>; leafRows: Record<string, string[]> }>();
 /** ticks being moved on with a save of the reader's own: never half meanwhile */
 const restamping = new Map<string, Set<string>>();
 
-/** a review's ticks and which are half, sent together - and only once both
-    are known, so a file read and changed since is never sent read first. A
-    half mark stands only while its tick is the one judged: one read again,
-    or ticked again from elsewhere, since is read until judged again */
+/** a review's reading as the last snapshot judged it: its ticks and which
+    are half, sent together, so a file read and changed since is never sent
+    read first - a row with a leaf being moved on with a save never half
+    meanwhile */
 const publishTicks = (store: ReviewStore): void => {
   const read = readSeen.get(store.id);
-  if (read !== undefined) {
-    // read by its leaves: as the snapshot rolled it up, a row with a leaf
-    // being moved on with a save never half meanwhile
-    const moving = restamping.get(store.id);
-    const movingRow = (row: string): boolean => moving !== undefined && (moving.has(row) || (read.leafRows[row] ?? []).some((leaf) => moving.has(leaf)));
-    liveHub.setReview(store.id, "ticks", read.ticks);
-    liveHub.setReview(store.id, "marks", Object.fromEntries(Object.entries(read.marks).filter(([key]) => !movingRow(key))));
+  if (read === undefined) {
     return;
-  }
-  const entries = ticksSeen.get(store.id);
-  const half = halfSeen.get(store.id);
-  if (entries === undefined || half === undefined) {
-    return;
-  }
-  const ticks: Record<string, true> = {};
-  const shaOf = new Map<string, string | undefined>();
-  for (const entry of entries) {
-    const key = keyOfEntry(entry);
-    if (key !== undefined) {
-      ticks[key] = true;
-      shaOf.set(key, shaOfEntry(entry));
-    }
   }
   const moving = restamping.get(store.id);
-  liveHub.setReview(store.id, "ticks", ticks);
-  liveHub.setReview(
-    store.id,
-    "marks",
-    Object.fromEntries(Object.entries(half).filter(([key, sha]) => shaOf.get(key) === sha && moving?.has(key) !== true)),
-  );
+  const movingRow = (row: string): boolean => moving !== undefined && (moving.has(row) || (read.leafRows[row] ?? []).some((leaf) => moving.has(leaf)));
+  liveHub.setReview(store.id, "ticks", read.ticks);
+  liveHub.setReview(store.id, "marks", Object.fromEntries(Object.entries(read.marks).filter(([key]) => !movingRow(key))));
 };
 
 /** each review's tick changes, one at a time: none is lost to another */
@@ -2396,19 +2347,9 @@ reviewPage.snapshots.onSnapshot((snapshot, started) => {
   for (const store of reviewPage.stores()) {
     followStore(store);
     const at = snapshot.stores[store.id];
-    if (at !== undefined && started >= judgingFrom) {
-      halfSeen.set(store.id, at.half);
-      if (at.read === undefined) {
-        readSeen.delete(store.id);
-      } else {
-        readSeen.set(store.id, { ...at.read, leafRows: at.leafRows ?? {} });
-      }
+    if (at?.read !== undefined && started >= judgingFrom) {
+      readSeen.set(store.id, { ...at.read, leafRows: at.leafRows ?? {} });
       publishTicks(store);
-    }
-    // leaves read already through other ticks of their file: kept as read
-    if (at?.carry !== undefined && at.carry.length > 0) {
-      const carry = at.carry;
-      void settleTicks(store, (entries) => [...entries.filter((entry) => !carry.some((each) => each.key === keyOfEntry(entry))), ...carry]);
     }
   }
 });
@@ -2436,7 +2377,6 @@ const pageConnected = (): void => {
 const pageGone = (): void => {
   liveSockets -= 1;
   if (liveSockets === 0) {
-    halfSeen.clear();
     readSeen.clear();
     for (const store of reviewPage.stores()) {
       liveHub.setReview(store.id, "ticks", undefined);
@@ -2452,52 +2392,53 @@ const pageGone = (): void => {
 const done = (status: number, result: unknown = { ok: true }): ActionResult => ({ status, result });
 
 /**
- * ticking in a review whose reading is kept by its leaves, or every PR at
- * once (readTree.ts): what is ticked - a row, a leaf, all of it - is the
- * leaves under it, each in the store of the PR it is of. Answered once the
- * roll-up of what was ticked has gone out, so the page never sees its own
- * tick undone meanwhile. Unticked, a file's stale ticks in that store go
- * too - of commits remade since, staged or working edits since committed -
- * so nothing reads it as read through them again
+ * ticking (readByContent.ts): what is ticked - a row, a leaf, all of a
+ * review - is the units under it, each a tick of what it is now in the store
+ * of the review it is of (a PR's, in every PR at once). Unticked, every tick
+ * that reads it goes, in whichever review it was made - so nothing reads it
+ * as read through them again - and all of a review unticked empties its
+ * stores too. Answered once the judging of what was ticked has gone out, so
+ * the page never sees its own tick undone meanwhile
  */
-const tickLeaves = (store: ReviewStore, on: boolean, all: boolean, keys: string[]): Promise<ActionResult> =>
+const tickUnits = (store: ReviewStore, on: boolean, all: boolean, keys: string[]): Promise<ActionResult> =>
   (async () => {
     const snapshot = await reviewPage.snapshots.fresh(store.id);
     const at = snapshot.stores[store.id];
     const leafRows = new Map(Object.entries(at?.leafRows ?? {}).map(([row, leaves]) => [row, { leaves }]));
-    const leaves = all ? (at?.leaves ?? []) : leavesUnder(keys, leafRows);
-    const owners = at?.owners;
+    const units = all ? (at?.units ?? []) : leavesUnder(keys, leafRows);
+    const owners = at?.owners ?? {};
     const stores = new Map(reviewPage.stores().map((each) => [each.id, each]));
-    const byOwner = new Map<ReviewStore, string[]>();
-    if (all && !on) {
-      // nothing at all read: every store it is read from, emptied
-      for (const id of owners === undefined ? [store.id] : new Set(Object.values(owners))) {
+    if (on) {
+      const byOwner = new Map<ReviewStore, string[]>();
+      for (const unit of units) {
+        const owner = stores.get(owners[unit] ?? store.id) ?? store;
+        byOwner.set(owner, [...(byOwner.get(owner) ?? []), unit]);
+      }
+      // each a plain key, which settling makes a tick of it as it is now
+      for (const [owner, ofOwner] of byOwner) {
+        await settleTicks(owner, (entries) => [...entries.filter((entry) => !ofOwner.includes(entry as string)), ...ofOwner]);
+      }
+    } else {
+      const gone = ((await reviewPage.snapshots.ask({ type: "untick", store: store.id, keys: units }).catch(() => undefined)) ?? []) as { review: string; key: string; id: string }[];
+      const emptied = new Set(all ? [store.id, ...Object.values(owners)] : []);
+      for (const id of new Set([...emptied, ...gone.map((each) => each.review)])) {
         const owner = stores.get(id);
-        if (owner !== undefined) {
-          byOwner.set(owner, []);
+        if (owner === undefined) {
+          continue;
         }
+        const away = new Set(gone.filter((each) => each.review === id).map((each) => `${each.key}\u0000${each.id}`));
+        await settleTicks(owner, (entries) =>
+          emptied.has(id) ? [] : (
+            entries.filter((entry) => {
+              const key = keyOfEntry(entry) ?? "";
+              return !away.has(`${key}\u0000${shaOfEntry(entry) ?? `key:${key}`}`) && !(typeof entry === "string" && units.includes(entry));
+            })
+          ),
+        );
       }
     }
-    for (const leaf of leaves) {
-      const owner = stores.get(owners?.[leaf] ?? store.id) ?? store;
-      byOwner.set(owner, [...(byOwner.get(owner) ?? []), leaf]);
-    }
-    for (const [owner, ofOwner] of byOwner) {
-      const current = new Set(snapshot.stores[owner.id]?.leaves ?? []);
-      const paths = new Set(ofOwner.map(RepoReader.pathOfKey));
-      await settleTicks(owner, (entries) => {
-        if (all && !on) {
-          return [];
-        }
-        const kept = entries.filter((entry) => {
-          const key = keyOfEntry(entry) ?? "";
-          return !ofOwner.includes(key) && (on || current.has(key) || !paths.has(RepoReader.pathOfKey(key)));
-        });
-        return on ? [...kept, ...ofOwner] : kept;
-      });
-    }
     const after = (await reviewPage.snapshots.fresh(store.id)).stores[store.id];
-    return done(200, { ticked: on ? leaves.length : 0, total: after?.leaves?.length ?? leaves.length });
+    return done(200, { ticked: on ? units.length : 0, total: after?.units?.length ?? units.length });
   })();
 
 /**
@@ -2516,25 +2457,7 @@ const liveAction = (action: string, store: ReviewStore | undefined, args: Record
   // - or `all` of the review's rows (off: every tick it has)
   if (action === "tick") {
     const on = args.on === true;
-    return (async () => {
-      // whether its reading is kept by its leaves is the snapshot's to say
-      if (!halfSeen.has(store.id)) {
-        await reviewPage.snapshots.fresh(store.id).catch(() => undefined);
-      }
-      if (readSeen.has(store.id)) {
-        return tickLeaves(store, on, args.all === true, Array.isArray(args.keys) ? args.keys.filter((key): key is string => typeof key === "string") : []);
-      }
-      const rows = args.all === true ? ((await reviewPage.snapshots.fresh()).stores[store.id]?.rows ?? []) : [];
-      const keys = new Set(Array.isArray(args.keys) ? args.keys.filter((key): key is string => typeof key === "string") : on ? rows : []);
-      await settleTicks(store, (entries) => {
-        if (args.all === true && !on) {
-          return [];
-        }
-        const kept = entries.filter((entry) => !keys.has(keyOfEntry(entry) ?? ""));
-        return on ? [...kept, ...keys] : kept;
-      });
-      return done(200, { ticked: on ? keys.size : 0, total: rows.length || keys.size });
-    })();
+    return tickUnits(store, on, args.all === true, Array.isArray(args.keys) ? args.keys.filter((key): key is string => typeof key === "string") : []);
   }
   // the ticks judged by a snapshot not done yet - one under way since the
   // last write, else the next - before the page first draws

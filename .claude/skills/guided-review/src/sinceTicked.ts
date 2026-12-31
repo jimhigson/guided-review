@@ -56,7 +56,8 @@ export const hunksOf = (before: readonly string[], after: readonly string[]): Hu
   return hunks;
 };
 
-const signature = (hunk: Hunk, before: readonly string[], after: readonly string[]): string =>
+/** what a hunk does: its lines taken out and put in, not where */
+export const signature = (hunk: Hunk, before: readonly string[], after: readonly string[]): string =>
   `${before.slice(hunk.beforeStart, hunk.beforeEnd).join("\n")}\u0000${after.slice(hunk.afterStart, hunk.afterEnd).join("\n")}`;
 
 /** what a diff does, and nothing else: every hunk's lines taken out and put

@@ -173,10 +173,10 @@ export const leavesUnder = (keys: readonly string[], leavesOf: ReadonlyMap<strin
  * what ticks of a file read between them: each tick, and each run of them
  * where one ends as the next begins - two commits read one after the other,
  * staged then working edits - from where the first begins to where the
- * last ends
+ * last ends, with the ticks it is made of
  */
-export const readRuns = (kept: readonly { id: string; before: string; after: string }[]): { before: string; after: string }[] => {
-  const runs: { before: string; after: string }[] = [];
+export const readRuns = (kept: readonly { id: string; before: string; after: string }[]): { before: string; after: string; ids: string[] }[] => {
+  const runs: { before: string; after: string; ids: string[] }[] = [];
   const seen = new Set<string>();
   const walk = (before: string, after: string, used: ReadonlySet<string>): void => {
     const key = `${before.length}:${after.length}:${before}\u0000${after}`;
@@ -184,7 +184,7 @@ export const readRuns = (kept: readonly { id: string; before: string; after: str
       return;
     }
     seen.add(key);
-    runs.push({ before, after });
+    runs.push({ before, after, ids: [...used] });
     for (const tick of kept) {
       if (!used.has(tick.id) && tick.before === after && tick.before !== tick.after) {
         walk(before, tick.after, new Set([...used, tick.id]));

@@ -2352,7 +2352,9 @@ const scenarioS = async () => {
   check(S, "the rebase is taken into the open page", rebuilt === true);
   await sleep(4000);
   const stored = JSON.parse(readFileSync(join(ROOT, id, "ticks.json"), "utf8")).map((entry) => entry.key ?? entry);
-  check(S, "the commits' rows' ticks follow them to what the rebase made of them", stored.length === 3 && !stored.some((key) => oldCommits.some((sha) => key.startsWith(sha))), JSON.stringify(stored));
+  // what was read is the content read: kept as it was read, where it was
+  // read - the rebased commits find it by what they change
+  check(S, "what was read is kept as it was read through the rebase - none lost, none rewritten", stored.length === 3 && stored.every((key) => oldCommits.some((sha) => key.startsWith(sha))), JSON.stringify(stored));
 
   // whole PR: the rebase changed both files' before and after - their hashes
   // - but not what the PR does to them
@@ -6260,6 +6262,134 @@ const scenarioBI = async () => {
   server.stop();
 };
 
+/* ── BJ: what has been read is what was read ──────────────────────────────
+   A tick is of a change to a file - its lines taken out and put in - and of
+   where it was made, never of the commit it was in. Nothing that leaves a
+   change as it was loses its reading: its commit amended with its dates
+   kept, reset back, rebased onto an edit of the same file. A file edited
+   since is half read, just its new hunk marked; one reworked whole is half,
+   not unread; one unticked stays unticked as its commit is remade */
+const scenarioBJ = async () => {
+  const S = "BJ";
+  const repo = fresh("repo-bj");
+  gitInit(repo);
+  const lines = (edits) => Array.from({ length: 40 }, (_, at) => `export const v${at} = ${edits[at] ?? at};\n`).join("");
+  write(repo, { "a.ts": lines({}), "b.ts": lines({}) });
+  sh("git add -A && git commit -qm base && git checkout -qb feature", repo);
+  write(repo, { "a.ts": lines({ 5: 50, 30: 300 }), "b.ts": lines({ 5: 51 }), "c.ts": "export const c = 1;\nexport const d = 2;\n" });
+  sh("git add -A && git commit -qm 'the change'", repo);
+  const original = sh("git rev-parse HEAD", repo).trim();
+  const id = `bj-${Date.now()}`;
+  const items = ["a.ts", "b.ts", "c.ts"].map((path) => ({ path, status: path === "c.ts" ? "A" : "M" }));
+  const { html } = build(repo, "bj", { meta: { title: "BJ" }, groups: [{ title: "All", items }] }, `--mode pr --base main --head feature --id ${id}`);
+  const server = await serve(repo, html);
+  const { page, errors } = await open(server.port);
+  await page.waitForSelector('.row[data-path="c.ts"]', { state: "attached" });
+  const state = (path) => tickBoxOf(page, path).catch(() => "no row");
+  const states = async () => `a ${await state("a.ts")}, b ${await state("b.ts")}, c ${await state("c.ts")}`;
+  const become = async (want) => (await until(async () => ((await states()) === want ? true : undefined), 20_000)) === true;
+  // the commit remade as git would, its dates kept: only its hash is new
+  const amend = () => sh(`GIT_COMMITTER_DATE="$(git log -1 --format=%cI)" git commit -q --amend --no-edit -a`, repo);
+  const labels = (path) => page.locator(`.row[data-path="${path}"] .tick-label`).evaluateAll((nodes) => nodes.map((node) => node.textContent.trim()));
+  // every state a and c's boxes are shown in, from now: a file read must
+  // never be shown unread while its commit is remade, even for a moment
+  const watch = () =>
+    page.evaluate(() => {
+      window.clearInterval(window.__boxTimer);
+      window.__boxSeen = { "a.ts": [], "c.ts": [] };
+      window.__boxTimer = window.setInterval(() => {
+        for (const path of ["a.ts", "c.ts"]) {
+          const box = document.querySelector(`.row[data-path="${path}"] .row-head input.tick`);
+          const shown = box === null ? "no row" : box.checked ? "ticked" : box.indeterminate ? "half" : "unticked";
+          if (window.__boxSeen[path].at(-1) !== shown) window.__boxSeen[path].push(shown);
+        }
+      }, 20);
+    });
+  const seen = () => page.evaluate(() => window.__boxSeen);
+  const neverUnread = async () => {
+    const shown = await seen();
+    return ["a.ts", "c.ts"].every((path) => shown[path].every((each) => each === "ticked"));
+  };
+
+  for (const path of ["a.ts", "b.ts", "c.ts"]) {
+    await page.locator(`.row[data-path="${path}"] .row-head input.tick`).first().check();
+  }
+  check(S, "(all three read)", await become("a ticked, b ticked, c ticked"), await states());
+
+  await watch();
+  write(repo, { "b.ts": lines({ 5: 51, 20: 201 }) });
+  amend();
+  check(S, "a commit amended with its dates kept: the files it left as they were stay read, the one edited is half read", await become("a ticked, b half, c ticked"), await states());
+  await sleep(2_000);
+  check(S, "...and the files it left as they were are never shown unread meanwhile", await neverUnread(), JSON.stringify(await seen()));
+  await openDiff(page, "b.ts");
+  const marked = await until(async () => {
+    const said = await labels("b.ts");
+    return said.includes("previously ticked") && said.includes("changes since ticked") ? said : undefined;
+  }, 10_000);
+  check(S, "...its diff marking just the new hunk as changed since, the rest as read", JSON.stringify(marked?.slice().sort()) === '["changes since ticked","previously ticked"]', JSON.stringify(await labels("b.ts")));
+
+  await watch();
+  sh(`git reset -q --hard ${original}`, repo);
+  check(S, "reset back to the commit as it was read: every file read again", await become("a ticked, b ticked, c ticked"), await states());
+  await sleep(2_000);
+  check(S, "...never shown unread meanwhile", await neverUnread(), JSON.stringify(await seen()));
+
+  sh("git checkout -q main", repo);
+  write(repo, { "a.ts": lines({ 15: 150 }) });
+  sh("git commit -qam upstream && git checkout -q feature", repo);
+  await watch();
+  sh("git rebase -q main", repo);
+  check(S, "rebased onto an edit of the same file elsewhere in it: still read", await become("a ticked, b ticked, c ticked"), await states());
+  await sleep(2_000);
+  check(S, "...never shown unread meanwhile", await neverUnread(), JSON.stringify(await seen()));
+
+  // reworded, and a file edited in it: nothing says which commit it was
+  // but what it does
+  write(repo, { "b.ts": lines({ 5: 51, 33: 333 }) });
+  sh(`GIT_COMMITTER_DATE="$(git log -1 --format=%cI)" git commit -q --amend -a -m reworded`, repo);
+  check(S, "a commit reworded with a file edited in it: the file is half read, not unread - the rest read", await become("a ticked, b half, c ticked"), await states());
+  await page.locator('.row[data-path="b.ts"] .row-head input.tick').first().check();
+  check(S, "(b read again)", await become("a ticked, b ticked, c ticked"), await states());
+
+  write(repo, { "b.ts": lines({ 12: 1200 }) });
+  amend();
+  check(S, "a file reworked whole, its commit remade: half read, not unread", await become("a ticked, b half, c ticked"), await states());
+
+  await page.locator('.row[data-path="a.ts"] .row-head input.tick').first().uncheck();
+  check(S, "(a unticked)", await become("a unticked, b half, c ticked"), await states());
+  write(repo, { "c.ts": "export const c = 1;\nexport const d = 2;\n" });
+  sh(`GIT_COMMITTER_DATE="2030-01-01T00:00:00Z" git commit -q --amend --no-edit`, repo);
+  await sleep(3_000);
+  check(S, "unticked, a file stays unticked as its commit is remade", (await states()) === "a unticked, b half, c ticked", await states());
+  check(S, "no page errors", errors.length === 0, errors.slice(0, 3).join(" | "));
+  await page.close();
+  server.stop();
+
+  // its commit remade while no server was watching, then served again: what
+  // was read is read from the first paint - never shown unread meanwhile
+  await sleep(500);
+  sh(`GIT_COMMITTER_DATE="2031-01-01T00:00:00Z" git commit -q --amend --no-edit`, repo);
+  const again = await serve(repo, html);
+  const later = await browser.newPage({ viewport: { width: 1400, height: 900 }, colorScheme: "dark" });
+  await later.addInitScript(() => {
+    window.__boxSeen = [];
+    window.setInterval(() => {
+      const box = document.querySelector('.row[data-path="c.ts"] .row-head input.tick');
+      const shown = box === null ? undefined : box.checked ? "ticked" : box.indeterminate ? "half" : "unticked";
+      if (shown !== undefined && window.__boxSeen.at(-1) !== shown) window.__boxSeen.push(shown);
+    }, 20);
+  });
+  await later.goto(`http://127.0.0.1:${again.port}/`);
+  await later.waitForSelector('.row[data-path="c.ts"]', { state: "attached" });
+  const settled = await until(async () => ((await tickBoxOf(later, "c.ts").catch(() => "")) === "ticked" ? true : undefined), 20_000);
+  await sleep(2_000);
+  const shownLater = await later.evaluate(() => window.__boxSeen);
+  check(S, "its commit remade while no server watched, then served again: a file read is read from the first paint, never shown unread", settled === true && shownLater.every((each) => each === "ticked"), JSON.stringify(shownLater));
+  await later.close();
+  again.stop();
+};
+
 /* ── BG: what has been read is a tree ─────────────────────────────────────
    Only a file's change in one commit (or what is staged, or only on the
    disk) is kept as read. A file read whole is read when each of its
@@ -6426,7 +6556,7 @@ const scenarioBH = async () => {
   server.stop();
 };
 
-const scenarios = { BK: scenarioBK, BI: scenarioBI, BH: scenarioBH, BG: scenarioBG, BF: scenarioBF, BE: scenarioBE, AU: scenarioAU, AT: scenarioAT, AS: scenarioAS, AR: scenarioAR, AQ: scenarioAQ, AP: scenarioAP, BD: scenarioBD, BC: scenarioBC, BB: scenarioBB, BA: scenarioBA, AO: scenarioAO, AN: scenarioAN, AM: scenarioAM, AL: scenarioAL, AK: scenarioAK, AJ: scenarioAJ, AI: scenarioAI, AH: scenarioAH, AG: scenarioAG, AF: scenarioAF, AE: scenarioAE, AD: scenarioAD, AC: scenarioAC, AB: scenarioAB, AA: scenarioAA, Z: scenarioZ, Y: scenarioY, X: scenarioX, W: scenarioW, V: scenarioV, U: scenarioU, T: scenarioT, S: scenarioS, R: scenarioR, Q: scenarioQ, P: scenarioP, O: scenarioO, N: scenarioN, M: scenarioM, L: scenarioL, K: scenarioK, J: scenarioJ, I: scenarioI, H: scenarioH, G: scenarioG, A: scenarioA, B: scenarioB, C: scenarioC, D: scenarioD, E: scenarioE, F: scenarioF };
+const scenarios = { BK: scenarioBK, BJ: scenarioBJ, BI: scenarioBI, BH: scenarioBH, BG: scenarioBG, BF: scenarioBF, BE: scenarioBE, AU: scenarioAU, AT: scenarioAT, AS: scenarioAS, AR: scenarioAR, AQ: scenarioAQ, AP: scenarioAP, BD: scenarioBD, BC: scenarioBC, BB: scenarioBB, BA: scenarioBA, AO: scenarioAO, AN: scenarioAN, AM: scenarioAM, AL: scenarioAL, AK: scenarioAK, AJ: scenarioAJ, AI: scenarioAI, AH: scenarioAH, AG: scenarioAG, AF: scenarioAF, AE: scenarioAE, AD: scenarioAD, AC: scenarioAC, AB: scenarioAB, AA: scenarioAA, Z: scenarioZ, Y: scenarioY, X: scenarioX, W: scenarioW, V: scenarioV, U: scenarioU, T: scenarioT, S: scenarioS, R: scenarioR, Q: scenarioQ, P: scenarioP, O: scenarioO, N: scenarioN, M: scenarioM, L: scenarioL, K: scenarioK, J: scenarioJ, I: scenarioI, H: scenarioH, G: scenarioG, A: scenarioA, B: scenarioB, C: scenarioC, D: scenarioD, E: scenarioE, F: scenarioF };
 try {
   browser = await chromium.launch();
   readerPage = browser.newPage.bind(browser);
