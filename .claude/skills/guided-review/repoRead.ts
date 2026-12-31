@@ -170,6 +170,10 @@ export const scopeNews = (facts: PayloadFacts, scope: ScopeFile[]): string[] => 
   ];
 };
 
+/** how much of git's files a reader keeps, in characters: a stack's rows'
+    sides at the commits they are of, read again on every snapshot */
+const blobsKept = 128 * 1_024 * 1_024;
+
 export class RepoReader {
   repo: string;
   #shell: ReaderShell = { html: "", reviews: [] };
@@ -645,11 +649,43 @@ export class RepoReader {
   }
 
   /** git's blobs, by `<commit>:<path>` - one of a full sha never changes, so
-      is kept */
+      is kept, the longest unread let go past `blobsKept` characters */
   #blobs = new Map<string, string>();
+  #blobChars = 0;
+
+  /** while sides are only being looked through for what they read
+      (prefetchSides): the blobs they would, not kept yet */
+  #collecting: Set<string> | undefined;
+
+  static #keptSpec = /^[0-9a-f]{40}\^?:/;
+
+  #keepBlob(spec: string, text: string): void {
+    const was = this.#blobs.get(spec);
+    if (was !== undefined) {
+      // read again: the last to be let go
+      this.#blobs.delete(spec);
+      this.#blobs.set(spec, was);
+      return;
+    }
+    this.#blobs.set(spec, text);
+    this.#blobChars += text.length;
+    for (const [oldest, oldText] of this.#blobs) {
+      if (this.#blobChars <= blobsKept || oldest === spec) {
+        break;
+      }
+      this.#blobs.delete(oldest);
+      this.#blobChars -= oldText.length;
+    }
+  }
 
   #blob(spec: string): string {
     const kept = this.#blobs.get(spec);
+    if (this.#collecting !== undefined) {
+      if (kept === undefined && RepoReader.#keptSpec.test(spec)) {
+        this.#collecting.add(spec);
+      }
+      return kept ?? "";
+    }
     if (kept !== undefined) {
       return kept;
     }
@@ -659,13 +695,69 @@ export class RepoReader {
     } catch {
       text = "";
     }
-    if (/^[0-9a-f]{40}\^?:/.test(spec)) {
-      if (this.#blobs.size > 2_000) {
-        this.#blobs.clear();
-      }
-      this.#blobs.set(spec, text);
+    if (RepoReader.#keptSpec.test(spec)) {
+      this.#keepBlob(spec, text);
     }
     return text;
+  }
+
+  /**
+   * reads, a few git calls in all, every blob these rows' sides read that
+   * isn't kept yet - rather than one `git show` each, which on a stack of
+   * dozens of PRs is thousands of them, and minutes, every time the sides
+   * are worked out afresh (a checkout switch, a first snapshot)
+   */
+  prefetchSides(store: StoreLike, keys: Iterable<string>, at: RowContext): void {
+    const wanted = new Set<string>();
+    this.#collecting = wanted;
+    try {
+      for (const key of keys) {
+        this.rowSides(store, key, at);
+      }
+    } finally {
+      this.#collecting = undefined;
+    }
+    this.#readBlobs([...wanted]);
+  }
+
+  /** blobs by `<commit>:<path>`, read with `git cat-file --batch` and kept -
+      one git doesn't have is "", as `git show` failing reads */
+  #readBlobs(specs: readonly string[]): void {
+    const wanted = specs.filter((spec) => !spec.includes("\n") && !this.#blobs.has(spec));
+    for (let start = 0; start < wanted.length; start += 500) {
+      const chunk = wanted.slice(start, start + 500);
+      let out: Buffer;
+      try {
+        out = execFileSync("git", ["cat-file", "--batch"], {
+          cwd: this.repo,
+          input: `${chunk.join("\n")}\n`,
+          maxBuffer: 2_048 * 1_024 * 1_024,
+          stdio: ["pipe", "pipe", "ignore"],
+        });
+      } catch {
+        return;
+      }
+      let at = 0;
+      for (const spec of chunk) {
+        const end = out.indexOf(10, at);
+        if (end === -1) {
+          return;
+        }
+        const header = out.toString("utf8", at, end);
+        at = end + 1;
+        const found = /^[0-9a-f]+ (?<type>\S+) (?<size>\d+)$/.exec(header)?.groups;
+        if (found?.type !== undefined && found.size !== undefined) {
+          const size = Number(found.size);
+          // anything but a file (a submodule, a directory) is git show's to say
+          if (found.type === "blob") {
+            this.#keepBlob(spec, out.toString("utf8", at, at + size));
+          }
+          at += size + 1;
+        } else if (/ (missing|ambiguous)$/.test(header)) {
+          this.#keepBlob(spec, "");
+        }
+      }
+    }
   }
 
   #disk(path: string): string {
@@ -813,7 +905,16 @@ export class RepoReader {
    */
   ticksJudged(store: StoreLike, at: RowContext): Record<string, string> {
     const half: Record<string, string> = {};
-    for (const entry of RepoReader.ticksIn(store.ticksFile)) {
+    const entries = RepoReader.ticksIn(store.ticksFile);
+    this.prefetchSides(
+      store,
+      entries.flatMap((entry) => {
+        const { key, sha } = (typeof entry === "object" && entry !== null ? entry : {}) as { key?: unknown; sha?: unknown };
+        return typeof key === "string" && typeof sha === "string" ? [key] : [];
+      }),
+      at,
+    );
+    for (const entry of entries) {
       const { key, sha } = (typeof entry === "object" && entry !== null ? entry : {}) as { key?: unknown; sha?: unknown };
       if (typeof key !== "string" || typeof sha !== "string") {
         continue;
@@ -917,6 +1018,10 @@ export class RepoReader {
       return now === undefined || sha === RepoReader.legacyIdOf(now) ? [] : [{ key, sha, ...(from === undefined ? {} : { from }) }];
     });
     const found = this.ticksFromHistory(moved);
+    this.prefetchSides(store, list.flatMap((entry) => {
+      const key = keyOf(entry);
+      return typeof key === "string" ? [key] : [];
+    }), at);
     const settled = list.map((entry) => {
       const key = keyOf(entry);
       const sha = shaOf(entry);
@@ -1204,15 +1309,17 @@ export class RepoReader {
     at: RowContext,
   ): { key: string; sha: string }[] {
     const found: { key: string; sha: string }[] = [];
-    for (const leaf of leaves) {
+    // the leaves another tick of their file may read: only those are looked at
+    const looking = leaves.flatMap((leaf) => {
       if (ticked.has(leaf.key) && half[leaf.key] === undefined) {
-        continue;
+        return [];
       }
       const ofFile = [...ticksOfPath(leaf.path), ...(leaf.from === undefined ? [] : ticksOfPath(leaf.from))];
       const others = ofFile.filter((tick) => tick.key !== leaf.key);
-      if (others.length === 0) {
-        continue;
-      }
+      return others.length === 0 ? [] : [{ leaf, ofFile, others }];
+    });
+    this.prefetchSides(store, looking.map(({ leaf }) => leaf.key), at);
+    for (const { leaf, ofFile, others } of looking) {
       const now = this.rowNow(store, leaf.key, at);
       const seen = `${store.id}\u0000${leaf.key}`;
       const looked = `${now?.id ?? ""}|${others.map((tick) => tick.id).sort().join(",")}`;
