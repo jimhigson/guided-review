@@ -5,6 +5,7 @@ import { render } from "preact";
 import "./tokenRefresh.ts";
 
 import { App } from "./components/App.tsx";
+import { Header } from "./components/Header.tsx";
 import { loadStopSides } from "./stopSync.ts";
 import { type StackState } from "./checkoutSync.ts";
 import { act, liveStore, reviewArrived, startLive, watchReviews } from "./live.ts";
@@ -51,9 +52,17 @@ onNotesFromElsewhere(() => {
 
 const mountApp = (root: HTMLElement): void => {
   document.title = meta.title;
-  // keyed by review: switching remounts the whole tree, so every component
-  // re-reads payload.ts's live bindings
-  render(<App key={reviewId} />, root);
+  // the reading keyed by review: switching remounts it, so every component
+  // in it re-reads payload.ts's live bindings. The header beside it is the
+  // page's for its life - drawn again with what is in view, its nodes kept,
+  // so its bars stay scrolled where they were
+  render(
+    <>
+      <Header />
+      <App key={reviewId} />
+    </>,
+    root,
+  );
 };
 
 const timeout = (ms: number): Promise<false> => new Promise((resolve) => setTimeout(() => resolve(false), ms));
@@ -116,7 +125,6 @@ const main = async (): Promise<void> => {
     imageStatsStore.set({});
     mountApp(root);
     switchingStore.set(undefined);
-    // the stack bar, remounted with it, asks for the stack's summary
     startImageStatsSweep();
     return true;
   };

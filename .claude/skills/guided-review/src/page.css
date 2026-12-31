@@ -2112,7 +2112,7 @@ button.control.img-add-note { align-self: flex-start; }
   cursor: pointer;
 }
 
-span.stack-pr.is-current { cursor: default; }
+.stack-pr.is-current { cursor: default; }
 
 a.stack-pr:hover, button.stack-pr:hover { border-color: var(--pr); }
 a.stack-pr:focus-visible, button.stack-pr:focus-visible {

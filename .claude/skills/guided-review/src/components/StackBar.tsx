@@ -12,8 +12,8 @@ import { liveStore } from "../live.ts";
 import { prName } from "../prName.ts";
 import { act } from "../live.ts";
 import { liveEditors } from "../liveEditors.ts";
+import { pageActions } from "../pageActions.ts";
 import { activeReview, files, holds, server, shell, tickKeyOf } from "../payload.ts";
-import { type ReadingState } from "../readingState.ts";
 import { type ShellReview } from "../ReviewPayload.ts";
 import { switchReview } from "../reviewSwitch.ts";
 import { switchingStore } from "../loading.ts";
@@ -21,7 +21,7 @@ import { setSiblingTicked, stackProgressStore } from "../stackProgress.ts";
 import { useStackSummary } from "../stackSummary.ts";
 import { keepCurrentInView } from "./barScroll.ts";
 import { makeStore, useStore } from "../stores.ts";
-import { changedSinceRead } from "../ticks.ts";
+import { changedSinceRead, tickedStore } from "../ticks.ts";
 import { CommentBubbles } from "./CommentBubble.tsx";
 import { TickBox, type TickState, tickStateOf } from "./TickBox.tsx";
 import { githubItem, type MenuItem, MoreMenu } from "./MoreMenu.tsx";
@@ -94,8 +94,6 @@ const PrMenu = ({ review }: { review: ShellReview }) => {
   return <MoreMenu label={`More for ${prName(review)}`} items={items} buttonClass="stack-pr-more" menuClass="stack-pr-menu" />;
 };
 
-export type StackBarProps = { state: ReadingState };
-
 /**
  * The PR-stack strip along the top: every PR of the stack in order, trunk end
  * first, with the active review highlighted, and - where the build made one -
@@ -113,8 +111,12 @@ export type StackBarProps = { state: ReadingState };
  * still to read stand out; when the whole bar doesn't fit, it also shrinks
  * to its checkbox and its number, and says the rest on hover. The PR being
  * read never does either.
+ *
+ * Its nodes are the page's for its life (Header.tsx): picking another PR
+ * moves which pill is current - the same pills, the bar scrolled where it was.
  */
-export const StackBar = ({ state }: StackBarProps) => {
+export const StackBar = () => {
+  const ticked = useStore(tickedStore);
   const progress = useStore(stackProgressStore);
   const changed = useStore(changedSinceRead);
   const stale = useStore(staleStore);
@@ -137,8 +139,9 @@ export const StackBar = ({ state }: StackBarProps) => {
 
   useStackSummary();
 
-  // a long stack scrolls; the one being read should be on screen when it does
-  useEffect(() => keepCurrentInView(bar.current), []);
+  // a long stack scrolls; the one being read should be on screen when it
+  // does - brought there as the bar comes up, and after only where it isn't
+  useLayoutEffect(() => keepCurrentInView(bar.current, "stack"), [activeReview.key]);
 
   const active = activeReview;
   const layers = shell.reviews.filter((review) => review.aggregate !== true);
@@ -151,7 +154,7 @@ export const StackBar = ({ state }: StackBarProps) => {
   const readOf = (review: ShellReview): TickState => {
     const sibling = progress[review.key];
     return (
-      review.key === active.key ? tickStateOf(files.map(tickKeyOf), state.ticked, changed)
+      review.key === active.key ? tickStateOf(files.map(tickKeyOf), ticked, changed)
       : sibling === undefined || sibling.total === 0 || sibling.ticked < sibling.total ? "unticked"
       : sibling.changed > 0 ? "half"
       : "ticked"
@@ -229,7 +232,7 @@ export const StackBar = ({ state }: StackBarProps) => {
     const onToggle = (on: boolean) => {
       if (isActiveReview) {
         for (const file of files) {
-          state.tickFile(file, on);
+          pageActions.tickFile(file, on);
         }
         return;
       }
@@ -248,7 +251,7 @@ export const StackBar = ({ state }: StackBarProps) => {
         </label>
         <ReadPie
           {...(isActiveReview ?
-            readCounts(files.map(tickKeyOf), state.ticked, changed)
+            readCounts(files.map(tickKeyOf), ticked, changed)
           : { read: (sibling?.ticked ?? 0) - (sibling?.changed ?? 0), half: sibling?.changed ?? 0, total: sibling?.total ?? 0 })}
         />
       </>
@@ -320,34 +323,30 @@ export const StackBar = ({ state }: StackBarProps) => {
       {layers.map((review, index) => (
         <span class="stack-step" key={review.key}>
           {index > 0 && <span class="stack-arrow">→</span>}
-          {review.key === active.key ?
-            <span class={`stack-pr-pill is-current${isUpdating(review.key) ? " is-updating" : ""}`}>
-              {readCheckbox(review)}
-              <span class="stack-pr in-pill is-current" title={prTip(review, `PR ${index + 1}/${layers.length}`)} aria-current="page">
-                <span class="stack-number">{review.label}</span>
-                {prName(review) !== review.label && <span class="stack-title stack-branch">{prName(review)}</span>}
-                <CommentBubbles threads={commentsOf(review)} where="this PR" />
-                {labelsOf(review, index)}
-                <WorkingCopyMove review={review} />
-              </span>
-              <PrMenu review={review} />
-            </span>
-          : review.block !== undefined ?
+          {review.key === active.key || review.block !== undefined ?
             (() => {
-              // shrunk, the same pill with less in it: nothing is made anew
-              const shrunk = squeezed && settled(review);
+              // the PR being read is the same pill as the rest, current: picking
+              // another moves which is, and makes nothing anew. Shrunk, the same
+              // pill with less in it
+              const current = review.key === active.key;
+              const shrunk = !current && squeezed && settled(review);
               return (
                 <span
-                  class={`stack-pr-pill${settled(review) ? " is-done" : ""}${shrunk ? " is-shrunk" : ""}${isUpdating(review.key) ? " is-updating" : ""}`}
+                  class={`stack-pr-pill${current ? " is-current" : ""}${settled(review) ? " is-done" : ""}${shrunk ? " is-shrunk" : ""}${isUpdating(review.key) ? " is-updating" : ""}`}
                   title={shrunk ? settledTip(review, index) : undefined}
                 >
                   {readCheckbox(review)}
                   <button
                     type="button"
-                    class={`stack-pr in-pill${switching === review.key ? " is-loading" : ""}`}
+                    class={`stack-pr in-pill${current ? " is-current" : ""}${switching === review.key ? " is-loading" : ""}`}
                     title={shrunk ? undefined : prTip(review, `PR ${index + 1}/${layers.length}`)}
+                    aria-current={current ? "page" : undefined}
                     aria-busy={switching === review.key}
-                    onClick={() => switchReview(review.key)}
+                    onClick={() => {
+                      if (!current) {
+                        void switchReview(review.key);
+                      }
+                    }}
                   >
                     <span class="stack-number">{review.label}</span>
                     {!shrunk && prName(review) !== review.label && <span class="stack-title stack-branch">{prName(review)}</span>}

@@ -1754,6 +1754,11 @@ Two shapes carry state between the parts:
   inline/side-by-side choice (read by every monaco editor, mounted or not).
   Anything rendered from `notesStore` re-renders when a note lands, which is
   how the note counts appear in both the sidebar and the row heads.
+  `useStore` subscribes in an effect, after the paint, so it checks the
+  store once more as it subscribes: a change in between (a server answer
+  arriving just as a row comes up) would otherwise leave the component drawn
+  from the old value until the next change. BG's "a file read in every
+  commit it changes in is read whole" failed on exactly that.
 
 Monaco stays imperative — it owns its dom. `createDiffEditor` builds one
 editor and reports back through the setters `MonacoDiff` passes it, and note
@@ -1842,7 +1847,17 @@ diffs stay in `ui-monospace`.
   review in place** — `selectReview` reparses its inert payload block and the
   App remounts keyed by review, reloading that review's own notes and ticks
   and restarting the image sweep; a switch away from unsaved editor changes
-  asks first. A sibling nobody has written a reading order for is carried
+  asks first. The header — the stack bar, the commit bar, the title and its
+  controls — is not part of that remount: `main.tsx` renders it beside the
+  keyed App, once for the page's life, and App hands it what it does to the
+  review in view through `pageActions.ts`. So picking a PR or a commit makes
+  no node of either bar anew, and each stays scrolled where it was: the pill
+  clicked is still under the pointer. A bar scrolls only to bring its
+  current pill into view when it isn't, and only as far as that takes
+  (`barScroll.ts`); it is centred once, when it first shows its list — the
+  stack's PRs, or one PR's commits. Scenario BK checks both bars keep
+  their nodes and their scroll across clicks.
+  A sibling nobody has written a reading order for is carried
   in path order (`unordered` in its shell entry) and its pill says
   **!generated notes**, or *awaiting review* when an instructions file was left for
   its agent. Only a sibling whose commits can't be had here at all is greyed

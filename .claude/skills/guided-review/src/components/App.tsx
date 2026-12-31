@@ -1,4 +1,5 @@
 import { readerTicked } from "../readerTicked.ts";
+import { setPageActions } from "../pageActions.ts";
 import { Fragment } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 
@@ -26,7 +27,6 @@ import { payloadVersionStore, useStore } from "../stores.ts";
 import { changedSinceRead, clearAllTicks, setTicks, tickedStore, withMembership } from "../ticks.ts";
 import { filePathFromUrl, recordFileInUrl } from "../urlState.ts";
 import { Group } from "./Group.tsx";
-import { Header } from "./Header.tsx";
 import { Intro } from "./Intro.tsx";
 import { ContentsTab } from "./ContentsTab.tsx";
 import { PrConversation } from "./PrConversation.tsx";
@@ -334,6 +334,14 @@ export const App = () => {
     openDiff: (id, on) => latest.current.openDiff(id, on),
   }));
 
+  // the header is the page's, not this review's (main.tsx): what it does to
+  // the review in view, as of this render
+  setPageActions({
+    tickFile,
+    setAllDiffs: (on) => state.setAllDiffs(on),
+    clearTicks: () => state.clearTicks(),
+  });
+
   const state: ReadingState = {
     ticked,
     collapsed,
@@ -410,7 +418,6 @@ export const App = () => {
 
   return (
     <>
-      <Header state={state} />
       <ContentsTab state={state} />
       <Layout state={state} overlays={overlays}>
         <div class="shell">

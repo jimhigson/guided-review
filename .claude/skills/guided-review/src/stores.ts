@@ -40,27 +40,37 @@ export function useStore<T, S>(store: Store<T>, select?: (value: T) => S, equal:
   const [, bump] = useState(0);
   const pick = useRef(select);
   pick.current = select;
+  /** the store's value as last drawn, and the part of it picked */
+  const drawn = useRef<T | undefined>(undefined);
   const seen = useRef<S | undefined>(undefined);
-  useEffect(
-    () =>
-      store.subscribe(() => {
-        const choose = pick.current;
-        if (choose === undefined) {
-          bump((version) => version + 1);
-          return;
-        }
-        const next = choose(store.get());
-        if (!equal(seen.current as S, next)) {
-          seen.current = next;
+  useEffect(() => {
+    const follow = (caughtUp: boolean): void => {
+      const choose = pick.current;
+      if (choose === undefined) {
+        // set is said: a store set to what it holds, changed in place, too
+        if (!caughtUp || store.get() !== drawn.current) {
           bump((version) => version + 1);
         }
-      }),
-    [store],
-  );
+        return;
+      }
+      const next = choose(store.get());
+      if (!equal(seen.current as S, next)) {
+        seen.current = next;
+        bump((version) => version + 1);
+      }
+    };
+    const stop = store.subscribe(() => follow(false));
+    // subscribed only now, after the paint: a change since the component
+    // was drawn - an answer from the server just as it came up - would be
+    // missed, and the component drawn from what was before until the next
+    follow(true);
+    return stop;
+  }, [store]);
+  drawn.current = store.get();
   if (select === undefined) {
-    return store.get();
+    return drawn.current;
   }
-  const now = select(store.get());
+  const now = select(drawn.current);
   seen.current = now;
   return now;
 }

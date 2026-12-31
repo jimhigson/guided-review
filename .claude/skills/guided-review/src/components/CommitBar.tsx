@@ -1,10 +1,10 @@
 import { Fragment } from "preact";
-import { useEffect, useRef } from "preact/hooks";
+import { useLayoutEffect, useRef } from "preact/hooks";
 
 import { commitTip, prTip } from "../barTips.ts";
 import { activeReview, commits, files, holds, selectedCommit, shell, stops } from "../payload.ts";
 import { heldKey, isHeldKey, stagedRef, tickKey, uncommittedRef, workingRef } from "../ReviewPayload.ts";
-import { changedSinceRead } from "../ticks.ts";
+import { changedSinceRead, tickedStore } from "../ticks.ts";
 import { ReadPie, readCounts } from "./ReadPie.tsx";
 import { selectCommitAndRemount } from "../reviewSwitch.ts";
 import { identitiesOf } from "../rewrites.ts";
@@ -26,14 +26,18 @@ import { githubItem, MoreMenu } from "./MoreMenu.tsx";
  * heading, and is where a review starts - the PR as a whole is still the
  * thing being reviewed.
  */
-export const CommitBar = ({ ticked }: { ticked: ReadonlySet<string> }) => {
+export const CommitBar = () => {
   const bar = useRef<HTMLElement>(null);
+  const ticked = useStore(tickedStore);
   const changed = useStore(changedSinceRead);
   const { head, branch: checkedOut } = useStore(checkoutStore);
   const notes = useStore(notesStore);
   const stale = useStore(staleStore);
   const pushes = useStore(pushesStore);
-  useEffect(() => keepCurrentInView(bar.current), []);
+  // the commit being read on screen: brought there as the bar shows a PR's
+  // commits, and after only where it isn't - a commit picked is where it was
+  // clicked
+  useLayoutEffect(() => keepCurrentInView(bar.current, activeReview.key), [selectedCommit, activeReview.key]);
 
   // there whenever there is anything to read on its own: even a single
   // commit is worth telling apart from what is staged and what isn't, and

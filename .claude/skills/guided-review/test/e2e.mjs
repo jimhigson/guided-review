@@ -6065,6 +6065,148 @@ const scenarioBF = async () => {
   server.stop();
 };
 
+/* ── BK: the PR and commit bars keep their nodes and their scroll ─────────
+   Picking a PR or a commit changes which pill is current, and nothing else:
+   every node of both bars stays the node it was, and each bar stays scrolled
+   where it was, so the pill clicked is still under the pointer */
+const scenarioBK = async () => {
+  const S = "BK";
+  const repo = fresh("repo-bk");
+  gitInit(repo);
+  write(repo, { "README.md": "bk\n" });
+  sh("git add -A && git commit -qm trunk", repo);
+  const names = ["p1", "p2", "p3", "p4", "p5", "p6", "p7"];
+  let below = "main";
+  const dir = fresh("stack-bk");
+  for (const name of names) {
+    sh(`git checkout -qb ${name}`, repo);
+    const count = name === "p1" || name === "p6" ? 7 : 2;
+    for (let at = 1; at <= count; at += 1) {
+      write(repo, { [`${name}/f${at}.ts`]: `export const ${name}f${at} = ${at};\n` });
+      sh(`git add -A && git commit -qm '${name}: a longish subject for commit number ${at}'`, repo);
+    }
+    writeFileSync(join(dir, `${name}.groups.json`), JSON.stringify({ meta: { title: name }, groups: [{ title: name, items: Array.from({ length: count }, (_, at) => ({ path: `${name}/f${at + 1}.ts`, status: "A" })) }] }));
+    below = name;
+  }
+  sh("git checkout -q main", repo);
+  const entry = (key, base) => ({ key, label: key, title: `${key} - a title long enough to make the bar scroll`, url: "", base, head: key });
+  writeFileSync(join(dir, "stack.json"), JSON.stringify({ current: "p1", entries: names.map((name, at) => entry(name, at === 0 ? "main" : names[at - 1])) }));
+  const html = join(ROOT, "bk.html");
+  sh(`node ${SKILL}/buildStack.ts --dir ${dir} --out ${html} --repo .`, repo);
+  const server = await serve(repo, html);
+  const page = await browser.newPage({ viewport: { width: 700, height: 800 }, colorScheme: "dark" });
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await page.goto(`http://127.0.0.1:${server.port}/?review=p1`);
+  await page.waitForSelector(".row", { state: "attached" });
+  await sleep(1500);
+
+  /** every node of a bar marked, its scroll set: what is kept is checked after */
+  const mark = (selector, scrollLeft) =>
+    page.evaluate(
+      ({ selector, scrollLeft }) => {
+        const bar = document.querySelector(selector);
+        if (bar === null) return undefined;
+        if (scrollLeft !== undefined) bar.scrollLeft = scrollLeft;
+        bar.__kept = true;
+        for (const node of bar.querySelectorAll("*")) node.__kept = true;
+        return { scrollLeft: bar.scrollLeft, scrollWidth: bar.scrollWidth, clientWidth: bar.clientWidth };
+      },
+      { selector, scrollLeft },
+    );
+  /** the bar scrolled so the pill is in view just right of what is pinned at
+      its left - neither end of the bar - every node of it marked */
+  const reveal = (selector, text) =>
+    page.evaluate(
+      ({ selector, text }) => {
+        const bar = document.querySelector(selector);
+        const pill = [...(bar?.querySelectorAll("button") ?? [])].find((node) => node.textContent?.includes(text));
+        if (bar === null || pill === undefined) return undefined;
+        const pinned = bar.querySelector(".bar-pinned")?.getBoundingClientRect().right ?? bar.getBoundingClientRect().left;
+        bar.scrollLeft += pill.getBoundingClientRect().left - pinned - 60;
+        bar.__kept = true;
+        for (const node of bar.querySelectorAll("*")) node.__kept = true;
+        return { scrollLeft: bar.scrollLeft, scrollWidth: bar.scrollWidth, clientWidth: bar.clientWidth };
+      },
+      { selector, text },
+    );
+  /** what is left of what was marked: the bar, the pills, and its scroll */
+  const kept = (selector, pills) =>
+    page.evaluate(
+      ({ selector, pills }) => {
+        const bar = document.querySelector(selector);
+        if (bar === null) return { bar: false };
+        const all = [...bar.querySelectorAll(pills)];
+        const made = [...bar.querySelectorAll("*")].filter((node) => node.__kept !== true).map((node) => `${node.tagName.toLowerCase()}.${[...node.classList].join(".")}`);
+        return { bar: bar.__kept === true, pills: all.length, keptPills: all.filter((node) => node.__kept === true).length, made, scrollLeft: bar.scrollLeft };
+      },
+      { selector, pills },
+    );
+  /** whether a pill is wholly inside its bar's visible width */
+  const inView = (selector, text) =>
+    page.evaluate(
+      ({ selector, text }) => {
+        const bar = document.querySelector(selector);
+        const pill = [...(bar?.querySelectorAll("button") ?? [])].find((node) => node.textContent?.includes(text));
+        if (bar === null || pill === undefined) return false;
+        const box = bar.getBoundingClientRect();
+        const at = pill.getBoundingClientRect();
+        return at.left >= box.left - 1 && at.right <= box.right + 1;
+      },
+      { selector, text },
+    );
+  const currentPr = () => page.locator(".stack-bar .stack-pr-pill.is-current .stack-number").innerText().catch(() => "");
+
+  const stackBar = ".stack-bar";
+  const stackPills = ".stack-pr-pill";
+  const wide = await reveal(stackBar, "p5");
+  check(S, "(the stack bar is longer than the window, scrolled part way along)", wide !== undefined && wide.scrollWidth > wide.clientWidth + 100 && wide.scrollLeft > 0 && wide.scrollLeft < wide.scrollWidth - wide.clientWidth, JSON.stringify(wide));
+  await page.locator(".stack-bar .stack-pr", { hasText: "p5" }).first().click();
+  const onP6 = await until(async () => ((await currentPr()) === "p5" && new URL(page.url()).searchParams.get("review") === "p5" ? true : undefined), 15_000);
+  await sleep(1000);
+  const afterPr = await kept(stackBar, stackPills);
+  check(S, "(on p5)", onP6 === true, `${await currentPr()} ${page.url()}`);
+  check(S, "picking a PR makes no node of the stack bar anew - the bar, every pill, all in them", afterPr.bar === true && afterPr.made.length === 0 && afterPr.pills > 0 && afterPr.keptPills === afterPr.pills, JSON.stringify(afterPr));
+  check(S, "...and its scroll, the PR picked still in view", afterPr.scrollLeft === wide?.scrollLeft && (await inView(stackBar, "p5")), JSON.stringify({ afterPr, wide }));
+
+  const commitBar = ".commit-bar";
+  const commitPills = ".commit-pill";
+  const stackNow = await mark(stackBar, 400);
+  const along = await reveal(commitBar, "number 5");
+  check(S, "(the commit bar is longer than the window, scrolled part way along)", along !== undefined && along.scrollWidth > along.clientWidth + 100 && along.scrollLeft > 0 && along.scrollLeft < along.scrollWidth - along.clientWidth, JSON.stringify(along));
+  const last = page.locator(".commit-bar .commit-step", { hasText: "number 5" }).first();
+  const sha = (await last.locator(".commit-sha").innerText()).trim();
+  await last.click();
+  const onCommit = await until(async () => ((await page.locator(".commit-bar .commit-step.is-current").innerText().catch(() => "")).includes(sha) ? true : undefined), 15_000);
+  await sleep(1000);
+  const afterCommit = await kept(commitBar, commitPills);
+  check(S, "(on the commit)", onCommit === true);
+  check(S, "picking a commit makes no node of the commit bar anew", afterCommit.bar === true && afterCommit.made.length === 0 && afterCommit.pills > 0 && afterCommit.keptPills === afterCommit.pills, JSON.stringify(afterCommit));
+  check(S, "...and its scroll, the commit picked still in view", afterCommit.scrollLeft === along?.scrollLeft && (await inView(commitBar, sha)), JSON.stringify({ afterCommit, along }));
+  const stackAfterCommit = await kept(stackBar, stackPills);
+  check(S, "...and the stack bar's too", stackAfterCommit.bar === true && stackAfterCommit.made.length === 0 && stackAfterCommit.keptPills === stackAfterCommit.pills && stackAfterCommit.scrollLeft === stackNow?.scrollLeft, JSON.stringify({ stackAfterCommit, stackNow }));
+
+  await page.locator(".commit-bar .commit-step", { hasText: "all" }).first().click();
+  await until(async () => (new URL(page.url()).searchParams.get("commit") === null ? true : undefined), 15_000);
+  await sleep(1000);
+  const afterAll = await kept(commitBar, commitPills);
+  check(S, "back to all of the PR: the same nodes, the same scroll", afterAll.bar === true && afterAll.made.length === 0 && afterAll.keptPills === afterAll.pills && afterAll.scrollLeft === along?.scrollLeft, JSON.stringify(afterAll));
+
+  // to another PR: the commit bar is the same bar, its pills the PR's
+  const stackBefore = await reveal(stackBar, "p3");
+  await mark(commitBar, undefined);
+  await page.locator(".stack-bar .stack-pr", { hasText: "p3" }).first().click();
+  await until(async () => ((await currentPr()) === "p3" ? true : undefined), 15_000);
+  await sleep(1000);
+  const backPr = await kept(stackBar, stackPills);
+  check(S, "picking another PR again: the stack bar's nodes and scroll still the same, the PR picked in view", backPr.bar === true && backPr.made.length === 0 && backPr.keptPills === backPr.pills && backPr.scrollLeft === stackBefore?.scrollLeft && stackBefore.scrollLeft > 0 && (await inView(stackBar, "p3")), JSON.stringify({ backPr, stackBefore }));
+  const commitsOfP3 = await kept(commitBar, commitPills);
+  check(S, "...and the commit bar is the same bar, showing p3's commits from their start", commitsOfP3.bar === true && commitsOfP3.scrollLeft === 0, JSON.stringify(commitsOfP3));
+  check(S, "no page errors", errors.length === 0, errors.slice(0, 3).join(" | "));
+  await page.close();
+  server.stop();
+};
+
 /* ── BI: a file read, then its commit remade ──────────────────────────────
    A PR's file read whole is read as its commit's change. The commit amended
    since, its change grown, the file is half read - and its diff, reading all
@@ -6284,7 +6426,7 @@ const scenarioBH = async () => {
   server.stop();
 };
 
-const scenarios = { BI: scenarioBI, BH: scenarioBH, BG: scenarioBG, BF: scenarioBF, BE: scenarioBE, AU: scenarioAU, AT: scenarioAT, AS: scenarioAS, AR: scenarioAR, AQ: scenarioAQ, AP: scenarioAP, BD: scenarioBD, BC: scenarioBC, BB: scenarioBB, BA: scenarioBA, AO: scenarioAO, AN: scenarioAN, AM: scenarioAM, AL: scenarioAL, AK: scenarioAK, AJ: scenarioAJ, AI: scenarioAI, AH: scenarioAH, AG: scenarioAG, AF: scenarioAF, AE: scenarioAE, AD: scenarioAD, AC: scenarioAC, AB: scenarioAB, AA: scenarioAA, Z: scenarioZ, Y: scenarioY, X: scenarioX, W: scenarioW, V: scenarioV, U: scenarioU, T: scenarioT, S: scenarioS, R: scenarioR, Q: scenarioQ, P: scenarioP, O: scenarioO, N: scenarioN, M: scenarioM, L: scenarioL, K: scenarioK, J: scenarioJ, I: scenarioI, H: scenarioH, G: scenarioG, A: scenarioA, B: scenarioB, C: scenarioC, D: scenarioD, E: scenarioE, F: scenarioF };
+const scenarios = { BK: scenarioBK, BI: scenarioBI, BH: scenarioBH, BG: scenarioBG, BF: scenarioBF, BE: scenarioBE, AU: scenarioAU, AT: scenarioAT, AS: scenarioAS, AR: scenarioAR, AQ: scenarioAQ, AP: scenarioAP, BD: scenarioBD, BC: scenarioBC, BB: scenarioBB, BA: scenarioBA, AO: scenarioAO, AN: scenarioAN, AM: scenarioAM, AL: scenarioAL, AK: scenarioAK, AJ: scenarioAJ, AI: scenarioAI, AH: scenarioAH, AG: scenarioAG, AF: scenarioAF, AE: scenarioAE, AD: scenarioAD, AC: scenarioAC, AB: scenarioAB, AA: scenarioAA, Z: scenarioZ, Y: scenarioY, X: scenarioX, W: scenarioW, V: scenarioV, U: scenarioU, T: scenarioT, S: scenarioS, R: scenarioR, Q: scenarioQ, P: scenarioP, O: scenarioO, N: scenarioN, M: scenarioM, L: scenarioL, K: scenarioK, J: scenarioJ, I: scenarioI, H: scenarioH, G: scenarioG, A: scenarioA, B: scenarioB, C: scenarioC, D: scenarioD, E: scenarioE, F: scenarioF };
 try {
   browser = await chromium.launch();
   readerPage = browser.newPage.bind(browser);

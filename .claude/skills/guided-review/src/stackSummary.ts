@@ -48,11 +48,12 @@ export const followPrs = (summary: Summary | null | undefined): void => {
 };
 
 /** a page opened without a server counts every PR's pill from the payloads
-    it carries, as the stack bar comes up */
+    it carries, as the stack bar comes up - and again on each switch, so the
+    PR just left counts what was ticked in it */
 export const useStackSummary = (): void => {
   useEffect(() => {
     if (server === undefined) {
       void loadStackProgress();
     }
-  }, []);
+  }, [activeReview.key]);
 };

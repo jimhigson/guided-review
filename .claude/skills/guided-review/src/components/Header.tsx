@@ -6,19 +6,27 @@ import faviconUrl from "../favicon.png";
 import { act } from "../live.ts";
 import { notesAsMarkdown } from "../notes.ts";
 import { offlineStore } from "../offline.ts";
+import { pageActions } from "../pageActions.ts";
 import { activeReview, files, meta, server, shell, tickKeyOf, total } from "../payload.ts";
 import { pushesStore, pushLabel, pushTip, unpushedStore } from "../pushState.ts";
-import { type ReadingState } from "../readingState.ts";
-import { useStore } from "../stores.ts";
-import { changedSinceRead } from "../ticks.ts";
+import { payloadVersionStore, useStore } from "../stores.ts";
+import { changedSinceRead, tickedStore } from "../ticks.ts";
 import { setTheme, themeStore } from "../theme.ts";
 import { CommitBar } from "./CommitBar.tsx";
 import { HeldBar } from "./HeldBar.tsx";
 import { StackBar } from "./StackBar.tsx";
 
-export type HeaderProps = { state: ReadingState };
-
-export const Header = ({ state }: HeaderProps) => {
+/**
+ * The top of the page: the stack bar, the commit bar, the review edits, and
+ * the review's title and controls. Rendered once for the page's life beside
+ * the reading (main.tsx), not inside it: picking a PR or a commit draws what
+ * is in it again, and changes none of its nodes - a bar scrolled along stays
+ * where it is, the pill clicked under the pointer
+ */
+export const Header = () => {
+  // the review's rows, commits and holds as they are now: drawn again when
+  // they change, as the reading below is
+  useStore(payloadVersionStore);
   const [copyLabel, setCopyLabel] = useState("Copy notes");
   const [handoffLabel, setHandoffLabel] = useState("Send notes to agent");
   const headerRef = useRef<HTMLElement>(null);
@@ -71,14 +79,15 @@ export const Header = ({ state }: HeaderProps) => {
   };
 
   const changedKeys = useStore(changedSinceRead);
-  const ticked = files.filter((file) => state.ticked.has(tickKeyOf(file)));
+  const tickedKeys = useStore(tickedStore);
+  const ticked = files.filter((file) => tickedKeys.has(tickKeyOf(file)));
   const half = ticked.filter((file) => changedKeys.has(tickKeyOf(file))).length;
   const done = ticked.length - half;
 
   return (
     <header class="top" ref={headerRef}>
-      <StackBar state={state} />
-      <CommitBar ticked={state.ticked} />
+      <StackBar />
+      <CommitBar />
       <HeldBar />
       <div class="top-inner">
         <p class="top-title">{meta.headerTitle ?? meta.title}</p>
@@ -106,10 +115,10 @@ export const Header = ({ state }: HeaderProps) => {
           </span>
         </div>
         <div class="controls">
-          <button class="control" type="button" onClick={() => state.setAllDiffs(true)}>
+          <button class="control" type="button" onClick={() => pageActions.setAllDiffs(true)}>
             Open all diffs
           </button>
-          <button class="control" type="button" onClick={() => state.setAllDiffs(false)}>
+          <button class="control" type="button" onClick={() => pageActions.setAllDiffs(false)}>
             Close all
           </button>
           <div class="control-group" role="group" aria-label="How every diff is shown">
@@ -155,7 +164,7 @@ export const Header = ({ state }: HeaderProps) => {
               {handoffLabel}
             </button>
           )}
-          <button class="control" type="button" onClick={state.clearTicks}>
+          <button class="control" type="button" onClick={() => pageActions.clearTicks()}>
             Clear ticks
           </button>
         </div>
