@@ -86,9 +86,21 @@ export const placeToRestore = (): ReadingPlace | undefined => {
   }
 };
 
-/** scrolls back to the place - and again as rows above it settle (editors
-    loading, chapters drawing), until the reader scrolls or a second and a
-    half has passed */
+/** how long the page has to have stood still, at the place, before it is
+    left to the reader */
+const settleMs = 2_000;
+
+/** the most it is waited for, from the first frame drawn */
+const holdMs = 30_000;
+
+/** scrolls back to the place - and keeps it there as the page builds under
+    it (editors loading, chapters drawing), until the reader moves the page
+    or it has stood still there a while. A page with many or long files can
+    take seconds to build its editors, and the place is often deep inside
+    one: until it is built the row is short, the scroll can't reach the
+    place, and stopping early leaves the reader at the top of the file.
+    Counted from the first frame drawn, since a page reloaded in a hidden
+    tab draws nothing until it is shown */
 export const scrollBackTo = (place: ReadingPlace): void => {
   if ("scrollRestoration" in history) {
     history.scrollRestoration = "manual";
@@ -100,17 +112,28 @@ export const scrollBackTo = (place: ReadingPlace): void => {
   for (const event of ["wheel", "keydown", "touchstart", "pointerdown"]) {
     window.addEventListener(event, stop, { once: true, capture: true, passive: true });
   }
-  const until = performance.now() + 1_500;
+  let gaveUp: number | undefined;
+  let stillSince: number | undefined;
+  let lastHeight = -1;
   const step = (): void => {
     if (stopped) {
       return;
     }
+    const now = performance.now();
+    gaveUp ??= now + holdMs;
     const top = place.anchor === undefined ? undefined : rowTopOf(place.anchor.id);
     const target = top === undefined || place.anchor === undefined ? place.scrollY : window.scrollY + top - place.anchor.top;
-    if (Math.abs(window.scrollY - target) > 1) {
+    const off = Math.abs(window.scrollY - target) > 1;
+    if (off) {
       window.scrollTo({ top: target, behavior: "instant" });
     }
-    if (performance.now() < until) {
+    // still: at the place, the page no longer growing or shrinking under it
+    const height = document.documentElement.scrollHeight;
+    if (off || height !== lastHeight || stillSince === undefined) {
+      stillSince = now;
+    }
+    lastHeight = height;
+    if (now - stillSince < settleMs && now < gaveUp) {
       requestAnimationFrame(step);
     }
   };

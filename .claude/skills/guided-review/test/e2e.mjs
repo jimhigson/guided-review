@@ -245,6 +245,7 @@ const compositeBreaks = async (page) => {
     same("the PR's pill and its chapters", await threadsShown(pill), union(...chapters, strayLink));
   }
   same("the stray comments' heading and the contents' link to them", await threadsShown(page.locator(".stray-comments > .group-head")), strayLink);
+  same("the contents' root and its chapters, with the stray comments", await threadsShown(page.locator(".sidebar-head .sidebar-comments")), union(...chapters, strayLink));
   const strayFiles = await page.locator(".stray-comments .stray-file").evaluateAll((nodes) => nodes.map((node) => node.dataset.path));
   const homeless = strayLink.keys.filter((key) => !strayFiles.includes(pathOf(key)));
   if (homeless.length > 0) breaks.push(`the stray comments count threads whose file isn't among them: ${JSON.stringify(homeless)}`);
@@ -6067,6 +6068,76 @@ const scenarioBF = async () => {
   server.stop();
 };
 
+/* ── BN: new page code waits until the page is out of sight ─────────────────
+   a reader parked deep in a long diff, touching nothing, the page in view:
+   newer page code arriving waits however long they sit still, since a
+   reload would rebuild every editor under them. Out of sight, the page
+   takes it in - and comes back to the same place in the file, though its
+   editors take seconds to build */
+const scenarioBN = async () => {
+  const S = "BN";
+  const repo = fresh("repo-bn");
+  gitInit(repo);
+  const lines = (name, n, changed = () => false) => Array.from({ length: n }, (_, i) => `export const ${name}${i} = ${changed(i) ? i * 10 : i};`).join("\n") + "\n";
+  const names = ["a.ts", "b.ts", "c.ts", "d.ts"];
+  write(repo, Object.fromEntries(names.map((name) => [name, lines(name[0], 300)])));
+  sh("git add . && git commit -qm base && git checkout -qb feature", repo);
+  // a change every few lines: a tall diff, nothing folded away
+  write(repo, Object.fromEntries(names.map((name) => [name, lines(name[0], 300, (i) => i % 6 === 0)])));
+  sh("git commit -qam change", repo);
+  const { html } = build(
+    repo,
+    "bn",
+    { meta: { title: "BN" }, groups: [{ title: "All", items: names.map((path) => ({ path, status: "M" })) }] },
+    `--mode pr --base main --head feature --id bn-${Date.now()}`,
+  );
+  const server = await serve(repo, html);
+  const page = await browser.newPage({ viewport: { width: 1400, height: 900 }, colorScheme: "dark" });
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await page.goto(`http://127.0.0.1:${server.port}/?file=c.ts`);
+  await page.waitForSelector('.row[data-path="c.ts"] .monaco-diff-editor');
+  await sleep(3_000);
+  // deep in c.ts's diff
+  const rowTop = () => page.locator('.row[data-path="c.ts"]').evaluate((node) => Math.round(node.getBoundingClientRect().top));
+  const height = await page.locator('.row[data-path="c.ts"]').evaluate((node) => Math.round(node.getBoundingClientRect().height));
+  await page.evaluate((by) => window.scrollBy({ top: by, behavior: "instant" }), (await rowTop()) + 2_500);
+  await sleep(500);
+  const parked = await rowTop();
+  check(S, "the reader is parked deep in a tall diff", height > 4_000 && parked < -2_000, JSON.stringify({ height, parked }));
+
+  await page.evaluate(() => (window.__oldCode = true));
+  writeFileSync(html, readFileSync(html, "utf8").replace('<script type="module">', '<script type="module">/* a newer page */'));
+  await sleep(65_000);
+  check(S, "newer page code waits while the page is in view, however long the reader sits still", await page.evaluate(() => window.__oldCode === true).catch(() => false));
+  check(S, "...and the reader is where they were", (await rowTop()) === parked, `${parked} -> ${await rowTop()}`);
+
+  // out of sight: taken in - with the editors slow to build once it is
+  await page.route("**/vs/editor/editor.main.js", async (route) => {
+    await sleep(5_000);
+    await route.continue();
+  });
+  await page.evaluate(() => {
+    Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  const reloaded = await until(async () => ((await page.evaluate(() => window.__oldCode === true).catch(() => true)) ? undefined : true), 20_000);
+  check(S, "out of sight, the page takes the new code in", reloaded === true);
+  await page.waitForSelector('.row[data-path="c.ts"] .monaco-diff-editor', { timeout: 30_000 }).catch(() => undefined);
+  await sleep(4_000);
+  const back = await rowTop().catch(() => undefined);
+  check(S, "...and comes back to the same place in the file, though its editors were seconds building", back !== undefined && Math.abs(back - parked) <= 4, `${parked} -> ${back}`);
+  // any reload, the editors slow to build: the place is held until they are
+  await page.reload();
+  await page.waitForSelector('.row[data-path="c.ts"] .monaco-diff-editor', { timeout: 30_000 }).catch(() => undefined);
+  await sleep(4_000);
+  const again = await rowTop().catch(() => undefined);
+  check(S, "a reload comes back deep in the file it left, its editors seconds building", again !== undefined && Math.abs(again - parked) <= 4, `${parked} -> ${again}`);
+  check(S, "no page errors", errors.length === 0, errors.slice(0, 3).join(" | "));
+  await page.close();
+  server.stop();
+};
+
 /* ── BM: a bubble's comments, listed ─────────────────────────────────────────
    a click on a bubble in the contents lists the comments it counts - by line
    for a file, under their files' names for a chapter - and nothing else: the
@@ -6190,6 +6261,22 @@ const scenarioBM = async () => {
   await page.locator(".toast", { hasText: "cleared" }).locator("button", { hasText: "Undo" }).click();
   const reopened = await until(() => closedOnDisk().length === 0);
   check(S, "...and Undo opens them again", reopened === true, JSON.stringify(closedOnDisk()));
+
+  // the contents' root: every comment, to go to any or clear them all
+  const root = page.locator(".sidebar-head .sidebar-comments");
+  const rootShown = await threadsShown(root);
+  check(S, "the contents' root carries every comment there is, the stray ones too", rootShown.keys.length === 5, JSON.stringify(rootShown.keys));
+  await root.locator(".note-bubble").first().click();
+  await menu.waitFor({ timeout: 3_000 }).catch(() => undefined);
+  check(S, "...a click on it lists them all, under their files' names", JSON.stringify(await fileNames()) === '["long.ts","other.ts","gone.ts"]', JSON.stringify(await fileNames()));
+  await menu.locator(".comments-menu-clear").click();
+  const allClosed = await until(() => {
+    const now = closedOnDisk();
+    return now.length === 3 ? now : undefined;
+  });
+  check(S, "...and Clear there closes every open thread", JSON.stringify(allClosed) === '["src/gone.ts:2","src/long.ts:111","src/long.ts:61"]', JSON.stringify(closedOnDisk()));
+  await page.locator(".toast", { hasText: "cleared" }).locator("button", { hasText: "Undo" }).click();
+  await until(() => closedOnDisk().length === 0);
 
   // a folder of the files tree carries its files', open
   await page.selectOption('select[aria-label="Contents view"]', "tree");
@@ -6794,7 +6881,7 @@ const scenarioBH = async () => {
   server.stop();
 };
 
-const scenarios = { BM: scenarioBM, BL: scenarioBL, BK: scenarioBK, BJ: scenarioBJ, BI: scenarioBI, BH: scenarioBH, BG: scenarioBG, BF: scenarioBF, BE: scenarioBE, AU: scenarioAU, AT: scenarioAT, AS: scenarioAS, AR: scenarioAR, AQ: scenarioAQ, AP: scenarioAP, BD: scenarioBD, BC: scenarioBC, BB: scenarioBB, BA: scenarioBA, AO: scenarioAO, AN: scenarioAN, AM: scenarioAM, AL: scenarioAL, AK: scenarioAK, AJ: scenarioAJ, AI: scenarioAI, AH: scenarioAH, AG: scenarioAG, AF: scenarioAF, AE: scenarioAE, AD: scenarioAD, AC: scenarioAC, AB: scenarioAB, AA: scenarioAA, Z: scenarioZ, Y: scenarioY, X: scenarioX, W: scenarioW, V: scenarioV, U: scenarioU, T: scenarioT, S: scenarioS, R: scenarioR, Q: scenarioQ, P: scenarioP, O: scenarioO, N: scenarioN, M: scenarioM, L: scenarioL, K: scenarioK, J: scenarioJ, I: scenarioI, H: scenarioH, G: scenarioG, A: scenarioA, B: scenarioB, C: scenarioC, D: scenarioD, E: scenarioE, F: scenarioF };
+const scenarios = { BN: scenarioBN, BM: scenarioBM, BL: scenarioBL, BK: scenarioBK, BJ: scenarioBJ, BI: scenarioBI, BH: scenarioBH, BG: scenarioBG, BF: scenarioBF, BE: scenarioBE, AU: scenarioAU, AT: scenarioAT, AS: scenarioAS, AR: scenarioAR, AQ: scenarioAQ, AP: scenarioAP, BD: scenarioBD, BC: scenarioBC, BB: scenarioBB, BA: scenarioBA, AO: scenarioAO, AN: scenarioAN, AM: scenarioAM, AL: scenarioAL, AK: scenarioAK, AJ: scenarioAJ, AI: scenarioAI, AH: scenarioAH, AG: scenarioAG, AF: scenarioAF, AE: scenarioAE, AD: scenarioAD, AC: scenarioAC, AB: scenarioAB, AA: scenarioAA, Z: scenarioZ, Y: scenarioY, X: scenarioX, W: scenarioW, V: scenarioV, U: scenarioU, T: scenarioT, S: scenarioS, R: scenarioR, Q: scenarioQ, P: scenarioP, O: scenarioO, N: scenarioN, M: scenarioM, L: scenarioL, K: scenarioK, J: scenarioJ, I: scenarioI, H: scenarioH, G: scenarioG, A: scenarioA, B: scenarioB, C: scenarioC, D: scenarioD, E: scenarioE, F: scenarioF };
 try {
   browser = await chromium.launch();
   readerPage = browser.newPage.bind(browser);

@@ -456,6 +456,9 @@ button.control.segment {
 }
 
 .sidebar-head label.control.select { flex: 1 1 auto; min-width: 0; }
+/* the contents' root: every comment under it */
+.sidebar-comments { flex: none; display: inline-flex; }
+.sidebar-comments:empty { display: none; }
 
 /* closing the contents belongs in the contents, beside what it closes */
 .contents-hide {

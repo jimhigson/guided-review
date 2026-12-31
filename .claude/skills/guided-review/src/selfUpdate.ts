@@ -1,24 +1,18 @@
 /* the page's own code updated under it: the skill was updated and the page
    built again with it, and the server serves that now. Rather than the
    reader being told to reload, the page takes the new code in itself - but
-   only when the reader isn't there to lose anything: the tab in the
-   background, or a minute with no input at all (no key, click, pointer or
-   scroll), no note or message half typed in a box, and every editor's
-   edits saved. Until then it waits, and asks again at the next poll. The
-   reader's place - folds, open diffs, where the page was scrolled to - is
-   kept across it (readingPlace.ts), and the url keeps the PR, commit and
-   file. */
+   only out of sight: the tab in the background, no note or message half
+   typed in a box, and every editor's edits saved. Never while the page is
+   in view, however long since the last input - a reader reading a long
+   diff touches nothing for minutes, and a reload under them rebuilds every
+   editor they are looking at. Until then it waits, and asks again as the
+   tab goes and at every poll. The reader's place - folds, open diffs, where
+   the page was scrolled to - is kept across it (readingPlace.ts), and the
+   url keeps the PR, commit and file. */
 
 import { liveStore } from "./live.ts";
 import { liveEditors } from "./liveEditors.ts";
 import { server } from "./payload.ts";
-
-let lastInput = Date.now();
-for (const event of ["keydown", "pointerdown", "pointermove", "wheel", "scroll", "touchstart", "focusin"]) {
-  window.addEventListener(event, () => {
-    lastInput = Date.now();
-  }, { capture: true, passive: true });
-}
 
 let updating = false;
 
@@ -29,8 +23,8 @@ const halfTyped = (): boolean =>
     (box) => box.value.trim() !== "" && box.closest(".monaco-editor") === null,
   );
 
-/** the reader isn't using the page: it is out of sight, or untouched a while */
-const away = (): boolean => document.visibilityState === "hidden" || Date.now() - lastInput > 60_000;
+/** the page is out of sight: nothing on it is being read */
+const away = (): boolean => document.visibilityState === "hidden";
 
 const followClient = async (client: string | null | undefined): Promise<void> => {
   if (server?.client === undefined || server.client === "" || client === undefined || client === null || client === "" || client === server.client) {
@@ -49,7 +43,8 @@ const followClient = async (client: string | null | undefined): Promise<void> =>
 };
 
 // which code the server serves comes over the socket; taken in once the
-// reader is away - asked again every few seconds until then
+// page is out of sight - asked as the tab goes, and every few seconds
 const servedNow = (): string | undefined => liveStore.get()?.page.client;
 liveStore.subscribe(() => void followClient(servedNow()));
+document.addEventListener("visibilitychange", () => void followClient(servedNow()));
 setInterval(() => void followClient(servedNow()), 5_000);

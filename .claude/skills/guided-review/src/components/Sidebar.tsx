@@ -1,8 +1,13 @@
 import { useEffect } from "preact/hooks";
 
+import { threadsOfFiles, useStrayPaths } from "../commentCounts.ts";
 import { type ContentsMode, contentsModeStore, setContentsMode } from "../contentsMode.ts";
+import { githubStore } from "../github.ts";
+import { notesStore } from "../notes.ts";
+import { files } from "../payload.ts";
 import { type ReadingState } from "../readingState.ts";
-import { useStore } from "../stores.ts";
+import { payloadVersionStore, useStore } from "../stores.ts";
+import { CommentBubbles } from "./CommentBubble.tsx";
 import { DiffSizeOrder } from "./DiffSizeOrder.tsx";
 import { FsTree } from "./FsTree.tsx";
 import { GuidedOrder } from "./GuidedOrder.tsx";
@@ -13,6 +18,22 @@ export type SidebarProps = {
   state: ReadingState;
   /** closed: kept, folds, selection and scroll and all, just not shown */
   hidden?: boolean;
+};
+
+/** the contents' root: every comment its files and the stray comments hold,
+    together - its children's, as every parent's bubbles are - and a click
+    lists the lot, to go to any of them or clear them all */
+const AllComments = () => {
+  useStore(payloadVersionStore);
+  const notes = useStore(notesStore);
+  const github = useStore(githubStore);
+  const stray = useStrayPaths();
+  const paths = [...new Set([...files.map((file) => file.path), ...stray])];
+  return (
+    <span class="sidebar-comments">
+      <CommentBubbles threads={threadsOfFiles(notes, github, paths)} where="everything here" listed="files" />
+    </span>
+  );
 };
 
 export const Sidebar = ({ state, hidden = false }: SidebarProps) => {
@@ -62,6 +83,7 @@ export const Sidebar = ({ state, hidden = false }: SidebarProps) => {
           <option value="tree">fs tree</option>
           <option value="size">diff size</option>
         </SelectControl>
+        <AllComments />
       </div>
       <nav>
         {contentsMode === "tree" ? <FsTree state={state} />

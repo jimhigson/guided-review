@@ -1662,14 +1662,24 @@ file being read. So:
   themselves; a row's text at once, as edits. A page whose own code is older than what the server
   serves now (the skill updated, the page built again; `client`, a hash of
   its script, in the bootstrap and each poll) takes the new code in itself
-  (`selfUpdate.ts`) - only with the reader away (the tab hidden, or a
-  minute with no key, click, pointer or scroll), no box holding anything
-  half typed, and every editor's edits saved; until then it waits.
+  (`selfUpdate.ts`), but only out of sight: the tab hidden, no box holding
+  anything half typed, and every editor's edits saved. Until then it waits.
+  **It never reloads while the page is in view**, however long since the
+  last input. A reader reading a long diff touches nothing for minutes, and
+  a reload rebuilds every editor they are looking at. An idle-minute rule
+  did exactly that after every update of the skill (scenario BN).
 - **A reload comes back where the reader was** (`readingPlace.ts`): as the
   page goes, its folds, open diffs, file being read and the row at the top
   of the screen are kept in the tab's sessionStorage, and the first mount of
   the same review and commit takes them back and scrolls to that row again.
   A file new since takes its usual starting state, and one read since folds.
+  The place is held until the page has stood still there for 2 s, or the
+  reader moves it, for up to 30 s from the first frame drawn (a tab
+  reloaded hidden draws none until shown). The place is often deep inside
+  one tall diff, and a big page takes seconds to build its editors. Until
+  then the row is short and the scroll can't reach the place, so a hold
+  that stopped after 1.5 s left the reader near the top of the file
+  (scenario BN delays monaco to check this).
 - **An edit is never dropped with its editor.** A row unmounting with an
   edit not yet saved (a commit switch, a branch move, a layout change) sends it
   as it goes and keeps it until it lands (`leftUnsaved` in
@@ -2006,8 +2016,11 @@ diffs stay in `ui-monospace`.
   read: it loses its pill and is a whole row again, its box half.
 
   **A click on a bubble lists its comments** (`CommentsMenu.tsx`), in the
-  contents and in the reading order: a file's, a chapter's or folder's, or
-  the stray comments'. The click does only that, so the file isn't
+  contents and in the reading order: a file's, a chapter's or folder's, the
+  stray comments', or the contents' root. The root is the bubbles at the top
+  of the contents (`Sidebar.tsx` `AllComments`), holding every comment of
+  the files in view plus the stray ones, so its list goes to any of them
+  and its Clear clears them all. The click does only that, so the file isn't
   selected or gone to, and a second click closes the list. A file's
   comments are listed by line. Several files' comments are grouped under
   each file's name. A comment clicked in the list is gone to: its file's
@@ -2027,7 +2040,8 @@ diffs stay in `ui-monospace`.
   the one in view. Scenario BM checks all of this.
 
   **A parent's bubbles are exactly its children's, together. This is a hard
-  rule.** A PR's pill holds what its chapters hold. A chapter holds what its
+  rule.** A PR's pill holds what its chapters hold, and so does the
+  contents' root, with the stray comments. A chapter holds what its
   files hold, in the contents and in the reading order alike. A folder of
   the fs tree holds what the files under it hold. A sibling's pill, counted
   from the server's summary, holds what its page shows once it is opened.
