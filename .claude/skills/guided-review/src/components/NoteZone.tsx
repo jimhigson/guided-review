@@ -4,6 +4,8 @@ import { awaitingReply, isAcked, isClosed, listeningStore, messagesOf, noAgent, 
 import { server } from "../payload.ts";
 import { offlineStore } from "../offline.ts";
 import { makeStore, useStore } from "../stores.ts";
+import { stateOfNote } from "../commentCounts.ts";
+import { StateBubble } from "./CommentBubble.tsx";
 import { Markdown } from "./Markdown.tsx";
 
 /** what has been typed but not sent, so a redraw mid-sentence loses nothing */
@@ -34,9 +36,22 @@ export const flashNote = (path: string, line: number): void => {
   goneToTimer = setTimeout(() => goneToStore.set(undefined), 2_500);
 };
 
+/** over a thread whose line is folded away in an unchanged stretch, drawn
+    at the fold instead: which line, and a way to show it */
+export const FoldedLine = ({ line, show }: { line: number; show: () => void }) => (
+  <div class="note-folded">
+    On line {line}, in the unchanged lines folded here.{" "}
+    <button type="button" class="note-show-line" onClick={show}>
+      Show the line
+    </button>
+  </div>
+);
+
 export type NoteZoneProps = {
   path: string;
   line: number;
+  /** its line is folded away in an unchanged stretch: how to show it */
+  folded?: () => void;
   /** the zone is finished with: rebuild them */
   done: () => void;
   /** the commit the row reads, recorded with what the reviewer says */
@@ -48,7 +63,7 @@ export type NoteZoneProps = {
  * far, and a box that is always open, because replying is the point rather
  * than a mode you have to enter
  */
-export const NoteZone = ({ path, line, done, commit }: NoteZoneProps) => {
+export const NoteZone = ({ path, line, done, commit, folded }: NoteZoneProps) => {
   useStore(notesStore);
   const offline = useStore(offlineStore);
   const note = noteAt(path, line);
@@ -113,7 +128,9 @@ export const NoteZone = ({ path, line, done, commit }: NoteZoneProps) => {
   if (isClosed(note)) {
     return (
       <div class={`note-zone note-zone-closed ${goneTo ? "is-gone-to" : ""}`}>
+        {folded !== undefined && <FoldedLine line={line} show={folded} />}
         <button type="button" class="note-reopen" onClick={reopen}>
+          <StateBubble state="resolved" />
           {messages.length} note{messages.length === 1 ? "" : "s"} · closed · reopen
         </button>
       </div>
@@ -122,10 +139,12 @@ export const NoteZone = ({ path, line, done, commit }: NoteZoneProps) => {
 
   return (
     <div class={`note-zone ${goneTo ? "is-gone-to" : ""}`}>
+      {folded !== undefined && <FoldedLine line={line} show={folded} />}
       {messages.length > 0 && (
         <div class="note-thread">
           {messages.map((message, index) => (
             <div class={`note-message note-from-${message.from}`} key={index}>
+              {index === 0 && note !== undefined && <StateBubble state={stateOfNote(note)} />}
               <span class="note-who">{message.from === "agent" ? (message.agent ?? "agent") : "you"}</span>
               {/* an agent writes markdown - code, lists, links - and it reads as
                   that; what the reviewer typed is shown as typed */}

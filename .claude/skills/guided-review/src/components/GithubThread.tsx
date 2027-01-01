@@ -4,6 +4,9 @@ import { githubStore, sayOnGithub, whenSaid } from "../github.ts";
 import { type GithubThread as Thread } from "../githubTypes.ts";
 import { useStore } from "../stores.ts";
 import { Markdown } from "./Markdown.tsx";
+import { stateOfForgeThread } from "../commentCounts.ts";
+import { StateBubble } from "./CommentBubble.tsx";
+import { FoldedLine } from "./NoteZone.tsx";
 
 /** typed but not sent, so a poll's redraw loses nothing */
 const drafts = new Map<string, string>();
@@ -16,15 +19,19 @@ const keepThreadOpen = (id: string): void => {
   opened.add(id);
 };
 
-export type GithubThreadProps = { thread: Thread };
+export type GithubThreadProps = {
+  thread: Thread;
+  /** its line is folded away in an unchanged stretch: how to show it */
+  folded?: () => void;
+};
 
 /**
  * one inline conversation from the PR, shown where it was written. Read-only
  * except for the reply box: everything else about it - resolving, editing -
  * belongs on the forge, and the link goes there.
  */
-export const GithubThread = ({ thread }: GithubThreadProps) => {
-  useStore(githubStore);
+export const GithubThread = ({ thread, folded }: GithubThreadProps) => {
+  const viewer = useStore(githubStore)?.viewer;
   const [draft, setDraft] = useState(drafts.get(thread.id) ?? "");
   const [sending, setSending] = useState(false);
   // a resolved thread is done with, so it folds down to a line - but it stays
@@ -49,6 +56,7 @@ export const GithubThread = ({ thread }: GithubThreadProps) => {
   if (!open) {
     return (
       <div class="gh-thread is-resolved is-folded">
+        {folded !== undefined && thread.line !== undefined && <FoldedLine line={thread.line} show={folded} />}
         <button
           type="button"
           class="gh-unfold"
@@ -58,6 +66,7 @@ export const GithubThread = ({ thread }: GithubThreadProps) => {
             setOpen(true);
           }}
         >
+          <StateBubble state="resolved" />
           <span class="gh-badge">GitHub</span>
           <span class="gh-flag">resolved</span>
           <span class="gh-author">{first?.author ?? ""}</span>
@@ -69,7 +78,9 @@ export const GithubThread = ({ thread }: GithubThreadProps) => {
 
   return (
     <div class={`gh-thread ${thread.resolved ? "is-resolved" : ""}`}>
+      {folded !== undefined && thread.line !== undefined && <FoldedLine line={thread.line} show={folded} />}
       <div class="gh-thread-head">
+        <StateBubble state={stateOfForgeThread(thread, viewer)} />
         <span class="gh-badge">GitHub</span>
         {thread.outdated && (
           <span class="gh-flag" title="the branch moved on since this was written">

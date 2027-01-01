@@ -71,6 +71,15 @@ const sideBySideOptions = (view: DiffView) => ({
     editor for a changed file, a plain one for a new file, three panes for a
     conflict - nothing else in createDiffEditor below this point needs to know
     which it got */
+/** moves the cursor to a line, which unfolds the unchanged stretch hiding it -
+    from the line before first, so it is a move even with the cursor there */
+const unfoldLine = (editor: MonacoCodeEditor, line: number, lineCount: number): void => {
+  if (editor.getPosition().lineNumber === line) {
+    editor.setPosition({ lineNumber: line === 1 ? Math.min(2, lineCount) : line - 1, column: 1 });
+  }
+  editor.setPosition({ lineNumber: line, column: 1 });
+};
+
 type EditorHandle = {
   /** the editor showing the file as it will be saved - the one notes live in */
   modifiedEditor: MonacoCodeEditor;
@@ -733,6 +742,33 @@ export const createDiffEditor = (
       return observer;
     };
 
+    /* a thread on an unchanged line is folded away with the stretch around
+       it - so its zone is drawn all the same, at the fold (monaco's
+       showInHiddenAreas), saying which line it is on, with a way to show
+       that line. Which of them are folded now, as last drawn */
+    let foldedNow = "";
+    const foldedOf = (lines: number[]): Set<number> => {
+      const ranges = modifiedEditor.getVisibleRanges();
+      // nothing drawn at all - the diff closed - says nothing of folds
+      return new Set(
+        ranges.length === 0 ? [] : (
+          lines.filter((line) => line > 0 && !ranges.some((range) => range.startLineNumber <= line && line <= range.endLineNumber))
+        ),
+      );
+    };
+    const keyOf = (folded: Set<number>): string => [...folded].sort((a, b) => a - b).join(",");
+    const threadLines = (): number[] => [
+      ...notesFor(path).map((note) => note.line),
+      ...threadsOnLine(githubStore.get()?.threads ?? [], path).map((thread) => thread.line),
+    ];
+    const showLine = (line: number) => () => unfoldLine(modifiedEditor, line, modified.getLineCount());
+    // a stretch folded or unfolded: the threads in it say so, or stop saying
+    const refold = (): void => {
+      if (keyOf(foldedOf(threadLines())) !== foldedNow) {
+        drawNotes();
+      }
+    };
+
     drawNotes = () => {
       const lines = new Set([
         ...notesFor(path).map((note) => note.line),
@@ -742,6 +778,8 @@ export const createDiffEditor = (
       // are their own zones rather than part of the note's. Resolved ones stay,
       // folded to a line by the thread itself
       const prThreads = threadsOnLine(githubStore.get()?.threads ?? [], path);
+      const folded = foldedOf([...lines, ...prThreads.map((thread) => thread.line)]);
+      foldedNow = keyOf(folded);
 
       const wanted = new Map<string, { line: number; content: preact.VNode }>();
       for (const line of lines) {
@@ -752,6 +790,7 @@ export const createDiffEditor = (
               path={path}
               line={line}
               commit={commit}
+              {...(folded.has(line) ? { folded: showLine(line) } : {})}
               done={() => {
                 editing = undefined;
                 drawNotes();
@@ -761,7 +800,10 @@ export const createDiffEditor = (
         });
       }
       for (const thread of prThreads) {
-        wanted.set(`thread:${thread.id}`, { line: thread.line, content: <GithubThread thread={thread} /> });
+        wanted.set(`thread:${thread.id}`, {
+          line: thread.line,
+          content: <GithubThread thread={thread} {...(folded.has(thread.line) ? { folded: showLine(thread.line) } : {})} />,
+        });
       }
 
       modifiedEditor.changeViewZones((accessor) => {
@@ -792,6 +834,8 @@ export const createDiffEditor = (
             // controls ever see it
             suppressMouseDown: false,
             domNode,
+            // its line folded away with an unchanged stretch: drawn at the fold
+            showInHiddenAreas: true,
           };
           const id = accessor.addZone(zone);
           const rendered = domNode.firstElementChild;
@@ -865,6 +909,9 @@ export const createDiffEditor = (
         markHoveredLine(event.target.position?.lineNumber ?? undefined),
       ),
       modifiedEditor.onMouseLeave(() => markHoveredLine(undefined)),
+      modifiedEditor.onDidChangeHiddenAreas(refold),
+      // the diff shown again after being closed: its folds can be told again
+      modifiedEditor.onDidLayoutChange(refold),
       modifiedEditor.onMouseDown((event) => {
         if (
           event.target.type ===
@@ -1182,10 +1229,7 @@ export const createDiffEditor = (
         // line before, to be a move), each time this is asked
         const drawn = editor.getVisibleRanges().some((range) => range.startLineNumber <= at && at <= range.endLineNumber);
         if (!drawn) {
-          if (editor.getPosition().lineNumber === at) {
-            editor.setPosition({ lineNumber: at === 1 ? Math.min(2, modified.getLineCount()) : at - 1, column: 1 });
-          }
-          editor.setPosition({ lineNumber: at, column: 1 });
+          unfoldLine(editor, at, modified.getLineCount());
         }
         return node.getBoundingClientRect().top + editor.getTopForLineNumber(at) - editor.getScrollTop();
       },

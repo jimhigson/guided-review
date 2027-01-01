@@ -6071,6 +6071,88 @@ const scenarioBF = async () => {
   server.stop();
 };
 
+/* ── BP: a comment on a folded unchanged line shows at the fold ─────────────
+   a note, or a GitHub thread, on a line monaco folds away in an unchanged
+   stretch is shown all the same, at the fold, before anything is unfolded -
+   saying which line it is on, with a way to show that line. Shown, the
+   thread is under its line again */
+const scenarioBP = async () => {
+  const S = "BP";
+  const repo = fresh("repo-bp");
+  gitInit(repo);
+  const lines = (n, changed = () => false) => Array.from({ length: n }, (_, i) => `export const v${i + 1} = ${changed(i + 1) ? (i + 1) * 10 : i + 1};`).join("\n") + "\n";
+  write(repo, { "long.ts": lines(120) });
+  sh("git add . && git commit -qm base && git checkout -qb feature", repo);
+  // changed at lines 3 and 115: lines 7-111 fold away
+  write(repo, { "long.ts": lines(120, (line) => line === 3 || line === 115) });
+  sh("git commit -qam change", repo);
+  const id = `bp-${Date.now()}`;
+  const { html } = build(repo, "bp", { meta: { title: "BP" }, groups: [{ title: "All", items: [{ path: "long.ts", status: "M" }] }] }, `--mode pr --base main --head feature --id ${id}`);
+  mkdirSync(join(ROOT, id), { recursive: true });
+  putNotes(id, { "long.ts": [{ line: 40, messages: [{ from: "agent", text: "this constant is unused", asking: true }] }] });
+  writeFileSync(join(ROOT, id, "github.json"), JSON.stringify({
+    pr: 1, url: "https://example.invalid/pull/1", title: "BP", state: "OPEN", fetchedAt: new Date().toISOString(), viewer: "me",
+    threads: [{
+      id: "t-bp", replyTo: 1, path: "long.ts", line: 90, side: "RIGHT", outdated: false, resolved: false, url: "https://example.invalid/t",
+      comments: [{ author: "someone", body: "why keep v90?", createdAt: "", url: "" }],
+    }],
+    conversation: [], verdicts: [], checks: [],
+  }));
+  const server = await serve(repo, html);
+  const { page, errors } = await open(server.port);
+  await openDiff(page, "long.ts");
+  await sleep(1_500);
+  const drawnLines = () =>
+    page.evaluate(() => {
+      const editor = window.monaco.editor.getEditors().find((each) => decodeURIComponent(each.getModel()?.uri.toString() ?? "").startsWith("inmemory://review/modified/long.ts"));
+      return editor?.getVisibleRanges().map((range) => [range.startLineNumber, range.endLineNumber]);
+    });
+  const folded = (line, ranges) => ranges !== undefined && ranges.length > 0 && !ranges.some(([from, to]) => from <= line && line <= to);
+  const shownIn = (locator) =>
+    locator.evaluate((node) => {
+      const at = node.getBoundingClientRect();
+      const editor = node.closest(".monaco-editor")?.getBoundingClientRect();
+      return { height: Math.round(at.height), inside: editor !== undefined && at.top >= editor.top - 1 && at.bottom <= editor.bottom + 1 };
+    }).catch((error) => ({ error: error.message }));
+  const note = page.locator('.row[data-path="long.ts"] .note-zone', { hasText: "this constant is unused" });
+  const thread = page.locator('.row[data-path="long.ts"] .gh-thread', { hasText: "why keep v90?" });
+  const ranges = await until(async () => {
+    const now = await drawnLines();
+    return folded(40, now) ? now : undefined;
+  }, 10_000);
+  check(S, "the unchanged stretch the comments are on is folded", ranges !== undefined && folded(90, ranges), JSON.stringify(ranges ?? (await drawnLines())));
+  const noteBox = await shownIn(note);
+  check(S, "a note on a folded unchanged line shows at the fold, before anything is unfolded", noteBox.height > 20 && noteBox.inside === true, JSON.stringify(noteBox));
+  check(S, "...saying which line it is on", (await note.locator(".note-folded").innerText().catch(() => "")).includes("On line 40"));
+  const threadBox = await shownIn(thread);
+  check(S, "a GitHub thread on a folded line shows there too, saying so", threadBox.height > 20 && threadBox.inside === true && (await thread.locator(".note-folded").innerText().catch(() => "")).includes("On line 90"), JSON.stringify(threadBox));
+  await note.locator(".note-show-line").click();
+  const shown = await until(async () => {
+    const now = await drawnLines();
+    return !folded(40, now) && (await note.locator(".note-folded").count()) === 0 ? now : undefined;
+  }, 5_000);
+  check(S, "Show the line unfolds it, and the note no longer says it is folded", shown !== undefined, JSON.stringify(await drawnLines()));
+  const under = await page.evaluate(() => {
+    const editor = window.monaco.editor.getEditors().find((each) => decodeURIComponent(each.getModel()?.uri.toString() ?? "").startsWith("inmemory://review/modified/long.ts"));
+    const zone = [...document.querySelectorAll('.row[data-path="long.ts"] .note-zone')].find((node) => node.textContent.includes("this constant is unused"));
+    const node = editor?.getDomNode();
+    if (editor === undefined || zone === undefined || node === null) return undefined;
+    const lineBottom = node.getBoundingClientRect().top + editor.getTopForLineNumber(40) + 18;
+    return Math.round(zone.getBoundingClientRect().top - lineBottom);
+  });
+  check(S, "...and sits under its own line again", under !== undefined && Math.abs(under) <= 4, String(under));
+
+  // each thread in the diff carries the bubble of whose turn it is now
+  check(S, "a thread in the diff carries a speech bubble in its state's colour: red, waiting for you", (await note.locator(".note-state.is-for-you").count()) === 1 && (await thread.locator(".note-state.is-for-you").count()) === 1);
+  await note.locator("textarea").fill("it is used by the tests");
+  await note.locator("button", { hasText: /^Send$/ }).click();
+  const answered = await until(async () => ((await note.locator(".note-state.is-from-you").count()) === 1 ? true : undefined), 10_000);
+  check(S, "...turning yellow once the reader has answered", answered === true, await note.locator(".note-state").getAttribute("class").catch(() => "none"));
+  check(S, "no page errors", errors.length === 0, errors.slice(0, 3).join(" | "));
+  await page.close();
+  server.stop();
+};
+
 /* ── BO: the stack's pie ──────────────────────────────────────────────────────
    beside the stack's name, a pie of its PRs: read, part read, unread - in
    the colours of each PR's own, and drawn all read or none */
@@ -6920,7 +7002,7 @@ const scenarioBH = async () => {
   server.stop();
 };
 
-const scenarios = { BO: scenarioBO, BN: scenarioBN, BM: scenarioBM, BL: scenarioBL, BK: scenarioBK, BJ: scenarioBJ, BI: scenarioBI, BH: scenarioBH, BG: scenarioBG, BF: scenarioBF, BE: scenarioBE, AU: scenarioAU, AT: scenarioAT, AS: scenarioAS, AR: scenarioAR, AQ: scenarioAQ, AP: scenarioAP, BD: scenarioBD, BC: scenarioBC, BB: scenarioBB, BA: scenarioBA, AO: scenarioAO, AN: scenarioAN, AM: scenarioAM, AL: scenarioAL, AK: scenarioAK, AJ: scenarioAJ, AI: scenarioAI, AH: scenarioAH, AG: scenarioAG, AF: scenarioAF, AE: scenarioAE, AD: scenarioAD, AC: scenarioAC, AB: scenarioAB, AA: scenarioAA, Z: scenarioZ, Y: scenarioY, X: scenarioX, W: scenarioW, V: scenarioV, U: scenarioU, T: scenarioT, S: scenarioS, R: scenarioR, Q: scenarioQ, P: scenarioP, O: scenarioO, N: scenarioN, M: scenarioM, L: scenarioL, K: scenarioK, J: scenarioJ, I: scenarioI, H: scenarioH, G: scenarioG, A: scenarioA, B: scenarioB, C: scenarioC, D: scenarioD, E: scenarioE, F: scenarioF };
+const scenarios = { BP: scenarioBP, BO: scenarioBO, BN: scenarioBN, BM: scenarioBM, BL: scenarioBL, BK: scenarioBK, BJ: scenarioBJ, BI: scenarioBI, BH: scenarioBH, BG: scenarioBG, BF: scenarioBF, BE: scenarioBE, AU: scenarioAU, AT: scenarioAT, AS: scenarioAS, AR: scenarioAR, AQ: scenarioAQ, AP: scenarioAP, BD: scenarioBD, BC: scenarioBC, BB: scenarioBB, BA: scenarioBA, AO: scenarioAO, AN: scenarioAN, AM: scenarioAM, AL: scenarioAL, AK: scenarioAK, AJ: scenarioAJ, AI: scenarioAI, AH: scenarioAH, AG: scenarioAG, AF: scenarioAF, AE: scenarioAE, AD: scenarioAD, AC: scenarioAC, AB: scenarioAB, AA: scenarioAA, Z: scenarioZ, Y: scenarioY, X: scenarioX, W: scenarioW, V: scenarioV, U: scenarioU, T: scenarioT, S: scenarioS, R: scenarioR, Q: scenarioQ, P: scenarioP, O: scenarioO, N: scenarioN, M: scenarioM, L: scenarioL, K: scenarioK, J: scenarioJ, I: scenarioI, H: scenarioH, G: scenarioG, A: scenarioA, B: scenarioB, C: scenarioC, D: scenarioD, E: scenarioE, F: scenarioF };
 try {
   browser = await chromium.launch();
   readerPage = browser.newPage.bind(browser);

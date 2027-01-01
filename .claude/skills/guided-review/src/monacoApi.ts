@@ -41,6 +41,8 @@ export type MonacoViewZone = {
   heightInPx: number;
   suppressMouseDown: boolean;
   domNode: HTMLElement;
+  /** drawn even with its line folded away - at the fold */
+  showInHiddenAreas?: boolean;
 };
 
 export type MonacoViewZoneAccessor = {
@@ -96,6 +98,9 @@ export type MonacoCodeEditor = {
     listener: (event: MonacoMouseEvent) => void,
   ) => MonacoDisposable;
   onDidContentSizeChange: (listener: () => void) => MonacoDisposable;
+  /** an unchanged stretch folded or unfolded */
+  onDidChangeHiddenAreas: (listener: () => void) => MonacoDisposable;
+  onDidLayoutChange: (listener: () => void) => MonacoDisposable;
   getContentHeight: () => number;
   getPosition: () => MonacoPosition;
   /** moving the cursor to a line unfolds the unchanged stretch hiding it */

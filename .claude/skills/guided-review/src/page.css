@@ -915,6 +915,27 @@ ul.fs-dir-children {
 .more-menu.comments-menu .comments-menu-clear { width: auto; font-weight: 600; }
 .comments-menu-note { font-size: 0.75rem; color: var(--ink-faint); }
 
+/* a thread's own bubble, in the thread: whose turn it is now */
+.note-state { margin-inline-end: 0.4rem; }
+.note-state::before { font-size: 0.95rem; }
+
+/* a thread whose line is folded away, drawn at the fold: which line */
+.note-folded {
+  font-size: 0.8rem;
+  color: var(--ink-soft);
+}
+:is(.note-zone, .gh-thread) .note-folded .note-show-line {
+  display: inline;
+  width: auto;
+  font: inherit;
+  color: var(--accent);
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  text-decoration: underline;
+}
+
 /* a thread gone to from the comments menu, lit for a moment */
 .note-zone.is-gone-to { animation: note-gone-to 2.4s ease-out; }
 @keyframes note-gone-to {

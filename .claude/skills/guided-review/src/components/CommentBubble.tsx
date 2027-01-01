@@ -9,6 +9,13 @@ const said: Record<ThreadState, string> = {
   resolved: "resolved",
 };
 
+/** one thread's own bubble, in the thread itself: its icon in the colour of
+    whose turn it is now - the same as the bubbles that count it */
+export const StateBubble = ({ state }: { state: ThreadState }) => {
+  const one = { "for-you": "waiting for you", "from-you": "you spoke last", resolved: "resolved" }[state];
+  return <span class={`note-state comment-state is-${state}`} role="img" aria-label={one} title={one} />;
+};
+
 /** the most a tooltip lists before it counts the rest */
 const listed = 12;
 

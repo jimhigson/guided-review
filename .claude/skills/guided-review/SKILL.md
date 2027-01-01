@@ -2018,8 +2018,13 @@ diffs stay in `ui-monospace`.
   and in the reading order, and so do a commit's pill and a PR's. A
   branch's bubbles (a chapter's, a folder's, the stray comments' and the
   root's) show at half opacity, so the files the comments are on stand
-  out. One component draws every one (`CommentBubbles`), from one model
-  (`commentCounts.ts`). A ticked file marked changed since ticked is half
+  out. Each thread in the diff carries a bubble of its own, at its head, in
+  the colour of its state now (`StateBubble`), so it turns yellow once
+  answered. A thread on an unchanged line that monaco has folded away is
+  drawn at the fold all the same, before anything is unfolded. Above it a
+  line says which line it is on, with **Show the line**, which unfolds it.
+  Once shown, the thread is under its own line again. One component draws
+  every bubble (`CommentBubbles`), from one model (`commentCounts.ts`). A ticked file marked changed since ticked is half
   read: it loses its pill and is a whole row again, its box half.
 
   **A click on a bubble lists its comments** (`CommentsMenu.tsx`), in the
@@ -2546,9 +2551,12 @@ diffs stay in `ui-monospace`.
   writes an inline `display` onto the zone's own dom node, so the note's
   layout has to live on a wrapper *inside* it; and monaco puts that node into
   the document on its own render frame rather than when the zone is added, so
-  focusing the new note's box has to be retried across frames until it takes
-  (a zone inside a folded unchanged region never will — it is `display: none`,
-  and an element that isn't displayed cannot be focused).
+  focusing the new note's box has to be retried across frames until it takes.
+  A zone whose line is folded away in an unchanged region would be hidden
+  with it, so every thread's zone sets `showInHiddenAreas`, and monaco draws
+  it at the fold. `drawNotes` tells which threads' lines are folded
+  (`getVisibleRanges`) and gives those the line they are on. It draws again
+  when `onDidChangeHiddenAreas` changes that answer (scenario BP).
   Zone contents also sit inside an `aria-hidden` subtree, so the note UI is
   mouse/keyboard-driven and not reachable by role queries.
 - The page adapts to `window.__reviewServer`, which only `serve.ts` injects
