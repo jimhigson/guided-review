@@ -54,6 +54,7 @@ in the middle:
 | `awaitNotes.ts` | tells you each reviewer note as it's written - streaming, or `--once` per note, however your host can best be woken (see "Keeping the notes channel open") - so you act on it while they are still reading |
 | `ackNote.ts` | confirms you've seen a note, before you have an answer for it - turns "sent, waiting for an agent" into "the agent is on it" honestly |
 | `reply.ts` | answers a note in its own thread — what you did, or the one question you need answered |
+| `findComment.ts` | a link to a comment (or its id), as the reviewer pastes one → where it is, the whole thread, and how to answer it (`commentLookup.ts` does the finding) |
 | `agents.ts` | several agents on one review (`--as <name>` on the three above): who is listening, and which agent each thread is for - see "Several agents on one review" |
 | `stackEdit.ts` | held edits, committing or amending them, and restacking the PRs above - git plumbing only, no checkout |
 | `editPlace.ts` | where an edit for a note landed (disk, or which PR's review edits), for `reply.ts --edited`'s links |
@@ -1019,6 +1020,18 @@ Serving buys three things a file (or a published page) can't have:
   thread folds to a "reopen" line, counts as resolved, and says "(closed by
   the reviewer)" in `notes.md` - nothing more is wanted on it. A message
   after the close opens it again, being news.
+- **Every comment has an id.** Each thread in `notes.json` has an `id`
+  (`n-` and ten letters or digits), and so does each message in it (`m-…`).
+  Whoever says it first makes it: the page, the server, or `reply.ts`
+  (`src/commentIds.ts`). GitHub threads keep GitHub's. **Copy link** on a
+  thread copies a link to the page that names it,
+  `http://127.0.0.1:<port>/?review=<key>&comment=<id>`. Opened, the page
+  goes to the thread once it is in, the way the comments menu does, and
+  drops `comment` from the url (`src/commentLink.ts`). A message's id links
+  to its thread. A comment that isn't there any more gets a toast saying so
+  (scenario BQ). Notes written before ids have none, and no Copy link, until
+  they're given ids. That's a one-off script, not something the server
+  does.
 - **Ticks that are a file, not a browser.** What has been read goes to
   `<store>/ticks.json` — so it survives a rebuild into a different scratchpad
   or onto a different port, two tabs on one review agree, and **you can read
@@ -1403,6 +1416,29 @@ node .claude/skills/guided-review/reply.ts --notes <store>/notes.json --as <name
   itself (`gh pr comment`, or `gh api` for one on a line) is public, so
   post one only when the reviewer asks for it. With `prComments.ts --watch`
   running, it then shows in the page with the PR's other comments.
+
+### A link to a comment
+
+The reviewer may paste a link to one comment into your conversation, copied
+with a thread's **Copy link**, like
+`http://127.0.0.1:60462/?review=p6&comment=n-k3j9x0a2qz`. Look it up:
+
+```bash
+node .claude/skills/guided-review/findComment.ts '<the link>'
+```
+
+It prints the file and line, the review, the whole thread (marking the
+message, if the link named one), whose turn it is, and the `reply.ts`
+command that answers on it. Then read the code at that line and act on it
+as on any note. A GitHub thread's link prints that thread, with its url on
+GitHub.
+
+- **How it finds it:** it asks the server the link points at
+  (`GET /comment?id=`), which knows every review it serves. When that
+  server isn't running, it says so: pass `--html <the review's page>`, and
+  it searches the stores beside the page (`commentLookup.ts`). A bare id
+  works too, with `--html`.
+- **`--json`** prints what was found as it is stored, with the store's path.
 
 ### Keeping the notes channel open
 

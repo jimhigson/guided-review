@@ -6071,6 +6071,143 @@ const scenarioBF = async () => {
   server.stop();
 };
 
+/* ── BQ: comments have ids, and links to them ───────────────────────────────
+   every thread of notes and every message in one has an id - made on the
+   page, by the server or by reply.ts. Copy link copies a link naming one,
+   which opens the page at it; a message's id and a GitHub thread's do too.
+   findComment.ts finds a comment from its link, through the server, or from
+   the page's stores when the server is down */
+const scenarioBQ = async () => {
+  const S = "BQ";
+  const repo = fresh("repo-bq");
+  gitInit(repo);
+  const lines = (n, changed = () => false) => Array.from({ length: n }, (_, i) => `export const v${i + 1} = ${changed(i + 1) ? (i + 1) * 10 : i + 1};`).join("\n") + "\n";
+  const before = Array.from({ length: 14 }, (_, i) => `a${String(i).padStart(2, "0")}.ts`);
+  write(repo, Object.fromEntries([...before.map((name) => [name, lines(30)]), ["target.ts", lines(60)]]));
+  sh("git add . && git commit -qm base && git checkout -qb feature", repo);
+  write(repo, Object.fromEntries([...before.map((name) => [name, lines(30, (line) => line === 3)]), ["target.ts", lines(60, (line) => [5, 20, 40].includes(line))]]));
+  sh("git commit -qam change", repo);
+  const id = `bq-${Date.now()}`;
+  const items = [...before, "target.ts"].map((path) => ({ path, status: "M" }));
+  const { html } = build(repo, "bq", { meta: { title: "BQ" }, groups: [{ title: "All", items }] }, `--mode pr --base main --head feature --id ${id}`);
+  mkdirSync(join(ROOT, id), { recursive: true });
+  const notesFile = join(ROOT, id, "notes.json");
+  writeFileSync(join(ROOT, id, "github.json"), JSON.stringify({
+    pr: 7, url: "https://example.invalid/pull/7", title: "BQ", state: "OPEN", fetchedAt: new Date().toISOString(), viewer: "me",
+    threads: [{
+      id: "PRRT_bq", replyTo: 1, path: "target.ts", line: 40, side: "RIGHT", outdated: false, resolved: false, url: "https://example.invalid/t/bq",
+      comments: [{ author: "someone", body: "is v40 right?", createdAt: "", url: "" }],
+    }],
+    conversation: [], verdicts: [], checks: [],
+  }));
+  const server = await serve(repo, html);
+  const { page, errors } = await open(server.port);
+  const notes = () => JSON.parse(readFileSync(notesFile, "utf8"))["target.ts"] ?? [];
+  const threadId = /^n-[0-9a-z]{10}$/;
+  const messageId = /^m-[0-9a-z]{10}$/;
+
+  // a note said on the page
+  await openDiff(page, "target.ts");
+  await until(() => page.evaluate(() => window.monaco?.editor.getEditors().some((each) => decodeURIComponent(each.getModel()?.uri.toString() ?? "").startsWith("inmemory://review/modified/target.ts"))));
+  await page.evaluate(() => {
+    const editor = window.monaco.editor.getEditors().find((each) => decodeURIComponent(each.getModel()?.uri.toString() ?? "").startsWith("inmemory://review/modified/target.ts"));
+    editor.setPosition({ lineNumber: 5, column: 1 });
+    editor.focus();
+  });
+  await page.keyboard.press("Alt+KeyN");
+  await until(() => page.evaluate(() => document.activeElement?.closest(".note-zone") != null && document.activeElement.tagName === "TEXTAREA"));
+  await page.keyboard.type("why times ten?");
+  await page.keyboard.press("ControlOrMeta+Enter");
+  const said = await until(() => notes().find((note) => note.line === 5), 10_000);
+  check(S, "a note said on the page gets an id, and so does its message", threadId.test(said?.id ?? "") && messageId.test(said?.messages?.[0]?.id ?? ""), JSON.stringify(said));
+
+  // an agent answers it, and starts a thread of its own
+  sh(`node ${SKILL}/reply.ts --notes ${notesFile} --path target.ts --line 5 --text 'it is the new scale'`, repo);
+  sh(`node ${SKILL}/reply.ts --notes ${notesFile} --path target.ts --line 20 --text 'v20 is renamed in the next PR' --asking`, repo);
+  const answered = notes().find((note) => note.line === 5);
+  const started = notes().find((note) => note.line === 20);
+  check(S, "reply.ts keeps the thread's id, and gives its message one", answered?.id === said?.id && messageId.test(answered?.messages?.[1]?.id ?? "") && answered.messages[1].id !== answered.messages[0].id, JSON.stringify(answered));
+  check(S, "...and a thread it starts gets one too", threadId.test(started?.id ?? "") && messageId.test(started?.messages?.[0]?.id ?? ""), JSON.stringify(started));
+
+  // Copy link
+  await page.evaluate(() => {
+    Object.defineProperty(navigator.clipboard, "writeText", { configurable: true, value: async (text) => { window.__copied = text; } });
+  });
+  const zone = page.locator('.row[data-path="target.ts"] .note-zone', { hasText: "why times ten?" });
+  await until(async () => (await zone.locator(".comment-link").count()) === 1, 10_000);
+  await zone.locator(".comment-link").click();
+  const link = await until(() => page.evaluate(() => window.__copied), 5_000);
+  check(S, "Copy link copies a link to the page naming the thread", typeof link === "string" && link.startsWith(`http://127.0.0.1:${server.port}/`) && new URL(link).searchParams.get("comment") === said?.id, String(link));
+  const ghZone = page.locator('.row[data-path="target.ts"] .gh-thread', { hasText: "is v40 right?" });
+  await ghZone.locator(".comment-link").click().catch(() => undefined);
+  const ghLink = await until(() => page.evaluate(() => (window.__copied?.includes("PRRT_bq") ? window.__copied : undefined)), 5_000);
+  check(S, "a GitHub thread's Copy link names its id", ghLink !== undefined, String(ghLink));
+  await page.close();
+
+  /** a fresh page opened on a link: the thread it names, lit and in view */
+  const opened = async (url, zoneOf) => {
+    const fresh = await browser.newPage({ viewport: { width: 1400, height: 900 }, colorScheme: "dark" });
+    const pageErrors = [];
+    fresh.on("pageerror", (error) => pageErrors.push(error.message));
+    await fresh.goto(url);
+    const target = zoneOf(fresh);
+    const seen = await until(async () => {
+      const box = await target.boundingBox().catch(() => null);
+      return box !== null && box.height > 10 && box.y >= 0 && box.y < 900 ? box : undefined;
+    }, 20_000);
+    return { fresh, seen, pageErrors, target };
+  };
+  const toLink = (comment) => {
+    const url = new URL(link ?? `http://127.0.0.1:${server.port}/`);
+    url.searchParams.set("comment", comment);
+    return url.toString();
+  };
+
+  const one = await opened(link ?? "", (fresh) => fresh.locator('.row[data-path="target.ts"] .note-zone', { hasText: "why times ten?" }));
+  check(S, "opening the link goes to the thread: its file's diff open, the thread in view", one.seen !== undefined);
+  check(S, "...and lit", (await one.target.evaluate((node) => node.classList.contains("is-gone-to")).catch(() => false)) === true);
+  check(S, "...and the url no longer names it, so a reload keeps the reader's place", !one.fresh.url().includes("comment="), one.fresh.url());
+  check(S, "...with no page errors", one.pageErrors.length === 0, one.pageErrors.join(" | "));
+  await one.fresh.close();
+
+  const two = await opened(toLink(started?.messages?.[0]?.id ?? "none"), (fresh) => fresh.locator('.row[data-path="target.ts"] .note-zone', { hasText: "v20 is renamed" }));
+  check(S, "a message's id links to its thread too", two.seen !== undefined);
+  await two.fresh.close();
+
+  const three = await opened(toLink("PRRT_bq"), (fresh) => fresh.locator('.row[data-path="target.ts"] .gh-thread', { hasText: "is v40 right?" }));
+  check(S, "a GitHub thread's link goes to it", three.seen !== undefined);
+  await three.fresh.close();
+
+  const gone = await browser.newPage({ viewport: { width: 1400, height: 900 }, colorScheme: "dark" });
+  await gone.goto(toLink("n-zzzzzzzzzz"));
+  const saysGone = await until(async () => ((await gone.locator(".toast", { hasText: "isn't in this review" }).count()) > 0 ? true : undefined), 25_000);
+  check(S, "a link to a comment that isn't there says so", saysGone === true);
+  await gone.close();
+
+  // an agent handed a link
+  const find = (args) => {
+    try {
+      return execFileSync(process.execPath, [`${SKILL}/findComment.ts`, ...args], { cwd: repo, encoding: "utf8" });
+    } catch (error) {
+      return `${error.stdout ?? ""}${error.stderr ?? ""}`;
+    }
+  };
+  const byLink = find([link ?? ""]);
+  check(S, "findComment.ts finds a note from its link, through the server", byLink.includes("a thread of review notes on target.ts, line 5") && byLink.includes("why times ten?") && byLink.includes("it is the new scale"), byLink);
+  check(S, "...saying how to answer on it", byLink.includes(`reply.ts --notes ${notesFile} --path target.ts --line 5`), byLink);
+  const byMessage = find([toLink(answered?.messages?.[1]?.id ?? "none")]);
+  check(S, "...a message's link, marking which message", byMessage.includes("a message in a thread of review notes") && /→ agent:\n\s+it is the new scale/.test(byMessage), byMessage);
+  const byGithub = find([toLink("PRRT_bq")]);
+  check(S, "...a GitHub thread's, with where it is on GitHub", byGithub.includes("a GitHub thread on target.ts, line 40 (PR #7)") && byGithub.includes("https://example.invalid/t/bq"), byGithub);
+  server.stop();
+  await sleep(500);
+  const down = find([link ?? ""]);
+  check(S, "with the server down, it says to name the page", down.includes("isn't answering") && down.includes("--html"), down);
+  const fromStores = find([link ?? "", "--html", html]);
+  check(S, "...and named, finds the comment in the stores beside it", fromStores.includes("a thread of review notes on target.ts, line 5"), fromStores);
+  check(S, "no page errors", errors.length === 0, errors.slice(0, 3).join(" | "));
+};
+
 /* ── BP: a comment on a folded unchanged line shows at the fold ─────────────
    a note, or a GitHub thread, on a line monaco folds away in an unchanged
    stretch is shown all the same, at the fold, before anything is unfolded -
@@ -7002,7 +7139,7 @@ const scenarioBH = async () => {
   server.stop();
 };
 
-const scenarios = { BP: scenarioBP, BO: scenarioBO, BN: scenarioBN, BM: scenarioBM, BL: scenarioBL, BK: scenarioBK, BJ: scenarioBJ, BI: scenarioBI, BH: scenarioBH, BG: scenarioBG, BF: scenarioBF, BE: scenarioBE, AU: scenarioAU, AT: scenarioAT, AS: scenarioAS, AR: scenarioAR, AQ: scenarioAQ, AP: scenarioAP, BD: scenarioBD, BC: scenarioBC, BB: scenarioBB, BA: scenarioBA, AO: scenarioAO, AN: scenarioAN, AM: scenarioAM, AL: scenarioAL, AK: scenarioAK, AJ: scenarioAJ, AI: scenarioAI, AH: scenarioAH, AG: scenarioAG, AF: scenarioAF, AE: scenarioAE, AD: scenarioAD, AC: scenarioAC, AB: scenarioAB, AA: scenarioAA, Z: scenarioZ, Y: scenarioY, X: scenarioX, W: scenarioW, V: scenarioV, U: scenarioU, T: scenarioT, S: scenarioS, R: scenarioR, Q: scenarioQ, P: scenarioP, O: scenarioO, N: scenarioN, M: scenarioM, L: scenarioL, K: scenarioK, J: scenarioJ, I: scenarioI, H: scenarioH, G: scenarioG, A: scenarioA, B: scenarioB, C: scenarioC, D: scenarioD, E: scenarioE, F: scenarioF };
+const scenarios = { BQ: scenarioBQ, BP: scenarioBP, BO: scenarioBO, BN: scenarioBN, BM: scenarioBM, BL: scenarioBL, BK: scenarioBK, BJ: scenarioBJ, BI: scenarioBI, BH: scenarioBH, BG: scenarioBG, BF: scenarioBF, BE: scenarioBE, AU: scenarioAU, AT: scenarioAT, AS: scenarioAS, AR: scenarioAR, AQ: scenarioAQ, AP: scenarioAP, BD: scenarioBD, BC: scenarioBC, BB: scenarioBB, BA: scenarioBA, AO: scenarioAO, AN: scenarioAN, AM: scenarioAM, AL: scenarioAL, AK: scenarioAK, AJ: scenarioAJ, AI: scenarioAI, AH: scenarioAH, AG: scenarioAG, AF: scenarioAF, AE: scenarioAE, AD: scenarioAD, AC: scenarioAC, AB: scenarioAB, AA: scenarioAA, Z: scenarioZ, Y: scenarioY, X: scenarioX, W: scenarioW, V: scenarioV, U: scenarioU, T: scenarioT, S: scenarioS, R: scenarioR, Q: scenarioQ, P: scenarioP, O: scenarioO, N: scenarioN, M: scenarioM, L: scenarioL, K: scenarioK, J: scenarioJ, I: scenarioI, H: scenarioH, G: scenarioG, A: scenarioA, B: scenarioB, C: scenarioC, D: scenarioD, E: scenarioE, F: scenarioF };
 try {
   browser = await chromium.launch();
   readerPage = browser.newPage.bind(browser);

@@ -39,9 +39,10 @@ import { parseArgs } from "node:util";
 
 import { claimOf, claimThread, validAgentName } from "./agents.ts";
 import { editLink, editPlaceOf, readingOf, readShell, reviewOfNotes } from "./editPlace.ts";
+import { newCommentId } from "./src/commentIds.ts";
 
-type NoteMessage = { from: string; text: string; asking?: boolean; agent?: string };
-type Note = { line: number; text?: string; messages?: NoteMessage[]; to?: string };
+type NoteMessage = { id?: string; from: string; text: string; asking?: boolean; agent?: string };
+type Note = { id?: string; line: number; text?: string; messages?: NoteMessage[]; to?: string };
 type Notes = Record<string, Note[]>;
 
 const { values } = parseArgs({
@@ -87,7 +88,7 @@ const notes: Notes =
 const forPath = (notes[path] ??= []);
 let note = forPath.find((candidate) => candidate.line === line);
 if (note === undefined) {
-  note = { line, messages: [] };
+  note = { id: newCommentId("note"), line, messages: [] };
   forPath.push(note);
 }
 if (note.messages === undefined) {
@@ -95,7 +96,8 @@ if (note.messages === undefined) {
   delete note.text;
 }
 
-note.messages.push({ from: "agent", text, ...(asking === true ? { asking: true } : {}), ...(name === undefined ? {} : { agent: name }) });
+const messageId = newCommentId("message");
+note.messages.push({ id: messageId, from: "agent", text, ...(asking === true ? { asking: true } : {}), ...(name === undefined ? {} : { agent: name }) });
 forPath.sort((left, right) => left.line - right.line);
 
 writeFileSync(notesFile, JSON.stringify(notes, null, 2), "utf8");
@@ -103,4 +105,4 @@ writeFileSync(notesFile, JSON.stringify(notes, null, 2), "utf8");
 if (name !== undefined && note.to === undefined && claimOf(dirname(resolve(notesFile)), path, line) === undefined) {
   claimThread(dirname(resolve(notesFile)), path, line, name);
 }
-console.log(`replied on ${path}:${line}`);
+console.log(`replied on ${path}:${line} (thread ${note.id ?? "from before ids"}, message ${messageId})`);

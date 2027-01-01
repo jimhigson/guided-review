@@ -7,8 +7,11 @@ import { noAgent } from "./ReviewPayload.ts";
 import { act, followLive, liveStore, onLiveOpen, reviewPart } from "./live.ts";
 import { reviewId, server } from "./payload.ts";
 import { makeStore, toast } from "./stores.ts";
+import { newCommentId } from "./commentIds.ts";
 
 export type NoteMessage = {
+  /** its own id (commentIds.ts), which a link to it names */
+  id?: string;
   from: "agent" | "reviewer";
   text: string;
   /** the agent asked something rather than reporting what it did */
@@ -22,6 +25,8 @@ export type NoteMessage = {
 };
 
 export type Note = {
+  /** the thread's id (commentIds.ts), which a link to it names */
+  id?: string;
   line: number;
   messages?: NoteMessage[];
   /** the single-text shape a note started as */
@@ -178,7 +183,11 @@ export const sayOnNote = (path: string, line: number, text: string, commit?: str
   if (text.trim() === "") {
     return;
   }
-  const said: NoteMessage = { from: "reviewer", text, ...(commit === undefined ? {} : { commit }) };
+  // made here, and sent: the server keeps the same ones, so the page's own
+  // copy and the server's agree from the start
+  const noteId = newCommentId("note");
+  const messageId = newCommentId("message");
+  const said: NoteMessage = { id: messageId, from: "reviewer", text, ...(commit === undefined ? {} : { commit }) };
   const sentTo = (note: Note): Note => {
     if (to === undefined) {
       return note;
@@ -186,16 +195,16 @@ export const sayOnNote = (path: string, line: number, text: string, commit?: str
     const { to: _was, ...rest } = note;
     return to === "" ? rest : { ...rest, to };
   };
-  say("note-say", { path, line, text, ...(commit === undefined ? {} : { commit }), ...(to === undefined ? {} : { to }) }, (notes) => {
+  say("note-say", { path, line, text, noteId, messageId, ...(commit === undefined ? {} : { commit }), ...(to === undefined ? {} : { to }) }, (notes) => {
     const forPath = notes[path] ?? [];
     const note = forPath.find((each) => each.line === line);
     // the server has it already: its state came before its answer
-    if (messagesOf(note).at(-1)?.from === "reviewer" && messagesOf(note).at(-1)?.text === text) {
+    if (messagesOf(note).some((message) => message.id === messageId) || (messagesOf(note).at(-1)?.from === "reviewer" && messagesOf(note).at(-1)?.text === text)) {
       return notes;
     }
     const updated =
       note === undefined ?
-        [...forPath, sentTo({ line, messages: [said] })].sort((a, b) => a.line - b.line)
+        [...forPath, sentTo({ id: noteId, line, messages: [said] })].sort((a, b) => a.line - b.line)
       : forPath.map((each) => (each === note ? sentTo({ ...each, line, messages: [...messagesOf(each), said] }) : each));
     return { ...notes, [path]: updated };
   });

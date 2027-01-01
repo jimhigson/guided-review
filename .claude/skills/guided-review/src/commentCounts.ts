@@ -27,6 +27,9 @@ export type ThreadState = "for-you" | "from-you" | "resolved";
 export const threadStates: ThreadState[] = ["for-you", "from-you", "resolved"];
 
 export type CommentThread = {
+  /** a note's id, or the forge thread's - absent for a note from before
+      notes had ids */
+  id?: string;
   state: ThreadState;
   path: string;
   line?: number;
@@ -80,6 +83,7 @@ const ofNotes = (notes: Note[], path: string): CommentThread[] =>
     return first === undefined ? [] : (
         [
           {
+            ...(note.id === undefined ? {} : { id: note.id }),
             state: stateOfNote(note),
             path,
             line: note.line,
@@ -92,6 +96,7 @@ const ofNotes = (notes: Note[], path: string): CommentThread[] =>
 
 const ofForge = (threads: GithubThread[], viewer: string | undefined): CommentThread[] =>
   threads.map((thread) => ({
+    id: thread.id,
     state: stateOfForgeThread(thread, viewer),
     path: thread.path,
     ...(thread.line === undefined ? {} : { line: thread.line }),
@@ -109,6 +114,18 @@ export const threadsOfFile = (notes: Note[], github: GithubReview | undefined, p
     to them: the file isn't done with, read or not */
 export const hasOpenThread = (notes: Note[], github: GithubReview | undefined, path: string): boolean =>
   threadsOfFile(notes, github, path).some((thread) => thread.state !== "resolved");
+
+/** the thread a link names: a note by its own id or one of its messages',
+    or a forge thread by its id */
+export const threadWithId = (notes: Notes, github: GithubReview | undefined, id: string): CommentThread | undefined => {
+  for (const [path, forPath] of Object.entries(notes)) {
+    const note = forPath.find((each) => each.id === id || messagesOf(each).some((message) => message.id === id));
+    if (note !== undefined) {
+      return ofNotes([note], path)[0];
+    }
+  }
+  return ofForge((github?.threads ?? []).filter((thread) => thread.id === id), github?.viewer)[0];
+};
 
 /** every file's of these, once each */
 export const threadsOfFiles = (notes: Notes, github: GithubReview | undefined, paths: string[]): CommentThread[] =>

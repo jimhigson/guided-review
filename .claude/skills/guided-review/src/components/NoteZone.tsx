@@ -6,6 +6,7 @@ import { offlineStore } from "../offline.ts";
 import { makeStore, useStore } from "../stores.ts";
 import { stateOfNote } from "../commentCounts.ts";
 import { StateBubble } from "./CommentBubble.tsx";
+import { CopyCommentLink } from "./CopyCommentLink.tsx";
 import { Markdown } from "./Markdown.tsx";
 
 /** what has been typed but not sent, so a redraw mid-sentence loses nothing */
@@ -133,6 +134,7 @@ export const NoteZone = ({ path, line, done, commit, folded }: NoteZoneProps) =>
           <StateBubble state="resolved" />
           {messages.length} note{messages.length === 1 ? "" : "s"} · closed · reopen
         </button>
+        <CopyCommentLink id={note?.id} />
       </div>
     );
   }
@@ -244,6 +246,7 @@ export const NoteZone = ({ path, line, done, commit, folded }: NoteZoneProps) =>
             Close conversation
           </button>
         }
+        <CopyCommentLink id={note?.id} />
         <span class="note-stamp">
           {line === 0 ? "whole file" : `line ${line}`} · ⌘↵ sends
         </span>

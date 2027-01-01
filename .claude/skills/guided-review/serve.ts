@@ -41,9 +41,19 @@ import { parseArgs, promisify } from "node:util";
    comes off disk is described as what it may actually be rather than as what
    the page writes */
 
-type NoteMessage = { from?: string; text?: string; asking?: boolean; /** the named agent that wrote it */ agent?: string };
+type NoteMessage = {
+  /** its id (src/commentIds.ts) */
+  id?: string;
+  from?: string;
+  text?: string;
+  asking?: boolean;
+  /** the named agent that wrote it */
+  agent?: string;
+};
 
 type Note = {
+  /** the thread's id (src/commentIds.ts) */
+  id?: string;
   line?: number;
   /** the single-text shape a note started as */
   text?: string;
@@ -100,6 +110,8 @@ import {
   saveToHold,
   type Clash,
 } from "./stackEdit.ts";
+import { isCommentId, newCommentId } from "./src/commentIds.ts";
+import { findInStore } from "./commentLookup.ts";
 import { type EditIndex, heldKey, noAgent, type PushState, type RebuildRecipe, type ReviewPayload, type ShellReview as PageShellReview, type ReviewStop, stackSignature, stagedRef, uncommittedRef, workingRef } from "./src/ReviewPayload.ts";
 
 const marker = "<!--REVIEW_SERVER-->";
@@ -1343,7 +1355,7 @@ class ReviewPage {
     const [file = ""] = conflict.files;
     if (store !== undefined) {
       const notes = store.readNotes();
-      notes[file] = [...(notes[file] ?? []), { line: 0, messages: [{ from: "reviewer", text: said }] }];
+      notes[file] = [...(notes[file] ?? []), { id: newCommentId("note"), line: 0, messages: [{ id: newCommentId("message"), from: "reviewer", text: said }] }];
       store.writeNotes(notes);
     }
     console.log(`  ${said}`);
@@ -1743,6 +1755,21 @@ const handleGet = (
   }
   if (path.startsWith("/mermaid/")) {
     serveMermaid(path, response);
+    return;
+  }
+  // a comment, by the id a link to it names: which review's store has it,
+  // and the thread as stored - for findComment.ts, run by an agent handed
+  // such a link
+  if (path === "/comment") {
+    const id = query.get("id") ?? "";
+    for (const each of reviewPage.stores()) {
+      const found = findInStore(dirname(each.notesFile), id);
+      if (found !== undefined) {
+        respondJson(response, 200, { ...found, review: each.key, label: each.label, html: reviewPage.html, notesFile: each.notesFile });
+        return;
+      }
+    }
+    respondJson(response, 404, { error: `no comment ${id} in this server's reviews` });
     return;
   }
   if (path === "/" || path === "/index.html") {
@@ -2505,7 +2532,14 @@ const liveAction = (action: string, store: ReviewStore | undefined, args: Record
   if (action === "note-say") {
     const text = String(args.text ?? "");
     const commit = typeof args.commit === "string" ? args.commit : undefined;
-    const said: NoteMessage & { commit?: string } = { from: "reviewer", text, ...(commit === undefined ? {} : { commit }) };
+    // the page made the ids, and keeps the same ones; a page from before ids
+    // sends none, and they are made here
+    const said: NoteMessage & { commit?: string } = {
+      id: isCommentId(args.messageId) ? args.messageId : newCommentId("message"),
+      from: "reviewer",
+      text,
+      ...(commit === undefined ? {} : { commit }),
+    };
     const last = note?.messages?.at(-1);
     if (text.trim() === "" || (last?.from === "reviewer" && last.text === text)) {
       return Promise.resolve(done(200));
@@ -2526,7 +2560,7 @@ const liveAction = (action: string, store: ReviewStore | undefined, args: Record
     };
     notes[path] =
       note === undefined ?
-        [...forPath, sentTo({ line, messages: [said] })].sort((left, right) => (left.line ?? 0) - (right.line ?? 0))
+        [...forPath, sentTo({ id: isCommentId(args.noteId) ? args.noteId : newCommentId("note"), line, messages: [said] })].sort((left, right) => (left.line ?? 0) - (right.line ?? 0))
       : forPath.map((each) => (each === note ? sentTo({ ...each, messages: [...(each.messages ?? []), said] }) : each));
   } else {
     // closed - resolved, whoever spoke last - until something is said after

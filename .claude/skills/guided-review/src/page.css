@@ -915,6 +915,21 @@ ul.fs-dir-children {
 .more-menu.comments-menu .comments-menu-clear { width: auto; font-weight: 600; }
 .comments-menu-note { font-size: 0.75rem; color: var(--ink-faint); }
 
+/* a link to one comment, copied */
+.comment-link {
+  font: inherit;
+  font-size: 0.8rem;
+  color: var(--ink-soft);
+  background: none;
+  border: 0;
+  padding: 0 0.2rem;
+  cursor: pointer;
+  text-decoration: underline dotted;
+}
+.comment-link:hover { color: var(--accent); }
+.gh-thread-head .comment-link { margin-left: auto; }
+.gh-thread-head .comment-link + .gh-open { margin-left: 0.5rem; }
+
 /* a thread's own bubble, in the thread: whose turn it is now */
 .note-state { margin-inline-end: 0.4rem; }
 .note-state::before { font-size: 0.95rem; }

@@ -6,6 +6,7 @@ import "./tokenRefresh.ts";
 
 import { App } from "./components/App.tsx";
 import { CommentsMenu } from "./components/CommentsMenu.tsx";
+import { followCommentLink } from "./commentLink.ts";
 import { Header } from "./components/Header.tsx";
 import { loadStopSides } from "./stopSync.ts";
 import { type StackState } from "./checkoutSync.ts";
@@ -184,9 +185,12 @@ const main = async (): Promise<void> => {
   startImageStatsSweep();
 
   // the url asked for a review the page didn't hold (served, it holds the
-  // one the server chose to open on): that one, now
+  // one the server chose to open on): that one, now. A link to a comment
+  // goes to it once its review is in view
   if (askedReviewKey !== activeReview.key) {
-    void show(askedReviewKey);
+    void show(askedReviewKey).then(followCommentLink);
+  } else {
+    followCommentLink();
   }
 
 };

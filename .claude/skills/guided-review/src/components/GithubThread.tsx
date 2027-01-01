@@ -6,6 +6,7 @@ import { useStore } from "../stores.ts";
 import { Markdown } from "./Markdown.tsx";
 import { stateOfForgeThread } from "../commentCounts.ts";
 import { StateBubble } from "./CommentBubble.tsx";
+import { CopyCommentLink } from "./CopyCommentLink.tsx";
 import { FoldedLine } from "./NoteZone.tsx";
 
 /** typed but not sent, so a poll's redraw loses nothing */
@@ -93,6 +94,7 @@ export const GithubThread = ({ thread, folded }: GithubThreadProps) => {
             on the old side
           </span>
         )}
+        <CopyCommentLink id={thread.id} />
         <a class="gh-open" href={thread.url} target="_blank" rel="noreferrer">
           open ↗
         </a>
